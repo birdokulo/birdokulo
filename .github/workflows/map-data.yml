@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Ready-made map tiles (docs/map.md, "Ready-made tile sets"): the 2D base map of Germany with OpenStreetMap buildings –
+# no LoD2, no terrain – built with the birdokulo-map-prep of this commit from Geofabrik's extract, packed into one
+# archive (.bmap) and put into a draft release `map-YYYY-MM` with meta.json, SHA256SUMS and an attestation. GitHub
+# takes no release asset of 2 GiB or more, so the archive is split into numbered parts of 2000 MiB; `cat` joins them
+# (the notes say how). Draft, because a maintainer publishes it; the first run publishes data and needs the
+# maintainer's go (OPEN until then). Once a month and by hand. Actions are pinned by commit, with the version as a
+# comment.
+#
+# Measured on an M1 Max (docs/map.md): Germany with buildings about 7 minutes, 6.8 GB peak memory, 11–12 GB of tiles –
+# a hosted runner has 16 GB of memory; its time and disk use here are OPEN until the first run. Disk: the extract
+# (4.5 GB) is removed after the build, the tiles after packing, the archive after splitting.
+name: Map data
+
+on:
+  schedule:
+    - cron: "37 2 4 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One build at a time; a second start waits.
+concurrency:
+  group: map-data
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  germany:
+    name: Germany, 2D with buildings
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+      - run: cargo build --locked --release -p birdokulo-map-prep
+      - name: Make room
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h .
+      - name: Fetch Germany from Geofabrik, with its checksum
+        run: |
+          base=https://download.geofabrik.de/europe/germany-latest.osm.pbf
+          curl -fsSL --retry 5 -A "birdokulo (https://github.com/birdokulo/birdokulo)" -o germany-latest.osm.pbf "$base"
+          curl -fsSL --retry 5 -A "birdokulo (https://github.com/birdokulo/birdokulo)" -o germany-latest.osm.pbf.md5 "$base.md5"
+          md5sum -c germany-latest.osm.pbf.md5
+      - name: Build tiles
+        run: |
+          /usr/bin/time -v target/release/birdokulo-map-prep build --input germany-latest.osm.pbf --out de --buildings \
+            2> >(tee build.log >&2)
+          rm germany-latest.osm.pbf
+          du -sh de
+          df -h .
+      # The name carries the month of the build; meta.json carries the extract's own date (data_date).
+      - name: Pack, split into parts under 2 GiB
+        id: pack
+        run: |
+          set -euo pipefail
+          month=$(date -u +%Y-%m)
+          name="de-$month.bmap"
+          mkdir out
+          cp de/meta.json out/meta.json
+          target/release/birdokulo-map-prep pack --dir de --out "$name"
+          rm -rf de
+          sha256sum "$name" > whole.sha256
+          split -b 2000M -d -a 3 "$name" "out/$name.part-"
+          rm "$name"
+          (cd out && sha256sum -- *) > parts.sha256
+          cat whole.sha256 parts.sha256 | sort -k 2 > out/SHA256SUMS
+          cat out/SHA256SUMS
+          {
+            echo "month=$month"
+            echo "name=$name"
+            echo "date=$(python3 -c 'import json; print(json.load(open("out/meta.json")).get("data_date") or "unknown")')"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: out/SHA256SUMS
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MONTH: ${{ steps.pack.outputs.month }}
+          NAME: ${{ steps.pack.outputs.name }}
+          DATE: ${{ steps.pack.outputs.date }}
+        run: |
+          set -euo pipefail
+          tag="map-$MONTH"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::$tag exists: delete its draft to build this month again"; exit 1
+          fi
+          cd out
+          {
+            echo "The 2D base map of Germany with OpenStreetMap buildings (no LoD2, no terrain), built with"
+            echo "birdokulo-map-prep of $GITHUB_SHA from Geofabrik's germany-latest.osm.pbf (data as of $DATE)."
+            echo "Map data © OpenStreetMap contributors, ODbL 1.0 – show the attribution (docs/map.md)."
+            echo
+            echo "The archive is split into parts under 2 GiB; join them and check the result:"
+            echo
+            echo '```sh'
+            echo "cat $NAME.part-* > $NAME"
+            echo "sha256sum -c SHA256SUMS --ignore-missing"
+            echo '```'
+            echo
+            echo "Serve it with \`birdokulo-map-prep serve --archive $NAME\` or from any static host with range requests."
+          } > NOTES.md
+          gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Map tiles $MONTH" --notes-file NOTES.md \
+            ./*.part-* meta.json SHA256SUMS
