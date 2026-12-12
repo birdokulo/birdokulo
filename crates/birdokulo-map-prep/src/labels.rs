@@ -100,8 +100,34 @@ pub struct LineLabel {
 /// House numbers are shown from this zoom (tenths).
 pub const HOUSE_NUMBER_ZOOM: u8 = 170;
 
+/// Road numbers along their road (`ref`), as names of their own in the street name class: motorways (`A 100`)
+/// from z9 and federal roads (`B 1`, the parts of `ref` that start with `B`) from z11, ranked before street names.
+/// `A 1;A 61` becomes `A 1 / A 61`. Links are left out.
+fn ref_spec(tags: &HashMap<&str, &str>) -> Option<(LineSpec, String)> {
+    let (highway, value) = (*tags.get("highway")?, tags.get("ref")?);
+    let parts = value.split(';').map(str::trim).filter(|p| !p.is_empty());
+    let (parts, spec): (Vec<&str>, LineSpec) = match highway {
+        "motorway" => (parts.collect(), (Class::RoadName, REF_RANK_MOTORWAY, 90)),
+        "trunk" | "primary" | "secondary" => (
+            parts
+                .filter(|p| {
+                    p.strip_prefix('B').is_some_and(|n| n.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+                })
+                .collect(),
+            (Class::RoadName, REF_RANK_FEDERAL, 110),
+        ),
+        _ => return None,
+    };
+    let text = parts.join(" / ");
+    (!text.is_empty() && text.len() <= 64).then_some((spec, text))
+}
+
+/// Ranks of road numbers: placed before street names (whose rank is their road's class, at most `Trunk`).
+pub const REF_RANK_MOTORWAY: u8 = Class::Motorway as u8 + 2;
+pub const REF_RANK_FEDERAL: u8 = Class::Motorway as u8 + 1;
+
 /// What a name along a line is: class, rank, minimum zoom (tenths). Motorways are left out (their names are rare;
-/// their refs, e.g. "A 100", are OPEN).
+/// their numbers come from [`ref_spec`]).
 fn line_spec(tags: &HashMap<&str, &str>) -> Option<LineSpec> {
     if let Some(h) = tags.get("highway") {
         let (rank, zoom) = match *h {
@@ -242,6 +268,9 @@ impl WayLabels {
         let closed = refs.len() >= 4 && refs.first() == refs.last();
         if closed && let Some(n) = tags.get("addr:housenumber").and_then(|t| HouseNumber::new([0.0, 0.0], t)) {
             self.numbers.push((refs[0], refs[refs.len() / 2], n));
+        }
+        if let Some((spec, text)) = ref_spec(tags) {
+            self.lines.push((spec, text.into(), refs.to_vec()));
         }
         let Some(name) = name(tags) else { return };
         if let Some(spec) = line_spec(tags) {
@@ -452,6 +481,29 @@ mod tests {
         assert_eq!(point_spec(&tags(&[("natural", "water"), ("water", "river")])), None);
         assert_eq!(line_spec(&tags(&[("highway", "motorway")])), None);
         assert_eq!(line_spec(&tags(&[("highway", "residential")])), Some((Class::RoadName, Class::Minor as u8, 150)));
+    }
+
+    #[test]
+    fn road_numbers() {
+        let spec = |pairs: &[(&'static str, &'static str)]| ref_spec(&tags(pairs)).map(|(s, t)| (s.1, s.2, t));
+        assert_eq!(
+            spec(&[("highway", "motorway"), ("ref", "A 1;A 61")]),
+            Some((REF_RANK_MOTORWAY, 90, "A 1 / A 61".into()))
+        );
+        assert_eq!(
+            spec(&[("highway", "primary"), ("ref", "B 2;B 5")]),
+            Some((REF_RANK_FEDERAL, 110, "B 2 / B 5".into()))
+        );
+        assert_eq!(spec(&[("highway", "trunk"), ("ref", "B96")]).map(|s| s.2), Some("B96".into()));
+        assert_eq!(spec(&[("highway", "primary"), ("ref", "L 40")]), None);
+        assert_eq!(spec(&[("highway", "secondary"), ("ref", "L 40;B 101")]).map(|s| s.2), Some("B 101".into()));
+        assert_eq!(spec(&[("highway", "secondary"), ("ref", "Bahnhofstraße")]), None);
+        assert_eq!(spec(&[("highway", "motorway_link"), ("ref", "A 100")]), None);
+        assert_eq!(spec(&[("highway", "residential"), ("ref", "B 1")]), None);
+        // A road with a name and a number gets both.
+        let mut w = WayLabels::default();
+        w.way(&tags(&[("highway", "primary"), ("ref", "B 1"), ("name", "Unter den Linden")]), &[1, 2]);
+        assert_eq!(w.counts().0, 2);
     }
 
     #[test]

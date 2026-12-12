@@ -262,12 +262,16 @@ name = "birdokulo-map-prep"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "birdokulo-map",
  "birdokulo-map-format",
  "clap",
  "earcutr",
  "flate2",
  "osmpbf",
+ "png",
+ "pollster",
  "rayon",
+ "serde_json",
 ]
 
 [[package]]

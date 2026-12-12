@@ -6,8 +6,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Instant;
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use anyhow::{Context, Result};
-use birdokulo_map_format::{Class, lon_lat_to_world};
+use birdokulo_map_format::{Class, PIPELINE, POWER_LINE, POWER_MINOR_LINE, line_min_zoom, lon_lat_to_world};
 use osmpbf::{BlobDecode, BlobReader, Element, RelMemberType};
 use rayon::prelude::*;
 
@@ -17,9 +19,12 @@ use crate::labels::{self, Labels, NodeLabels, WayLabels};
 /// A line to draw.
 #[derive(Debug)]
 pub struct LineFeature {
-    pub class: Class,
+    /// A line class: `Class::… as u8`, or one of `format::ADDED_LINE_CLASSES`.
+    pub class: u8,
     /// The lowest zoom level the line is drawn at (its class's, later for motorway links and the like).
     pub min_zoom: u8,
+    /// The highest (context extracts stop early).
+    pub max_zoom: u8,
     pub points: Vec<P>,
 }
 
@@ -27,13 +32,23 @@ pub struct LineFeature {
 #[derive(Debug)]
 pub struct AreaFeature {
     pub class: Class,
+    pub min_zoom: u8,
+    pub max_zoom: u8,
     pub rings: Vec<Vec<P>>,
+}
+
+impl AreaFeature {
+    pub fn new(class: Class, rings: Vec<Vec<P>>) -> AreaFeature {
+        AreaFeature { class, min_zoom: class.min_zoom(), max_zoom: class.max_zoom(), rings }
+    }
 }
 
 /// A place name.
 #[derive(Debug)]
 pub struct PlaceFeature {
+    pub id: i64,
     pub class: Class,
+    pub max_zoom: u8,
     pub point: P,
     pub population: u32,
     pub name: String,
@@ -46,9 +61,74 @@ pub struct Data {
     pub places: Vec<PlaceFeature>,
     /// Streets, rivers, stations, points of interest, house numbers, named areas (`labels.rs`).
     pub labels: Labels,
+    /// `natural=coastline` ways (id, positions in the way's direction), for the sea (`sea.rs`).
+    pub coast: Vec<(i64, Vec<P>)>,
+    /// The ids of what was read, when asked for ([`Options::keep_ids`]).
+    pub ids: Option<Ids>,
 }
 
-fn line_class(tags: &HashMap<&str, &str>) -> Option<Class> {
+/// OSM ids of what an extract contributed (sorted), so that a context extract leaves them out.
+#[derive(Debug, Default)]
+pub struct Ids {
+    pub ways: Vec<i64>,
+    pub relations: Vec<i64>,
+    pub nodes: Vec<i64>,
+}
+
+impl Ids {
+    fn has(list: &[i64], id: i64) -> bool {
+        list.binary_search(&id).is_ok()
+    }
+}
+
+/// What to read.
+#[derive(Debug, Default)]
+pub struct Options<'a> {
+    /// Power lines and pipelines (`--utilities`).
+    pub utilities: bool,
+    /// Keep the ids of what is read ([`Data::ids`]).
+    pub keep_ids: bool,
+    /// Read as a context extract: only land and water, major roads, railways, borders and places, up to this zoom
+    /// level, leaving out what the main extract has (by OSM id), no labels.
+    pub context: Option<(u8, &'a Ids)>,
+}
+
+/// Whether a context extract keeps a line or fill class (coarse: what shows at low zoom levels).
+fn context_class(class: u8) -> bool {
+    [
+        Class::Coastline,
+        Class::BoundaryCountry,
+        Class::BoundaryState,
+        Class::Motorway,
+        Class::Trunk,
+        Class::Primary,
+        Class::Rail,
+        Class::River,
+        Class::Canal,
+        Class::Water,
+        Class::Forest,
+        Class::City,
+        Class::Town,
+        Class::Village,
+    ]
+    .iter()
+    .any(|c| *c as u8 == class)
+}
+
+/// The line class of a way: a [`Class`] number, or with `utilities` also power lines and pipelines.
+fn line_class(tags: &HashMap<&str, &str>, utilities: bool) -> Option<u8> {
+    if utilities {
+        match (tags.get("power"), tags.get("man_made")) {
+            (Some(&"line"), _) => return Some(POWER_LINE),
+            (Some(&"minor_line"), _) => return Some(POWER_MINOR_LINE),
+            (_, Some(&"pipeline")) => return Some(PIPELINE),
+            _ => {}
+        }
+    }
+    road_or_water_class(tags).map(|c| c as u8)
+}
+
+fn road_or_water_class(tags: &HashMap<&str, &str>) -> Option<Class> {
     if let Some(h) = tags.get("highway") {
         return match *h {
             "motorway" | "motorway_link" => Some(Class::Motorway),
@@ -140,12 +220,15 @@ fn parse_population(text: &str) -> u32 {
     digits.chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0)
 }
 
+/// Member ways of a multipolygon: id, whether outer.
+type Members = Vec<(i64, bool)>;
+
 #[derive(Debug, Default)]
 struct Pass1 {
-    /// Tagged ways: id, class, is area, minimum zoom, node ids.
-    ways: Vec<(i64, Class, bool, u8, Vec<i64>)>,
-    /// Multipolygon relations: class, (way id, is outer).
-    multipolygons: Vec<(Class, Vec<(i64, bool)>)>,
+    /// Tagged ways: id, class (a fill class when an area), is area, minimum zoom, node ids.
+    ways: Vec<(i64, u8, bool, u8, Vec<i64>)>,
+    /// Multipolygon relations: id, class, (way id, is outer).
+    multipolygons: Vec<(i64, Class, Members)>,
     /// Administrative boundaries: way id, class.
     boundaries: Vec<(i64, Class)>,
     labels: WayLabels,
@@ -186,50 +269,70 @@ pub fn iso_date(seconds: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", secs / 3600, secs / 60 % 60, secs % 60)
 }
 
-pub fn read(path: &Path) -> Result<Data> {
+pub fn read(path: &Path, opts: &Options) -> Result<Data> {
+    let context = opts.context.map(|(_, ids)| ids);
+    let labelled = context.is_none();
     // Pass 1: tagged ways and relations.
     let t = Instant::now();
-    let pass1 = blobs(path)?
+    let mut pass1 = blobs(path)?
         .map(|block| {
             let mut out = Pass1::default();
             for element in block.elements() {
                 match element {
                     Element::Way(way) => {
+                        if context.is_some_and(|ids| Ids::has(&ids.ways, way.id())) {
+                            continue;
+                        }
                         let tags: HashMap<&str, &str> = way.tags().collect();
                         if tags.is_empty() {
                             continue;
                         }
                         let refs: Vec<i64> = way.refs().collect();
-                        out.labels.way(&tags, &refs);
+                        if labelled {
+                            out.labels.way(&tags, &refs);
+                        }
                         let closed = refs.len() >= 4 && refs.first() == refs.last();
+                        let keep = |class: u8| context.is_none() || context_class(class);
                         if closed
                             && tags.get("area") != Some(&"no")
                             && let Some(class) = area_class(&tags)
                         {
-                            out.ways.push((way.id(), class, true, class.min_zoom(), refs));
-                        } else if let Some(class) = line_class(&tags) {
+                            if keep(class as u8) {
+                                out.ways.push((way.id(), class as u8, true, class.min_zoom(), refs));
+                            }
+                        } else if let Some(class) = line_class(&tags, opts.utilities)
+                            && keep(class)
+                        {
                             let link = tags.get("highway").is_some_and(|h| h.ends_with("_link"));
-                            let min_zoom = if link { class.min_zoom().max(11) } else { class.min_zoom() };
+                            let zoom = line_min_zoom(class).unwrap_or(14);
+                            let min_zoom = if link { zoom.max(11) } else { zoom };
                             out.ways.push((way.id(), class, false, min_zoom, refs));
                         }
                     }
                     Element::Relation(rel) => {
+                        if context.is_some_and(|ids| Ids::has(&ids.relations, rel.id())) {
+                            continue;
+                        }
                         let tags: HashMap<&str, &str> = rel.tags().collect();
                         match tags.get("type") {
                             Some(&"multipolygon") => {
-                                out.labels.multipolygon(&tags, || {
-                                    rel.members()
-                                        .filter(|m| m.member_type == RelMemberType::Way)
-                                        .map(|m| (m.member_id, m.role().unwrap_or("") != "inner"))
-                                        .collect()
-                                });
-                                if let Some(class) = area_class(&tags) {
+                                if labelled {
+                                    out.labels.multipolygon(&tags, || {
+                                        rel.members()
+                                            .filter(|m| m.member_type == RelMemberType::Way)
+                                            .map(|m| (m.member_id, m.role().unwrap_or("") != "inner"))
+                                            .collect()
+                                    });
+                                }
+                                if let Some(class) = area_class(&tags)
+                                    && (context.is_none() || context_class(class as u8))
+                                {
                                     let members = rel
                                         .members()
                                         .filter(|m| m.member_type == RelMemberType::Way)
                                         .map(|m| (m.member_id, m.role().unwrap_or("") != "inner"))
                                         .collect();
-                                    out.multipolygons.push((class, members));
+                                    out.multipolygons.push((rel.id(), class, members));
                                 }
                             }
                             Some(&"boundary") if tags.get("boundary") == Some(&"administrative") => {
@@ -280,7 +383,7 @@ pub fn read(path: &Path) -> Result<Data> {
     let wanted: HashSet<i64> = pass1
         .multipolygons
         .iter()
-        .flat_map(|(_, m)| m.iter().map(|(id, _)| *id))
+        .flat_map(|(_, _, m)| m.iter().map(|(id, _)| *id))
         .chain(boundary.keys().copied())
         .chain(pass1.labels.member_ids())
         .collect();
@@ -290,6 +393,7 @@ pub fn read(path: &Path) -> Result<Data> {
             for element in block.elements() {
                 if let Element::Way(way) = element
                     && wanted.contains(&way.id())
+                    && !context.is_some_and(|ids| Ids::has(&ids.ways, way.id()))
                 {
                     let maritime = way.tags().any(|(k, v)| k == "maritime" && v == "yes");
                     out.push((way.id(), maritime, way.refs().collect()));
@@ -314,9 +418,12 @@ pub fn read(path: &Path) -> Result<Data> {
         .collect();
     ids.par_sort_unstable();
     ids.dedup();
-    let (found, places, node_labels) = blobs(path)?
+    // Positions as fixed-point world coordinates (2³² across the world, about 1 cm), written in place from the
+    // parallel blocks: no list of (index, position) pairs in between, half the memory of f64 pairs.
+    let coords: Vec<AtomicU64> = (0..ids.len()).map(|_| AtomicU64::new(MISSING)).collect();
+    let context_zoom = opts.context.map(|(z, _)| z);
+    let (places, node_labels) = blobs(path)?
         .map(|block| {
-            let mut found: Vec<(usize, P)> = Vec::new();
             let mut places: Vec<PlaceFeature> = Vec::new();
             let mut node_labels = NodeLabels::default();
             let mut visit = |id: i64, lon: f64, lat: f64, tags: &mut dyn Iterator<Item = (&str, &str)>| {
@@ -325,13 +432,18 @@ pub fn read(path: &Path) -> Result<Data> {
                     [x, y]
                 };
                 if let Ok(i) = ids.binary_search(&id) {
-                    found.push((i, point()));
+                    coords[i].store(pack(point()), Ordering::Relaxed);
+                }
+                if context.is_some_and(|ids| Ids::has(&ids.nodes, id)) {
+                    return;
                 }
                 let tags: HashMap<&str, &str> = tags.collect();
                 if tags.is_empty() {
                     return;
                 }
-                node_labels.node(&tags, point());
+                if labelled {
+                    node_labels.node(&tags, point());
+                }
                 let name = labels::name(&tags).map(str::to_string);
                 let (mut class, mut population) = (None, 0);
                 for (k, v) in tags {
@@ -341,8 +453,11 @@ pub fn read(path: &Path) -> Result<Data> {
                         _ => {}
                     }
                 }
-                if let (Some(class), Some(name)) = (class, name) {
-                    places.push(PlaceFeature { class, point: point(), population, name });
+                if let (Some(class), Some(name)) = (class, name)
+                    && (context.is_none() || context_class(class as u8))
+                {
+                    let max_zoom = context_zoom.map_or(class.max_zoom(), |z| z.min(class.max_zoom()));
+                    places.push(PlaceFeature { class, max_zoom, point: point(), population, name, id });
                 }
             };
             for element in block.elements() {
@@ -352,37 +467,58 @@ pub fn read(path: &Path) -> Result<Data> {
                     _ => {}
                 }
             }
-            (found, places, node_labels)
+            (places, node_labels)
         })
         .reduce(
-            || (Vec::new(), Vec::new(), NodeLabels::default()),
+            || (Vec::new(), NodeLabels::default()),
             |mut a, mut b| {
                 a.0.append(&mut b.0);
                 a.1.append(&mut b.1);
-                a.2.append(&mut b.2);
                 a
             },
         );
-    let mut coords: Vec<P> = vec![[f64::NAN, f64::NAN]; ids.len()];
-    for (i, p) in found {
-        coords[i] = p;
-    }
+    let coords: Vec<u64> = coords.into_iter().map(AtomicU64::into_inner).collect();
     eprintln!("pass 3 (nodes): {} node positions, {} places in {:.1?}", ids.len(), places.len(), t.elapsed());
 
     // Resolve geometry.
     let t = Instant::now();
+    let mut data_ids = None;
     let resolve = |refs: &[i64]| -> Option<Vec<P>> {
-        refs.iter().map(|id| ids.binary_search(id).ok().map(|i| coords[i]).filter(|p| !p[0].is_nan())).collect()
+        refs.iter()
+            .map(|id| ids.binary_search(id).ok().map(|i| coords[i]).filter(|c| *c != MISSING).map(unpack))
+            .collect()
     };
-    let mut data = Data { places, ..Data::default() };
-    let mut lines: Vec<(Class, u8, Vec<i64>)> = Vec::new();
-    for (_, class, is_area, min_zoom, refs) in &pass1.ways {
-        if *is_area {
-            if let Some(points) = resolve(refs) {
-                data.areas.push(AreaFeature { class: *class, rings: vec![points] });
+    let max_zoom = |class_max: u8| context_zoom.map_or(class_max, |z| z.min(class_max));
+    if opts.keep_ids {
+        let mut kept = Ids {
+            ways: pass1.ways.iter().map(|w| w.0).chain(members.iter().map(|m| m.0)).collect(),
+            relations: pass1.multipolygons.iter().map(|m| m.0).collect(),
+            nodes: places.iter().map(|p| p.id).collect(),
+        };
+        for list in [&mut kept.ways, &mut kept.relations, &mut kept.nodes] {
+            list.par_sort_unstable();
+            list.dedup();
+        }
+        data_ids = Some(kept);
+    }
+    let mut data = Data { places, ids: data_ids, ..Data::default() };
+    let mut lines: Vec<(u8, u8, Vec<i64>)> = Vec::new();
+    // Taken, not cloned: the node lists of all ways are one of the largest blocks.
+    for (id, class, is_area, min_zoom, refs) in std::mem::take(&mut pass1.ways) {
+        if is_area {
+            let class = Class::from_u8(class).expect("a fill class");
+            if let Some(points) = resolve(&refs) {
+                let mut area = AreaFeature::new(class, vec![points]);
+                area.max_zoom = max_zoom(area.max_zoom);
+                data.areas.push(area);
             }
         } else {
-            lines.push((*class, *min_zoom, refs.clone()));
+            if class == Class::Coastline as u8
+                && let Some(points) = resolve(&refs)
+            {
+                data.coast.push((id, points));
+            }
+            lines.push((class, min_zoom, refs));
         }
     }
     let member_refs: HashMap<i64, (bool, &Vec<i64>)> = members.iter().map(|(id, m, r)| (*id, (*m, r))).collect();
@@ -398,14 +534,16 @@ pub fn read(path: &Path) -> Result<Data> {
     );
     data.labels = labels;
     for (id, class) in &boundary {
-        if let Some((false, refs)) = member_refs.get(id) {
-            lines.push((*class, class.min_zoom(), (*refs).clone()));
+        if let Some((false, refs)) = member_refs.get(id)
+            && (context.is_none() || context_class(*class as u8))
+        {
+            lines.push((*class as u8, class.min_zoom(), (*refs).clone()));
         }
     }
     // Join lines of the same class and minimum zoom that share an end node: fewer, longer lines simplify better
     // and need fewer vertices (OSM splits roads at every bridge, speed limit or lane change).
     let before = lines.len();
-    let mut groups: HashMap<(Class, u8), Vec<Vec<i64>>> = HashMap::new();
+    let mut groups: HashMap<(u8, u8), Vec<Vec<i64>>> = HashMap::new();
     for (class, min_zoom, refs) in lines {
         groups.entry((class, min_zoom)).or_default().push(refs);
     }
@@ -415,7 +553,7 @@ pub fn read(path: &Path) -> Result<Data> {
             merge_lines(ways)
                 .into_iter()
                 .filter_map(|refs| resolve(&refs))
-                .map(move |points| LineFeature { class, min_zoom, points })
+                .map(move |points| LineFeature { class, min_zoom, max_zoom: max_zoom(u8::MAX), points })
                 .collect::<Vec<_>>()
         })
         .collect();
@@ -424,7 +562,7 @@ pub fn read(path: &Path) -> Result<Data> {
     let areas: Vec<AreaFeature> = pass1
         .multipolygons
         .par_iter()
-        .flat_map_iter(|(class, members)| {
+        .flat_map_iter(|(_, class, members)| {
             let ways = |outer: bool| -> Vec<Vec<i64>> {
                 members
                     .iter()
@@ -442,7 +580,14 @@ pub fn read(path: &Path) -> Result<Data> {
                     p.push(inner);
                 }
             }
-            polygons.into_iter().map(|rings| AreaFeature { class: *class, rings }).collect::<Vec<_>>()
+            polygons
+                .into_iter()
+                .map(|rings| {
+                    let mut area = AreaFeature::new(*class, rings);
+                    area.max_zoom = max_zoom(area.max_zoom);
+                    area
+                })
+                .collect::<Vec<_>>()
         })
         .collect();
     data.areas.extend(areas);
@@ -454,6 +599,20 @@ pub fn read(path: &Path) -> Result<Data> {
         t.elapsed()
     );
     Ok(data)
+}
+
+/// A node position not (yet) found.
+const MISSING: u64 = u64::MAX;
+const FIXED: f64 = 4_294_967_296.0;
+
+/// World coordinates as two 32-bit fixed-point numbers (the largest value is left for [`MISSING`]).
+fn pack(p: P) -> u64 {
+    let f = |v: f64| (v * FIXED).clamp(0.0, FIXED - 2.0) as u64;
+    f(p[0]) << 32 | f(p[1])
+}
+
+fn unpack(c: u64) -> P {
+    [(c >> 32) as f64 / FIXED, (c & 0xffff_ffff) as f64 / FIXED]
 }
 
 /// Joins ways (node id lists) that share an end node into longer lines, greedily.
@@ -565,8 +724,21 @@ mod tests {
         assert_eq!(area_class(&t(&[("landuse", "retail")])), Some(Class::Industrial));
         assert_eq!(area_class(&t(&[("landuse", "cemetery")])), Some(Class::Park));
         assert_eq!(area_class(&t(&[("landuse", "farmland")])), None);
-        assert_eq!(line_class(&t(&[("highway", "pedestrian")])), Some(Class::Path));
-        assert_eq!(line_class(&t(&[("highway", "service")])), Some(Class::Service));
+        assert_eq!(line_class(&t(&[("highway", "pedestrian")]), false), Some(Class::Path as u8));
+        assert_eq!(line_class(&t(&[("highway", "service")]), false), Some(Class::Service as u8));
+        assert_eq!(line_class(&t(&[("power", "line")]), false), None);
+        assert_eq!(line_class(&t(&[("power", "line")]), true), Some(POWER_LINE));
+        assert_eq!(line_class(&t(&[("power", "minor_line")]), true), Some(POWER_MINOR_LINE));
+        assert_eq!(line_class(&t(&[("man_made", "pipeline")]), true), Some(PIPELINE));
+        assert!(context_class(Class::Motorway as u8) && !context_class(Class::Minor as u8));
+    }
+
+    #[test]
+    fn fixed_point_positions() {
+        let (x, y) = lon_lat_to_world(13.4, 52.52);
+        let p = unpack(pack([x, y]));
+        assert!((p[0] - x).abs() < 1e-9 && (p[1] - y).abs() < 1e-9);
+        assert_ne!(pack([1.0, 1.0]), MISSING);
     }
 
     #[test]
