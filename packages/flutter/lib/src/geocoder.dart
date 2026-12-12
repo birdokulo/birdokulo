@@ -5,7 +5,8 @@
 import 'dart:convert';
 import 'dart:io';
 
-/// How good a result is (the API's `QualityView`); [unknown] for a value a newer server may send.
+/// How good a result is (the API's `QualityView`); [named] is a named place (`name` in the API – an enum's `name` is
+/// taken in Dart); [unknown] for a value a newer server may send.
 enum Quality {
   exact,
   block,
@@ -13,17 +14,29 @@ enum Quality {
   interpolated,
   street,
   place,
+  named,
   unknown;
 
   static Quality parse(String? value) => switch (value) {
-        'exact' => exact,
-        'block' => block,
-        'partial_block' => partialBlock,
-        'interpolated' => interpolated,
-        'street' => street,
-        'place' => place,
-        _ => unknown,
-      };
+    'exact' => exact,
+    'block' => block,
+    'partial_block' => partialBlock,
+    'interpolated' => interpolated,
+    'street' => street,
+    'place' => place,
+    'name' => named,
+    _ => unknown,
+  };
+}
+
+/// A block of house numbers as asked (`7-9`): the first, the last, and the step between them – 2 where both are on
+/// the same side of the street, else 1.
+class HouseRange {
+  final String from;
+  final String to;
+  final int step;
+
+  const HouseRange({required this.from, required this.to, required this.step});
 }
 
 /// One result of a search: the address, its coordinate (WGS 84) and how good it is.
@@ -61,6 +74,18 @@ class Hit {
   /// The country as an ISO 3166-1 code (`DE`), where known.
   final String? country;
 
+  /// For a block asked for (`7-9`): its first and last number and the step.
+  final HouseRange? range;
+
+  /// A named place's name (quality [Quality.named]).
+  final String? name;
+
+  /// A named place's category, as OpenStreetMap's tag (`tourism=attraction`).
+  final String? category;
+
+  /// Reverse geocoding: metres from the point asked for.
+  final double? distance;
+
   const Hit({
     required this.label,
     required this.street,
@@ -78,10 +103,15 @@ class Hit {
     this.municipalityKey,
     this.state,
     this.country,
+    this.range,
+    this.name,
+    this.category,
+    this.distance,
   });
 
   factory Hit.fromJson(Map<String, dynamic> j) {
     List<String> strings(String key) => [for (final s in (j[key] as List<dynamic>? ?? const [])) s as String];
+    final range = j['range'] as Map<String, dynamic>?;
     return Hit(
       label: j['label'] as String,
       street: j['street'] as String? ?? '',
@@ -99,6 +129,16 @@ class Hit {
       municipalityKey: j['municipality_key'] as String?,
       state: j['state'] as String?,
       country: j['country'] as String?,
+      range: range == null
+          ? null
+          : HouseRange(
+              from: range['from'] as String,
+              to: range['to'] as String,
+              step: (range['step'] as num? ?? 1).toInt(),
+            ),
+      name: j['name'] as String?,
+      category: j['category'] as String?,
+      distance: (j['distance'] as num?)?.toDouble(),
     );
   }
 }
@@ -142,7 +182,10 @@ class StateCoverage {
   /// Addresses per source.
   final Map<String, int> sources;
 
-  const StateCoverage({this.state, required this.addresses, required this.official, required this.sources});
+  /// Whether the state's official data is loaded (`official`), or OpenStreetMap only (`osm`).
+  final String? kind;
+
+  const StateCoverage({this.state, required this.addresses, required this.official, required this.sources, this.kind});
 }
 
 /// What a server serves.
@@ -153,6 +196,9 @@ class Data {
   final List<String> files;
   final int streets;
   final int addresses;
+
+  /// Named places: shops, sights, offices, stations.
+  final int names;
   final List<Source> sources;
   final List<StateCoverage> coverage;
 
@@ -161,6 +207,7 @@ class Data {
     required this.files,
     required this.streets,
     required this.addresses,
+    this.names = 0,
     required this.sources,
     required this.coverage,
   });
@@ -175,6 +222,7 @@ class Data {
       files: [for (final f in list('files')) f['name'] as String],
       streets: count(j['streets']),
       addresses: count(j['addresses']),
+      names: count(j['names']),
       sources: [
         for (final s in list('sources'))
           Source(
@@ -190,6 +238,7 @@ class Data {
             state: c['state'] as String?,
             addresses: count(c['addresses']),
             official: count(c['official']),
+            kind: c['kind'] as String?,
             sources: {
               for (final e in (c['sources'] as Map<String, dynamic>? ?? const {}).entries) e.key: count(e.value),
             },
@@ -241,6 +290,15 @@ class Geocoder {
     if (postcode != null && postcode.isNotEmpty) 'postcode': postcode,
     if (place != null && place.isNotEmpty) 'place': place,
     ..._options(limit, lat, lon, bbox),
+  });
+
+  /// Reverse geocoding: the addresses nearest to a point, the nearest first, each with its [Hit.distance] in metres.
+  /// [limit]: 1 to 50 (default 5); [radius]: metres, up to 10,000 (default 1,000).
+  Future<List<Hit>> reverse(double lat, double lon, {int? limit, double? radius}) => _hits('reverse', {
+    'lat': '$lat',
+    'lon': '$lon',
+    if (limit != null) 'limit': '$limit',
+    if (radius != null) 'radius': '$radius',
   });
 
   /// Whether the server is up: it answers only once its data is loaded.

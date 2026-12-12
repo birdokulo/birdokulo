@@ -12,6 +12,7 @@ export {
   type GeocoderOptions,
   type Hit,
   type Quality,
+  type ReverseOptions,
   type SearchOptions,
   type TextSearchOptions,
 } from "./geocoder.js";

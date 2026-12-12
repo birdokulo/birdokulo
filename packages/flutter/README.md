@@ -6,6 +6,8 @@ The birdokulo SDK for Flutter: `Geocoder`, the client of a birdokulo geocoder (`
 final geocoder = Geocoder(Uri.parse('https://geo.example.org'));
 final hits = await geocoder.search('Bismarckstraße 27, 50672 Köln', limit: 5);
 print('${hits.first.label} ${hits.first.lat} ${hits.first.lon} ${hits.first.quality}');
+final near = await geocoder.reverse(52.5163, 13.3777, limit: 3, radius: 200); // the nearest addresses
+print(near.firstOrNull?.distance); // metres
 ```
 
 Results come best first; a refused or failed request throws `GeocoderException` with the HTTP status and the server's
