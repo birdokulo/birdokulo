@@ -1,0 +1,4 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+body { margin: 0; font: 14px system-ui, sans-serif; }
+#map { width: 640px; height: 400px; }
+#result { white-space: pre-wrap; }

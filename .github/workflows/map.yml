@@ -63,6 +63,11 @@ jobs:
           pnpm check
           pnpm --dir examples/solid build
           npm pack --dry-run --json | grep -q '"dist/pkg/birdokulo_map_wasm_bg.wasm"'
+      # The SDK under a strict Content Security Policy, in headless Chrome (on the runner image): the WASM core must
+      # load and nothing may be blocked; without a GPU a MapError still passes (examples/csp).
+      - name: SDK under a strict CSP – headless Chrome
+        working-directory: packages/ts
+        run: sh examples/csp/check.sh
 
   flutter:
     runs-on: ubuntu-latest

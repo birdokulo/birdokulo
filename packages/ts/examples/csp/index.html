@@ -1,0 +1,16 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- The SDK under a strict Content Security Policy (serve.mjs sends it): no inline script or style, nothing from
+     other origins, WebAssembly allowed with 'wasm-unsafe-eval'. The result goes into #result as JSON. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>@birdokulo/sdk under a strict CSP</title>
+    <link rel="stylesheet" href="/examples/csp/style.css" />
+    <script type="module" src="/examples/csp/main.js"></script>
+  </head>
+  <body>
+    <div id="map"></div>
+    <pre id="result">running</pre>
+  </body>
+</html>

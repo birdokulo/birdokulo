@@ -24,6 +24,19 @@ const map = await BirdokuloMap.create(document.getElementById("map")!, { archive
 map.setTheme("korvo");
 ```
 
+Your own things on the map: `map.project([lon, lat, …])` gives CSS pixels (NaN behind the camera), `unproject` the
+way back; project again on the `viewchange` event. `fitBounds`, `setZoomRange`, `set2d` (flat, north up, no turning
+or tilting), `setAppearance(dark)` (the theme's light or dark member). `map.sources()` names what the map shows, each
+with its licence and link, for the attribution; `dataDate()` says how old the data is.
+
+When the GPU cannot draw the map, `create` throws a `MapError` with `kind` (`no-adapter`, `limits`, `device`) and
+`permanent` set: show something else instead – a static image, a list. A device lost later fires the `error` event
+(and `onError`).
+
+Content Security Policy: the map needs `script-src 'self' 'wasm-unsafe-eval'` (to compile its WebAssembly) and
+`connect-src` for where the package and the tiles are served from; no inline scripts or styles, no `unsafe-eval`, no
+workers. [examples/csp](examples/csp/) is a page under such a policy (`node examples/csp/serve.mjs`), checked in CI.
+
 Install: `npm install @birdokulo/sdk` (or pnpm, yarn). The package ships the WASM core beside its JavaScript; bundlers
 such as Vite pick it up as an asset. Early (0.x): the API may still change.
 
