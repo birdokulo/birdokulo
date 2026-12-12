@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: MIT
+// The build hook: bundles the map engine's native library (crates/birdokulo-map-ffi) with the app, as the code asset
+// package:birdokulo_sdk/birdokulo_map_ffi that lib/src/engine.dart binds to.
+//
+// Inside the birdokulo repository it builds the library with cargo (for the target Flutter asks for). From pub.dev it
+// downloads the library of this version from the GitHub release (v<version>) and checks it against the SHA-256 in
+// hook/hashes.json, which the release writes into the package; a file that does not match is never used.
+//
+// Platforms (as falkOSS builds them): macOS arm64, iOS arm64 (device and simulator), Android arm64, Windows x64,
+// Linux x64 and arm64.
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:code_assets/code_assets.dart';
+import 'package:crypto/crypto.dart';
+import 'package:hooks/hooks.dart';
+
+const _releases = 'https://github.com/birdokulo/birdokulo/releases/download';
+
+void main(List<String> args) async {
+  await build(args, (input, output) async {
+    if (!input.config.buildCodeAssets) return;
+    final target = _Target.of(input.config.code);
+    final repo = input.packageRoot.resolve('../../');
+    final crate = File.fromUri(repo.resolve('crates/birdokulo-map-ffi/Cargo.toml'));
+    final File library;
+    if (crate.existsSync()) {
+      library = await _cargo(repo, target);
+      output.dependencies
+        ..add(repo.resolve('crates/'))
+        ..add(repo.resolve('Cargo.lock'));
+    } else {
+      library = await _download(input.packageRoot, input.outputDirectoryShared, target);
+      output.dependencies.add(input.packageRoot.resolve('hook/hashes.json'));
+    }
+    output.assets.code.add(
+      CodeAsset(
+        package: input.packageName,
+        name: 'birdokulo_map_ffi',
+        linkMode: DynamicLoadingBundled(),
+        file: library.uri,
+      ),
+    );
+  });
+}
+
+/// One platform the library is built for: its name in the release (`macos-arm64`), Rust's target triple and the
+/// library's file name.
+class _Target {
+  final String name;
+  final String triple;
+  final String file;
+
+  const _Target(this.name, this.triple, this.file);
+
+  static _Target of(CodeConfig code) {
+    final os = code.targetOS;
+    final arch = code.targetArchitecture;
+    const dylib = 'libbirdokulo_map_ffi.dylib';
+    const so = 'libbirdokulo_map_ffi.so';
+    if (os == OS.macOS && arch == Architecture.arm64) {
+      return const _Target('macos-arm64', 'aarch64-apple-darwin', dylib);
+    }
+    if (os == OS.iOS && arch == Architecture.arm64) {
+      return code.iOS.targetSdk == IOSSdk.iPhoneSimulator
+          ? const _Target('ios-sim-arm64', 'aarch64-apple-ios-sim', dylib)
+          : const _Target('ios-arm64', 'aarch64-apple-ios', dylib);
+    }
+    if (os == OS.android && arch == Architecture.arm64) {
+      return const _Target('android-arm64', 'aarch64-linux-android', so);
+    }
+    if (os == OS.windows && arch == Architecture.x64) {
+      return const _Target('windows-x64', 'x86_64-pc-windows-msvc', 'birdokulo_map_ffi.dll');
+    }
+    if (os == OS.linux && arch == Architecture.x64) {
+      return const _Target('linux-x64', 'x86_64-unknown-linux-gnu', so);
+    }
+    if (os == OS.linux && arch == Architecture.arm64) {
+      return const _Target('linux-arm64', 'aarch64-unknown-linux-gnu', so);
+    }
+    throw UnsupportedError(
+      'birdokulo_sdk has no map engine for $os on $arch: it is built for macOS arm64, iOS arm64, Android arm64, '
+      'Windows x64 and Linux x64/arm64 – ask at https://github.com/birdokulo/birdokulo/issues',
+    );
+  }
+
+  /// The file's name in the GitHub release: `birdokulo_map_ffi-macos-arm64.dylib`.
+  String get asset => 'birdokulo_map_ffi-$name${file.substring(file.lastIndexOf('.'))}';
+}
+
+/// In the repository: cargo builds the library for the target (its Rust target must be installed).
+Future<File> _cargo(Uri repo, _Target target) async {
+  final result = await Process.run(
+    'cargo',
+    ['build', '--release', '--locked', '-p', 'birdokulo-map-ffi', '--target', target.triple],
+    workingDirectory: repo.toFilePath(),
+  );
+  if (result.exitCode != 0) {
+    throw Exception('cargo could not build birdokulo-map-ffi for ${target.triple}:\n${result.stderr}');
+  }
+  return File.fromUri(repo.resolve('target/${target.triple}/release/${target.file}'));
+}
+
+/// From pub.dev: the release's library for the target, checked against hook/hashes.json; kept between builds.
+Future<File> _download(Uri package, Uri shared, _Target target) async {
+  final hashes = jsonDecode(await File.fromUri(package.resolve('hook/hashes.json')).readAsString()) as Map<String, dynamic>;
+  final version = hashes['version'] as String;
+  final expected = (hashes['sha256'] as Map<String, dynamic>)[target.name] as String?;
+  if (expected == null) throw UnsupportedError('birdokulo_sdk $version has no map engine for ${target.name}');
+
+  final dir = Directory.fromUri(shared.resolve('$version/${target.name}/'));
+  final file = File('${dir.path}${target.file}');
+  if (file.existsSync() && sha256.convert(await file.readAsBytes()).toString() == expected) return file;
+
+  final url = Uri.parse('$_releases/v$version/${target.asset}');
+  final client = HttpClient();
+  try {
+    final response = await (await client.getUrl(url)).close();
+    if (response.statusCode != HttpStatus.ok) {
+      throw HttpException('could not download the map engine: HTTP ${response.statusCode}', uri: url);
+    }
+    final bytes = <int>[];
+    await response.forEach(bytes.addAll);
+    final actual = sha256.convert(bytes).toString();
+    if (actual != expected) {
+      throw Exception('the map engine from $url does not match hook/hashes.json (SHA-256 $actual, expected $expected)');
+    }
+    await dir.create(recursive: true);
+    final part = File('${file.path}.part');
+    await part.writeAsBytes(bytes, flush: true);
+    await part.rename(file.path);
+    return file;
+  } finally {
+    client.close();
+  }
+}

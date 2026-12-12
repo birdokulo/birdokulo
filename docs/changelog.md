@@ -8,6 +8,16 @@ nav_order: 7
 What changed from release to release – newest first. A release (`.github/workflows/release.yml`) takes its notes from
 its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the code has (`scripts/release-version.py`).
 
+## [0.1.1] – 2026-12-12
+
+The SDKs, released: the map for Flutter and for the web.
+
+- Flutter: `birdokulo_sdk` on pub.dev. Its build hook brings the map engine along – the native library from this
+  release (macOS and iOS arm64, Android arm64, Windows x64, Linux x64 and arm64), checked by SHA-256; inside the
+  repository it builds it with cargo.
+- Web: `@birdokulo/sdk` on npm, with the WASM core beside its JavaScript and types.
+- The release builds the native library for every platform and attaches it; CI builds it on every change of the map.
+
 ## [0.1.0] – 2026-12-12
 
 The first release – early, not stable yet: geocoding from official house coordinates and OpenStreetMap, and a map of

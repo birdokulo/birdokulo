@@ -31,9 +31,12 @@ preparation, the server and the examples are AGPL-3.0-or-later – the split is 
 licence decision of birdokulo. Map data © OpenStreetMap contributors, ODbL 1.0 – every client must show the
 attribution (`birdokulo_map::ATTRIBUTION`, grown by the sources of what is drawn: `attribution()`).
 
-**Native library of the Flutter package (OPEN):** the package does not build or bundle the Rust library yet; the
-example's build script does (`libbirdokulo_map_ffi.dylib` into the app). Before publishing, the package builds it
-itself (Dart build hooks or a podspec) – until then `publish_to: none`, and the SDK is `private` likewise.
+**Native library of the Flutter package:** the package's build hook (`packages/flutter/hook/build.dart`) bundles it as
+the code asset `package:birdokulo_sdk/birdokulo_map_ffi` (`engine.dart` binds it with `@Native`). Inside the repository
+it builds it with cargo for the target Flutter asks for; from pub.dev it downloads the release's build
+(`birdokulo_map_ffi-<platform>.<ext>`, made by `.github/workflows/map-native.yml`) and checks it against the SHA-256 in
+`hook/hashes.json`, which the release writes into the package. Platforms: macOS and iOS arm64, Android arm64, Windows
+x64, Linux x64 and arm64. The web SDK ships its WASM core in the npm package.
 
 ## Build and run
 

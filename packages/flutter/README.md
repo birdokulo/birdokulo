@@ -1,14 +1,21 @@
 # birdokulo_sdk
 
-The birdokulo SDK for Flutter. For now it is the map (a client for the birdokulo API follows): `MapEngine` binds the Rust core's C ABI with `dart:ffi` (no code generator, no
-packages), `TileArchive` reads a tile archive (`.bmap`) from disk, and `MapView` is the map widget – it fetches the
-tiles, turns drag, scroll, pinch and twist into pan, zoom, rotation and tilt, and has buttons for 2D/3D, north up and
-looking straight down.
+The birdokulo SDK for Flutter. For now it is the map (a client for the birdokulo API follows): `MapEngine` binds the
+Rust core's C ABI with `dart:ffi`, `TileArchive` reads a tile archive (`.bmap`) from disk, and `MapView` is the map
+widget – it fetches the tiles, turns drag, scroll, pinch and twist into pan, zoom, rotation and tilt, and has buttons
+for 2D/3D, north up and looking straight down.
 
 ```dart
 MapView(http: HttpClient(), archivePath: '/path/to/de.bmap')
 ```
 
-Status: prototype, not published. **Native library (OPEN):** the package does not build the Rust library
-(`crates/birdokulo-map-ffi`) yet – the example's build script does and puts it into the app. MIT. Design, tile format and
-themes: [docs/map.md](../../docs/map.md). The example (macOS, with search and a theme menu) is in [example/](example/).
+Install: `flutter pub add birdokulo_sdk`. The map engine is a native library (Rust, drawn with wgpu): the package's
+build hook downloads the build for your platform from the
+[GitHub release](https://github.com/birdokulo/birdokulo/releases) of this version and checks it against the SHA-256
+the package carries – nothing else is downloaded. Platforms: macOS and iOS arm64 (device and simulator), Android
+arm64, Windows x64, Linux x64 and arm64. Inside the birdokulo repository the hook builds the library with cargo
+instead.
+
+Early (0.x): the API may still change. MIT. Design, tile format and themes:
+[docs/map.md](https://github.com/birdokulo/birdokulo/blob/main/docs/map.md). The example (macOS, with search and a
+theme menu) is in [example/](https://github.com/birdokulo/birdokulo/tree/main/packages/flutter/example).

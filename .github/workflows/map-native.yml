@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The map engine's native library (crates/birdokulo-map-ffi) for every platform the Flutter package supports, one
+# artifact `map-native-<platform>` each, named as in the GitHub release (birdokulo_map_ffi-<platform>.<ext>). Called by
+# map.yml (so every platform builds before a release) and release.yml (which attaches them to the release; the Flutter
+# package's build hook downloads them from there). Platforms as falkOSS builds them: macOS and iOS arm64 only, Android
+# arm64 (API 33), Windows x64, Linux x64 and arm64.
+name: Map engine, native
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: macos-arm64, runner: macos-latest, triple: aarch64-apple-darwin, file: libbirdokulo_map_ffi.dylib, ext: dylib }
+          - { platform: ios-arm64, runner: macos-latest, triple: aarch64-apple-ios, file: libbirdokulo_map_ffi.dylib, ext: dylib }
+          - { platform: ios-sim-arm64, runner: macos-latest, triple: aarch64-apple-ios-sim, file: libbirdokulo_map_ffi.dylib, ext: dylib }
+          - { platform: android-arm64, runner: ubuntu-latest, triple: aarch64-linux-android, file: libbirdokulo_map_ffi.so, ext: so }
+          - { platform: windows-x64, runner: windows-latest, triple: x86_64-pc-windows-msvc, file: birdokulo_map_ffi.dll, ext: dll }
+          - { platform: linux-x64, runner: ubuntu-latest, triple: x86_64-unknown-linux-gnu, file: libbirdokulo_map_ffi.so, ext: so }
+          - { platform: linux-arm64, runner: ubuntu-24.04-arm, triple: aarch64-unknown-linux-gnu, file: libbirdokulo_map_ffi.so, ext: so }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain from rust-toolchain.toml, with the target
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.triple }}
+      # Android: the NDK's clang for API 33 links (the runner image has the NDK).
+      - name: Android NDK as linker
+        if: matrix.platform == 'android-arm64'
+        run: |
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          {
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android33-clang"
+            echo "CC_aarch64_linux_android=$bin/aarch64-linux-android33-clang"
+            echo "AR_aarch64_linux_android=$bin/llvm-ar"
+          } >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          key: map-native-${{ matrix.platform }}
+      - name: Build
+        shell: bash
+        run: |
+          cargo build --release --locked -p birdokulo-map-ffi --target ${{ matrix.triple }}
+          mkdir -p out
+          cp "target/${{ matrix.triple }}/release/${{ matrix.file }}" "out/birdokulo_map_ffi-${{ matrix.platform }}.${{ matrix.ext }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: map-native-${{ matrix.platform }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: error

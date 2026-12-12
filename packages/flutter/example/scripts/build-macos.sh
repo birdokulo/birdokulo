@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Builds the Rust engine as a dynamic library and the Flutter app for macOS (Apple Silicon), puts the library into
-# the app bundle (Contents/Frameworks), writes the app's settings (Contents/Resources/birdokulo.json: the tile archive
+# Builds the Flutter app for macOS (Apple Silicon) – the package's build hook builds the Rust engine with cargo and
+# Flutter bundles it (Contents/Frameworks) –, writes the app's settings (Contents/Resources/birdokulo.json: the tile archive
 # and the geocoder) and signs it all ad hoc – for this machine, not for distribution.
 #
 # The app stays in the sandbox; it may read the archive's folder (a read-only exception in the entitlements made
@@ -64,13 +64,9 @@ if [ ! -w "$flutter_root/bin/cache/artifacts/engine" ]; then
   flutter_bin="$shadow/bin/flutter"
 fi
 
-(cd "$root" && cargo build --release -p birdokulo-map-ffi)
 (cd "$app_dir" && "$flutter_bin" build macos "--$mode")
 config="$(tr '[:lower:]' '[:upper:]' <<< "${mode:0:1}")${mode:1}"
 bundle="$app_dir/build/macos/Build/Products/$config/birdokulo_map_demo.app"
-mkdir -p "$bundle/Contents/Frameworks"
-cp "$root/target/release/libbirdokulo_map_ffi.dylib" "$bundle/Contents/Frameworks/"
-install_name_tool -id @rpath/libbirdokulo_map_ffi.dylib "$bundle/Contents/Frameworks/libbirdokulo_map_ffi.dylib"
 
 # Apple Silicon only: thin every universal binary to arm64 (Flutter's own thinning, ARCHS = arm64, fails with
 # Xcode 27's lipo).
@@ -93,6 +89,6 @@ cp "$app_dir/macos/Runner/$source_entitlements.entitlements" "$entitlements"
   -c "Add :com.apple.security.temporary-exception.files.absolute-path.read-only:0 string $archive_dir/" \
   "$entitlements"
 
-codesign --force --sign - "$bundle/Contents/Frameworks/libbirdokulo_map_ffi.dylib"
+for framework in "$bundle"/Contents/Frameworks/*.framework; do codesign --force --sign - "$framework"; done
 codesign --force --sign - --entitlements "$entitlements" "$bundle"
 echo "$bundle"

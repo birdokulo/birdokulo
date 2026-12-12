@@ -1,0 +1,8 @@
+# Changelog
+
+The changes of all of birdokulo, this package's among them: [docs/changelog.md](https://github.com/birdokulo/birdokulo/blob/main/docs/changelog.md).
+
+## 0.1.1
+
+The first release on pub.dev: the map – `MapView`, `MapEngine`, `TileArchive` – with the Rust core as a native
+library that the build hook brings along (macOS and iOS arm64, Android arm64, Windows x64, Linux x64 and arm64).

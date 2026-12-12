@@ -1,19 +1,32 @@
 # SPDX-License-Identifier: MIT
 name: birdokulo_sdk
 description: "The birdokulo SDK for Flutter, for now the map: the Rust core via dart:ffi and a map widget – vector tiles and 3D buildings drawn on the device."
-version: 0.1.0
+version: 0.1.1
+homepage: https://birdokulo.github.io/birdokulo/map.html
 repository: https://github.com/birdokulo/birdokulo/tree/main/packages/flutter
-# Not published before the native library ships with the package (README, "Native library").
-publish_to: 'none'
+issue_tracker: https://github.com/birdokulo/birdokulo/issues
+topics: [map, maps, openstreetmap, ffi, gpu]
+# The platforms the build hook has the native library for (hook/build.dart).
+platforms:
+  android:
+  ios:
+  linux:
+  macos:
+  windows:
 
 environment:
   sdk: ^3.13.3
   flutter: '>=3.47.0'
 
-# No packages beyond the SDK: dart:ffi and dart:io cover the native library and HTTP.
+# dart:ffi and dart:io cover the native library and HTTP; the build hook (hook/build.dart) needs the hooks API and
+# SHA-256 for the library it downloads. A published package names ranges (exact versions would clash with the apps'
+# other packages): from the version we build with – none younger than 14 days – up to the next major.
 dependencies:
   flutter:
     sdk: flutter
+  code_assets: ^2.2.0
+  crypto: ^3.0.8
+  hooks: ^2.2.0
 
 dev_dependencies:
   flutter_test:
