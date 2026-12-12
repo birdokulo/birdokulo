@@ -106,6 +106,8 @@ pub struct Gpu {
     tile_capacity: u64,
     text_vertices: wgpu::Buffer,
     text_capacity: u64,
+    /// The host's layers (`layers::draw`).
+    pub(crate) layers: crate::layers::draw::Pipelines,
 }
 
 fn msaa_view(device: &wgpu::Device, format: wgpu::TextureFormat, (w, h): (u32, u32)) -> wgpu::TextureView {
@@ -427,6 +429,7 @@ impl Gpu {
         let text_capacity = 4096 * TEXT_VERTEX_LEN as u64;
         let text_vertices = Self::text_buffer(&device, text_capacity);
         let size = (width, height);
+        let layers = crate::layers::draw::Pipelines::new(&device, format, &global_layout, &shadow_layout);
         Gpu {
             msaa: msaa_view(&device, format, size),
             depth: msaa_view(&device, DEPTH_FORMAT, size),
@@ -458,6 +461,7 @@ impl Gpu {
             tile_capacity,
             text_vertices,
             text_capacity,
+            layers,
         }
     }
 
@@ -768,6 +772,8 @@ impl Gpu {
                     calls += 1;
                 }
             }
+            // The host's layers on the ground (below the buildings).
+            calls += self.layers.draw(&mut pass, crate::layers::draw::Stage::Ground);
             // Buildings (a parent standing in for a child draws none: they would show twice or be cut).
             pass.set_pipeline(&self.building);
             for (i, d) in draws.iter().enumerate() {
@@ -798,6 +804,8 @@ impl Gpu {
                     calls += 1;
                 }
             }
+            // The host's points below the labels.
+            calls += self.layers.draw(&mut pass, crate::layers::draw::Stage::Points);
             // Labels and marker.
             if !text.is_empty() {
                 pass.set_pipeline(&self.text);
@@ -805,6 +813,8 @@ impl Gpu {
                 pass.draw(0..text.len() as u32, 0..1);
                 calls += 1;
             }
+            // The host's layers above the labels.
+            calls += self.layers.draw(&mut pass, crate::layers::draw::Stage::Top);
         }
         if let Some(t) = timing {
             encoder.resolve_query_set(&t.set, 0..2, &t.resolve, 0);

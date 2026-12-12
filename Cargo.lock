@@ -234,6 +234,7 @@ name = "birdokulo-map"
 version = "0.2.0"
 dependencies = [
  "birdokulo-map-format",
+ "earcutr",
  "fontdue",
  "naga",
  "png",

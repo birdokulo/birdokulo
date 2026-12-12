@@ -11,6 +11,7 @@ mod error;
 mod gpu;
 mod json;
 pub mod labels;
+pub mod layers;
 pub mod meta;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod offscreen;
@@ -26,6 +27,7 @@ pub use error::{MapError, request_device, required_limits};
 pub use gpu::SAMPLE_COUNT;
 use gpu::{Draw, Gpu, GpuTile};
 pub use labels::{LABELS_ALL, LABELS_HOUSE_NUMBERS, LABELS_PLACES, LABELS_POIS, LABELS_ROADS, LABELS_WATER};
+pub use layers::{Anchor, Hit, HitKind, LayerError, LayerKind, LayerStyle, Shape};
 pub use meta::TileSetMeta;
 use text::Atlas;
 pub use text::TextVertex;
@@ -357,6 +359,8 @@ pub struct Map {
     meta: Option<TileSetMeta>,
     /// Styles of one's own, for `extends` and switching by id ([`Map::add_style`]).
     styles: Library,
+    /// The host's own layers and symbols (`layers`).
+    host: layers::Host,
 }
 
 impl std::fmt::Debug for Map {
@@ -430,6 +434,7 @@ impl Map {
             fault,
             meta: None,
             styles: Library::default(),
+            host: layers::Host::default(),
         }
     }
 
@@ -882,6 +887,7 @@ impl Map {
             }
         };
         let tile = self.gpu.upload(&bytes, &view, self.frame);
+        self.host.terrain_rev += view.terrain.is_some() as u64;
         self.tiles.insert(id, Slot::Ready(Box::new(tile)));
         self.evict();
         self.dirty = true;
@@ -1015,7 +1021,9 @@ impl Map {
             }
         }
 
-        let text = self.place_labels(&label_tiles, &mut stats);
+        let mut host = self.host_prepare();
+        let text = self.place_labels(&label_tiles, &mut stats, &mut host.boxes);
+        self.host_finish(host);
         let mut style = style::StyleTable::at(&self.theme, self.camera.zoom as f32, self.camera.pixel_ratio as f32);
         style.exaggeration = self.camera.exaggeration as f32;
         let tiles = &self.tiles;
@@ -1038,7 +1046,12 @@ impl Map {
     }
 
     /// Labels of the drawn tiles, most important first, none overlapping another; plus the marker.
-    fn place_labels(&mut self, tiles: &[TileId], stats: &mut FrameStats) -> Vec<TextVertex> {
+    fn place_labels(
+        &mut self,
+        tiles: &[TileId],
+        stats: &mut FrameStats,
+        host: &mut [labels::HostBox],
+    ) -> Vec<TextVertex> {
         let inputs: Vec<labels::TileLabels> = tiles
             .iter()
             .filter_map(|id| match self.tiles.get(id) {
@@ -1054,6 +1067,7 @@ impl Map {
             self.marker,
             self.label_mask,
             MAX_LABELS,
+            host,
         );
         stats.labels = count;
         out

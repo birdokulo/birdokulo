@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: MIT
+//! Host layers on a real map (skipped where the machine has no GPU adapter): data in, hits out, tilted and turned.
+
+use super::*;
+use crate::offscreen::{self, Offscreen};
+
+fn map() -> Option<Map> {
+    match offscreen::device() {
+        Ok((device, queue, _)) => Some(Map::new(device, queue, offscreen::FORMAT, 800, 600, 2.0, 14)),
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            None
+        }
+    }
+}
+
+fn screen(m: &Map, lon: f64, lat: f64) -> (f64, f64) {
+    let p = m.project(&[lon, lat]);
+    (p[0], p[1])
+}
+
+#[test]
+fn picks_points_lines_and_polygons_tilted_and_turned() {
+    let Some(mut m) = map() else { return };
+    m.set_view(13.4, 52.52, 16.0);
+    m.set_orientation(50.0, 120.0);
+    let polygons = m.layer_add(LayerKind::Polygons);
+    let d = 0.0005;
+    // A square with a square hole, around (13.401, 52.52).
+    let (cx, cy) = (13.401, 52.52);
+    let outer = [cx - d, cy - d, cx + d, cy - d, cx + d, cy + d, cx - d, cy + d];
+    let inner = [
+        cx - d / 3.0,
+        cy - d / 3.0,
+        cx + d / 3.0,
+        cy - d / 3.0,
+        cx + d / 3.0,
+        cy + d / 3.0,
+        cx - d / 3.0,
+        cy + d / 3.0,
+    ];
+    let coords: Vec<f64> = outer.iter().chain(&inner).copied().collect();
+    m.layer_set_polygons(polygons, &[7], &[0, 2], &[0, 4, 8], &coords, &[]).unwrap();
+    let lines = m.layer_add(LayerKind::Lines);
+    m.layer_set_lines(lines, &[8], &[0, 2], &[13.399, 52.519, 13.399, 52.521], &[]).unwrap();
+    let points = m.layer_add(LayerKind::Points);
+    m.layer_set_points(points, &[9, 10], &[13.4, 52.52, 13.4005, 52.5203], &[]).unwrap();
+    assert_eq!(m.layer_ids(), [polygons, lines, points]);
+
+    let ids = |hits: Vec<Hit>| hits.iter().map(|h| (h.layer, h.id)).collect::<Vec<_>>();
+    // In the polygon's ring (not in its hole).
+    let (x, y) = screen(&m, cx + d * 0.66, cy);
+    assert_eq!(ids(m.pick(x, y, 1.0, 0)), [(polygons, 7)]);
+    let (x, y) = screen(&m, cx, cy);
+    assert!(m.pick(x, y, 1.0, 0).is_empty());
+    let (x, y) = screen(&m, 13.399, 52.5203);
+    assert_eq!(ids(m.pick(x, y, 2.0, 0)), [(lines, 8)]);
+    let (x, y) = screen(&m, 13.4, 52.52);
+    let hits = m.pick(x, y, 2.0, 0);
+    assert_eq!(hits[0].kind, HitKind::Point);
+    assert_eq!(ids(hits), [(points, 9)]);
+    assert!(m.pick(x + 30.0, y + 30.0, 2.0, 0).iter().all(|h| h.layer != points));
+    // Moved: found where it went.
+    assert!(m.layer_move_point(points, 9, 13.4, 52.5199).unwrap());
+    let (x, y) = screen(&m, 13.4, 52.5199);
+    assert_eq!(ids(m.pick(x, y, 2.0, 0)), [(points, 9)]);
+    // Hidden layers are not hit; removed features neither.
+    m.layer_set_visible(points, false).unwrap();
+    assert!(m.pick(x, y, 2.0, 0).is_empty());
+    assert_eq!(m.layer_remove_features(lines, &[8, 99]).unwrap(), 1);
+    let (x, y) = screen(&m, 13.399, 52.5203);
+    assert!(m.pick(x, y, 2.0, 0).is_empty());
+    // Drawing works with all of it (tilted, turned, terrain absent).
+    let mut target = Offscreen::new(m.device(), 800, 600);
+    target.render(&mut m).unwrap();
+}
+
+#[test]
+fn overlapping_layers_are_hit_top_first_and_reorder() {
+    let Some(mut m) = map() else { return };
+    m.set_view(13.4, 52.52, 15.0);
+    let square = [13.39, 52.51, 13.41, 52.51, 13.41, 52.53, 13.39, 52.53];
+    let a = m.layer_add(LayerKind::Polygons);
+    let b = m.layer_add(LayerKind::Polygons);
+    for l in [a, b] {
+        m.layer_set_polygons(l, &[l as u64], &[0, 1], &[0, 4], &square, &[]).unwrap();
+    }
+    let order = |hits: Vec<Hit>| hits.iter().map(|h| h.layer).collect::<Vec<_>>();
+    assert_eq!(order(m.pick(300.0, 200.0, 0.0, 0)), [b, a]);
+    assert!(m.layer_set_order(b, 0));
+    assert_eq!(order(m.pick(300.0, 200.0, 0.0, 0)), [a, b]);
+    // Above the labels comes before everything else.
+    m.layer_set_style(b, r#"{"above_labels": true}"#).unwrap();
+    assert_eq!(order(m.pick(300.0, 200.0, 0.0, 0)), [b, a]);
+    assert!(m.layer_remove(a));
+    assert_eq!(order(m.pick(300.0, 200.0, 0.0, 0)), [b]);
+}
+
+#[test]
+fn clusters_are_hit_with_their_points_and_expansion_zoom() {
+    let Some(mut m) = map() else { return };
+    m.set_view(13.4, 52.52, 10.0);
+    let l = m.layer_add(LayerKind::Points);
+    let coords: Vec<f64> = (0..20).flat_map(|i| [13.4 + i as f64 * 1e-5, 52.52]).collect();
+    let ids: Vec<u64> = (100..120).collect();
+    m.layer_set_points(l, &ids, &coords, &[]).unwrap();
+    m.layer_set_style(l, r##"{"cluster": {"radius": 40, "max_zoom": 16, "shape": "ring"}}"##).unwrap();
+    let mut target = Offscreen::new(m.device(), 800, 600);
+    target.render(&mut m).unwrap();
+    let (x, y) = screen(&m, 13.4001, 52.52);
+    let hits = m.pick(x, y, 4.0, 5);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    let h = &hits[0];
+    assert_eq!((h.kind, h.count, h.leaves.len()), (HitKind::Cluster, 20, 5));
+    assert!(h.leaves.iter().all(|id| ids.contains(id)));
+    let z = h.expansion_zoom.unwrap();
+    assert_eq!(m.cluster_expansion_zoom(l, h.id), Some(z));
+    assert_eq!(m.cluster_leaves(l, h.id, 100).len(), 20);
+    // Above the highest clustered level every point is its own.
+    m.set_view(13.4001, 52.52, 17.5);
+    target.render(&mut m).unwrap();
+    let (x, y) = screen(&m, 13.4, 52.52);
+    // Points 1e-5° apart lie about 2 px apart here: the one drawn last (on top) comes first.
+    let hits = m.pick(x, y, 1.0, 5);
+    assert!(hits.iter().all(|h| h.kind == HitKind::Point) && hits.iter().any(|h| h.id == 100), "{hits:?}");
+    assert!(hits.windows(2).all(|w| w[0].id > w[1].id));
+}
+
+#[test]
+fn refuses_what_does_not_fit() {
+    let Some(mut m) = map() else { return };
+    let l = m.layer_add(LayerKind::Polygons);
+    assert_eq!(m.layer_set_points(l, &[1], &[13.4, 52.5], &[]), Err(LayerError::Kind(LayerKind::Polygons)));
+    assert_eq!(m.layer_set_points(99, &[1], &[13.4, 52.5], &[]), Err(LayerError::NoLayer(99)));
+    // Too few points in a ring, offsets not ending at the point count, odd coordinates.
+    assert!(m.layer_set_polygons(l, &[1], &[0, 1], &[0, 2], &[0.0, 0.0, 1.0, 1.0], &[]).is_err());
+    assert!(m.layer_set_polygons(l, &[1], &[0, 1], &[0, 3], &[0.0; 8], &[]).is_err());
+    assert!(m.layer_set_polygons(l, &[1], &[0, 1], &[0, 3], &[0.0; 7], &[]).is_err());
+    assert!(m.layer_set_polygons(l, &[1], &[0, 1], &[0, 3], &[0.0, 0.0, 1.0, f64::NAN, 1.0, 0.0], &[]).is_err());
+    assert!(m.layer_set_polygons(l, &[1], &[0, 1], &[0, 3], &[0.0, 0.0, 1.0, 1.0, 1.0, 0.0], &[5, 6]).is_err());
+    assert_eq!(m.layer_len(l), 0);
+    m.layer_set_polygons(
+        l,
+        &[1, 1],
+        &[0, 1, 2],
+        &[0, 3, 6],
+        &[0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 2.0, 2.0, 3.0, 3.0, 3.0, 2.0],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(m.layer_len(l), 2);
+    // The same id again replaces both parts.
+    m.layer_set_polygons(l, &[1], &[0, 1], &[0, 3], &[0.0, 0.0, 1.0, 1.0, 1.0, 0.0], &[]).unwrap();
+    assert_eq!(m.layer_len(l), 1);
+    assert!(m.layer_set_style(l, r#"{"widht": 2}"#).is_err());
+    assert!(m.layer_set_labels(l, &[1, 2], &["a"]).is_err());
+    let r = m.raster_add(0, 18);
+    assert!(m.raster_loaded(r, TileId::new(1, 0, 0), &[0; 12], 2, 2).is_err());
+    assert!(m.raster_loaded(l, TileId::new(1, 0, 0), &[0; 16], 2, 2).is_err());
+    m.raster_loaded(r, TileId::new(1, 0, 0), &[0; 16], 2, 2).unwrap();
+    assert!((m.metres_per_pixel() - m.camera.pixel_ratio / m.camera.pixels_per_metre()).abs() < 1e-12);
+}
