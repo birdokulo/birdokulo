@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# 64-bit Android libraries load on devices with 16 KB pages only if every LOAD segment is aligned to 16 KB (Google Play
+# asks it of new apps). The 0.2.0 android-arm64 library, built without this flag, already had 0x4000 on all four LOAD
+# segments (the runner's NDK); the flag makes it independent of the NDK's default. scripts/check-page-size.py checks it in
+# map-native.yml. Note: a RUSTFLAGS environment variable replaces these flags.
+[target.aarch64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
+
+[target.x86_64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]

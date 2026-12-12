@@ -59,7 +59,8 @@ server {
 
 birdokulo needs no root and writes nothing: it reads its index files and listens (checked 2026-12-12 with a
 read-only index file and a read-only working directory). It stops on SIGTERM and Ctrl-C. A systemd unit that says
-so – **OPEN: written from the systemd documentation, not yet run on a Linux host**:
+so – CI runs exactly this block on an Ubuntu runner (job `systemd` in `ci.yml`, `scripts/test-systemd.sh`: start,
+`/api/v1/health`, a search, `systemctl reload`, stop – **OPEN until its first run**):
 
 ```ini
 # /etc/systemd/system/birdokulo.service
@@ -69,6 +70,7 @@ After=network.target
 
 [Service]
 ExecStart=/usr/local/bin/birdokulo serve --data /var/lib/birdokulo/de.birdokulo --no-web
+ExecReload=/bin/kill -HUP $MAINPID
 DynamicUser=yes
 ReadOnlyPaths=/var/lib/birdokulo
 ProtectSystem=strict
@@ -119,5 +121,27 @@ addresses, often of people, so leave them out of access logs.
 
 ## Container image
 
-None yet – whether there will be an official one, in which registry and who maintains it: OPEN. The binaries at each
-release are static for Linux (musl, x64 and arm64), so an image needs nothing but the binary and the index file.
+From 0.2.1 each release publishes `ghcr.io/birdokulo/birdokulo:<version>` for linux/amd64 and linux/arm64
+(`packaging/Containerfile`, built by `release.yml`; its digest is in the release notes) – **OPEN until the first
+release run**. It holds the static binary and its licences, nothing else: no shell, no libc, user 65532, the index
+files read from `/data`. By default it runs `serve --listen 0.0.0.0:8080 --no-web --data /data/de.birdokulo`; other
+arguments replace that.
+
+```sh
+podman run -d --name birdokulo --read-only -p 127.0.0.1:8080:8080 \
+  -v /srv/birdokulo:/data:ro ghcr.io/birdokulo/birdokulo:<version>@sha256:<digest>
+```
+
+- **Pin the digest** from the release notes; verify the image with
+  `gh attestation verify oci://ghcr.io/birdokulo/birdokulo:<version> --repo birdokulo/birdokulo`.
+- **Read-only:** the root file system (`--read-only`, Compose `read_only: true`) and the data volume (`:ro`) – it
+  writes nothing.
+- **Listening on 0.0.0.0** is right inside the container; publish the port on the host's loopback address only (as
+  above) and put the reverse proxy in front ("For others" above).
+- **Health:** the image has no shell, so no `HEALTHCHECK`; let the orchestrator ask `GET /api/v1/health` (it answers
+  once the data is loaded), e.g. a Kubernetes `readinessProbe` with `httpGet` on path `/api/v1/health`, port 8080.
+- **Memory** as above: the index is read whole (Germany: 0.95 GB after the start); set the limit to 3 GB as in the
+  systemd unit.
+- **Several files:** `… ghcr.io/birdokulo/birdokulo:<version> serve --listen 0.0.0.0:8080 --data /data/be.birdokulo
+  --data /data/osm-de.birdokulo`.
+- **New data:** replace the file on the host and restart the container (as in "Changing the data").

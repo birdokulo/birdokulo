@@ -69,3 +69,9 @@ SPDX-License-Identifier = "OFL-1.1"
 path = ["crates/birdokulo-map/README.md", "crates/birdokulo-map-format/README.md"]
 SPDX-FileCopyrightText = "falkOSS – Falcon Lake Open Source Software gUG (haftungsbeschränkt) i. G. and the birdokulo contributors"
 SPDX-License-Identifier = "MIT"
+
+# Reference pictures of the headless drawing check (map.yml, scripts/render-fixtures.sh), drawn from synthetic data.
+[[annotations]]
+path = ["tests/fixtures/map/reference/*.png"]
+SPDX-FileCopyrightText = "falkOSS – Falcon Lake Open Source Software gUG (haftungsbeschränkt) i. G. and the birdokulo contributors"
+SPDX-License-Identifier = "AGPL-3.0-or-later"

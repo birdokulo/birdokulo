@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # The map engine's native library (crates/birdokulo-map-ffi) for every platform the Flutter package supports, one
-# artifact `map-native-<platform>` each, named as in the GitHub release (birdokulo_map_ffi-<platform>.<ext>). Called by
-# map.yml (so every platform builds before a release) and release.yml (which attaches them to the release; the Flutter
-# package's build hook downloads them from there). Platforms as falkOSS builds them: macOS and iOS arm64 only, Android
-# arm64 (API 33), Windows x64, Linux x64 and arm64.
+# artifact `map-native-<platform>` each, named as in the GitHub release (birdokulo_map_ffi-<platform>.<ext>), and the
+# static XCFramework for Apple platforms (artifact `map-native-xcframework`, BirdokuloMap.xcframework.zip,
+# scripts/build-xcframework.sh). Called by map.yml (so every platform builds before a release) and release.yml (which
+# attaches them to the release; the Flutter package's build hook downloads them from there). Platforms: macOS arm64
+# and x64, iOS arm64 (device and simulator), Android arm64, x64 (the emulator) and armv7 (API 33), Windows x64 and
+# arm64, Linux x64 and arm64. Since 0.2.1: macos-x64, android-x64, android-armv7, windows-arm64 and the XCFramework
+# (OPEN until their first run). Every 64-bit Android library is checked for 16 KB pages (scripts/check-page-size.py).
 name: Map engine, native
 
 on:
@@ -23,12 +26,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # `ndk`: the NDK's clang for the target (Android only); `pages`: check 16 KB page alignment (64-bit Android).
         include:
           - { platform: macos-arm64, runner: macos-latest, triple: aarch64-apple-darwin, file: libbirdokulo_map_ffi.dylib, ext: dylib }
+          - { platform: macos-x64, runner: macos-latest, triple: x86_64-apple-darwin, file: libbirdokulo_map_ffi.dylib, ext: dylib }
           - { platform: ios-arm64, runner: macos-latest, triple: aarch64-apple-ios, file: libbirdokulo_map_ffi.dylib, ext: dylib }
           - { platform: ios-sim-arm64, runner: macos-latest, triple: aarch64-apple-ios-sim, file: libbirdokulo_map_ffi.dylib, ext: dylib }
-          - { platform: android-arm64, runner: ubuntu-latest, triple: aarch64-linux-android, file: libbirdokulo_map_ffi.so, ext: so }
+          - { platform: android-arm64, runner: ubuntu-latest, triple: aarch64-linux-android, file: libbirdokulo_map_ffi.so, ext: so, ndk: aarch64-linux-android33-clang, pages: true }
+          - { platform: android-x64, runner: ubuntu-latest, triple: x86_64-linux-android, file: libbirdokulo_map_ffi.so, ext: so, ndk: x86_64-linux-android33-clang, pages: true }
+          - { platform: android-armv7, runner: ubuntu-latest, triple: armv7-linux-androideabi, file: libbirdokulo_map_ffi.so, ext: so, ndk: armv7a-linux-androideabi33-clang }
           - { platform: windows-x64, runner: windows-latest, triple: x86_64-pc-windows-msvc, file: birdokulo_map_ffi.dll, ext: dll }
+          # Cross-built on the x64 runner with Visual Studio's ARM64 build tools (OPEN until its first run).
+          - { platform: windows-arm64, runner: windows-latest, triple: aarch64-pc-windows-msvc, file: birdokulo_map_ffi.dll, ext: dll }
           - { platform: linux-x64, runner: ubuntu-latest, triple: x86_64-unknown-linux-gnu, file: libbirdokulo_map_ffi.so, ext: so }
           - { platform: linux-arm64, runner: ubuntu-24.04-arm, triple: aarch64-unknown-linux-gnu, file: libbirdokulo_map_ffi.so, ext: so }
     steps:
@@ -38,15 +47,21 @@ jobs:
         run: |
           rustup toolchain install
           rustup target add ${{ matrix.triple }}
-      # Android: the NDK's clang for API 33 links (the runner image has the NDK).
+      # Android: the NDK's clang for API 33 links (the runner image has the NDK); the 16 KB page alignment of 64-bit
+      # targets comes from .cargo/config.toml.
       - name: Android NDK as linker
-        if: matrix.platform == 'android-arm64'
+        if: matrix.ndk
+        env:
+          TRIPLE: ${{ matrix.triple }}
+          CLANG: ${{ matrix.ndk }}
         run: |
           bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          upper=$(echo "$TRIPLE" | tr 'a-z-' 'A-Z_')
+          lower=$(echo "$TRIPLE" | tr '-' '_')
           {
-            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android33-clang"
-            echo "CC_aarch64_linux_android=$bin/aarch64-linux-android33-clang"
-            echo "AR_aarch64_linux_android=$bin/llvm-ar"
+            echo "CARGO_TARGET_${upper}_LINKER=$bin/$CLANG"
+            echo "CC_${lower}=$bin/$CLANG"
+            echo "AR_${lower}=$bin/llvm-ar"
           } >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
         with:
@@ -57,6 +72,10 @@ jobs:
           cargo build --release --locked -p birdokulo-map-ffi --target ${{ matrix.triple }}
           mkdir -p out
           cp "target/${{ matrix.triple }}/release/${{ matrix.file }}" "out/birdokulo_map_ffi-${{ matrix.platform }}.${{ matrix.ext }}"
+      # Google Play: 64-bit libraries must load on devices with 16 KB pages – every LOAD segment aligned to 0x4000.
+      - name: 16 KB page alignment
+        if: matrix.pages
+        run: python3 scripts/check-page-size.py out/*.so
       # The header is the public interface: it compiles as C99 and declares exactly the library's exported functions.
       - name: Header matches the library
         if: matrix.platform == 'linux-x64'
@@ -70,5 +89,36 @@ jobs:
         with:
           name: map-native-${{ matrix.platform }}
           path: out/
+          retention-days: 7
+          if-no-files-found: error
+
+  # Static libraries for iOS (device, simulator arm64 + x86_64) and macOS (arm64 + x86_64) with the header and a module
+  # map, as one XCFramework – what an app for the App Store links (a loose .dylib is not accepted there).
+  xcframework:
+    name: XCFramework
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain from rust-toolchain.toml, with the Apple targets
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          key: map-native-xcframework
+      - name: Build
+        run: sh scripts/build-xcframework.sh out
+      # The macOS slice links into a Swift program through its module map and reports the ABI version.
+      - name: Smoke test – Swift links the macOS slice
+        run: |
+          mac=out/BirdokuloMap.xcframework/macos-arm64_x86_64
+          printf 'import BirdokuloMap\nlet v = birdokulo_map_abi_version()\nprint("ABI \\(v >> 16).\\(v & 0xffff)")\n' > abi.swift
+          xcrun swiftc -I "$mac/Headers" -L "$mac" -lbirdokulo_map_ffi abi.swift -o abi
+          ./abi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: map-native-xcframework
+          path: out/BirdokuloMap.xcframework.zip
           retention-days: 7
           if-no-files-found: error
