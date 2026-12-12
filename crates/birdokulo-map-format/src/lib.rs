@@ -266,7 +266,43 @@ pub struct LineVertex {
     pub y: i16,
     pub ex: i8,
     pub ey: i8,
-    pub class: Class,
+    /// The line class: a [`Class`] of the line range (`Class::Stream as u8` …) or one of [`ADDED_LINE_CLASSES`].
+    pub class: u8,
+}
+
+/// Line classes added in 0.2.1 that are not variants of [`Class`] yet: number, name in styles, lowest zoom level
+/// in the tiles. The engine names its classes exhaustively, so they become variants once it styles them; until then
+/// an engine of this crate accepts them (any number of the line range `16..48`, see [`is_line_class`]) and draws
+/// them with an empty style slot, that is not at all. Drawn after the roads (numeric order). Tile sets with them
+/// need an engine of 0.2.1 or later: 0.2.0 refuses tiles with an unknown class (`docs/map.md`, "Format versions").
+pub const ADDED_LINE_CLASSES: [(u8, &str, u8); 5] = [
+    (POWER_LINE, "power_line", 12),
+    (POWER_MINOR_LINE, "power_minor_line", 14),
+    (PIPELINE, "pipeline", 13),
+    (PARCEL, "parcel", 14),
+    (OVERLAY_LINE, "overlay", 14),
+];
+/// `power=line` (and `power=cable` above ground is not drawn).
+pub const POWER_LINE: u8 = 31;
+/// `power=minor_line`.
+pub const POWER_MINOR_LINE: u8 = 32;
+/// `man_made=pipeline`.
+pub const PIPELINE: u8 = 33;
+/// Outlines of parcels (cadastre) from an overlay file (`birdokulo-map-prep build --overlay <file>:parcel`).
+pub const PARCEL: u8 = 34;
+/// Other lines from an overlay file (`--overlay <file>:overlay`).
+pub const OVERLAY_LINE: u8 = 35;
+
+/// Whether `class` may be stored in a line vertex: a known class (as before 0.2.1), or any number of the line range
+/// `16..48`, so that line classes added later do not make an engine refuse whole tiles (it draws what it has no
+/// style for not at all).
+pub fn is_line_class(class: u8) -> bool {
+    Class::from_u8(class).is_some() || (16..48).contains(&class)
+}
+
+/// The lowest zoom level at which a line class is in the tiles: [`Class::min_zoom`], or that of an added class.
+pub fn line_min_zoom(class: u8) -> Option<u8> {
+    Class::from_u8(class).map(Class::min_zoom).or_else(|| ADDED_LINE_CLASSES.iter().find(|c| c.0 == class).map(|c| c.2))
 }
 
 /// A vertex of a 3D building: height in decimetres above the ground, the building's class (its use, which the
@@ -766,7 +802,7 @@ impl Tile {
         for v in &self.line_vertices {
             out.extend_from_slice(&v.x.to_le_bytes());
             out.extend_from_slice(&v.y.to_le_bytes());
-            out.extend_from_slice(&[v.ex as u8, v.ey as u8, v.class as u8, 0]);
+            out.extend_from_slice(&[v.ex as u8, v.ey as u8, v.class, 0]);
         }
         push_indices(&mut out, &self.line_indices, index_len);
         for v in &self.building_vertices {
@@ -1074,7 +1110,9 @@ impl TileView {
             }
         }
         for v in bytes[line_vertices.clone()].as_chunks::<LINE_VERTEX_LEN>().0 {
-            Class::from_u8(v[6]).ok_or(Error::Class(v[6]))?;
+            if !is_line_class(v[6]) {
+                return Err(Error::Class(v[6]));
+            }
         }
         for v in bytes[building_vertices.clone()].as_chunks::<BUILDING_VERTEX_LEN>().0 {
             if !Class::from_u8(v[6]).is_some_and(Class::is_building) {
@@ -1121,7 +1159,7 @@ impl Tile {
         }
         for v in bytes[view.line_vertices.clone()].as_chunks::<LINE_VERTEX_LEN>().0 {
             let (x, y) = xy(v);
-            tile.line_vertices.push(LineVertex { x, y, ex: v[4] as i8, ey: v[5] as i8, class: class(v[6])? });
+            tile.line_vertices.push(LineVertex { x, y, ex: v[4] as i8, ey: v[5] as i8, class: v[6] });
         }
         for v in bytes[view.building_vertices.clone()].as_chunks::<BUILDING_VERTEX_LEN>().0 {
             let (x, y) = xy(v);
@@ -1180,8 +1218,8 @@ mod tests {
             ],
             fill_indices: vec![0, 1, 2],
             line_vertices: vec![
-                LineVertex { x: -10, y: 5, ex: 0, ey: 63, class: Class::Motorway },
-                LineVertex { x: -10, y: 5, ex: 0, ey: -63, class: Class::Motorway },
+                LineVertex { x: -10, y: 5, ex: 0, ey: 63, class: Class::Motorway as u8 },
+                LineVertex { x: -10, y: 5, ex: 0, ey: -63, class: Class::Motorway as u8 },
             ],
             line_indices: vec![0, 1, 0],
             building_vertices: vec![
@@ -1291,7 +1329,7 @@ mod tests {
     #[test]
     fn rejects_bad_index_and_truncation() {
         let tile = Tile {
-            line_vertices: vec![LineVertex { x: 0, y: 0, ex: 0, ey: 0, class: Class::Minor }],
+            line_vertices: vec![LineVertex { x: 0, y: 0, ex: 0, ey: 0, class: Class::Minor as u8 }],
             line_indices: vec![5],
             ..Tile::default()
         };
@@ -1338,6 +1376,32 @@ mod tests {
                 assert!(e.to_string().contains(&format!("this engine reads {}", supported_versions())), "{e}");
             }
         }
+    }
+
+    #[test]
+    fn added_line_classes_parse_and_unknown_line_classes_are_tolerated() {
+        let id = TileId::new(14, 1, 2);
+        for class in [POWER_LINE, PARCEL, 47] {
+            let tile = Tile {
+                line_vertices: vec![
+                    LineVertex { x: 0, y: 0, ex: 0, ey: 63, class },
+                    LineVertex { x: 0, y: 0, ex: 0, ey: -63, class },
+                    LineVertex { x: 9, y: 0, ex: 0, ey: 63, class },
+                ],
+                line_indices: vec![0, 1, 2],
+                ..Tile::default()
+            };
+            let bytes = tile.encode(id);
+            assert!(TileView::parse(&bytes).is_ok(), "class {class}");
+            assert_eq!(Tile::decode(&bytes).unwrap().1.line_vertices[0].class, class);
+        }
+        let tile = Tile { line_vertices: vec![LineVertex { x: 0, y: 0, ex: 0, ey: 0, class: 64 }], ..Tile::default() };
+        assert_eq!(TileView::parse(&tile.encode(id)), Err(Error::Class(64)));
+        for (class, name, zoom) in ADDED_LINE_CLASSES {
+            assert!(Class::from_u8(class).is_none() && is_line_class(class), "{name}");
+            assert_eq!(line_min_zoom(class), Some(zoom));
+        }
+        assert_eq!(line_min_zoom(Class::Motorway as u8), Some(5));
     }
 
     #[test]

@@ -34,7 +34,8 @@ enum Geom {
 struct Piece {
     x: u32,
     y: u32,
-    class: Class,
+    /// The class number (lines may have classes that are not variants of [`Class`]).
+    class: u8,
     geom: Geom,
 }
 
@@ -83,7 +84,7 @@ impl Grid {
 }
 
 /// Splits a line over the tile range `(x0, y0)..=(x1, y1)`, halving the range until it is one tile.
-fn split_line(g: &Grid, points: &[P], (x0, y0, x1, y1): (u32, u32, u32, u32), class: Class, out: &mut Vec<Piece>) {
+fn split_line(g: &Grid, points: &[P], (x0, y0, x1, y1): (u32, u32, u32, u32), class: u8, out: &mut Vec<Piece>) {
     if x0 == x1 && y0 == y1 {
         for piece in clip_line(points, g.tile_rect(x0, y0, LINE_BUFFER)) {
             let q = g.local(x0, y0, &piece);
@@ -113,7 +114,7 @@ fn split_polygon(
         if clipped[0].len() >= 3 {
             let rings =
                 clipped.into_iter().enumerate().filter(|(i, r)| *i == 0 || r.len() >= 3).map(|(_, r)| r).collect();
-            out.push(Piece { x: x0, y: y0, class, geom: Geom::Polygon(rings) });
+            out.push(Piece { x: x0, y: y0, class: class as u8, geom: Geom::Polygon(rings) });
         }
         return;
     }
@@ -162,7 +163,7 @@ fn split_line_label(g: &Grid, l: &crate::labels::LineLabel, points: &[P], min_le
                         points: q.iter().map(|p| (p[0], p[1])).collect(),
                         name: l.name.to_string(),
                     };
-                    out.push(Piece { x, y, class: l.class, geom: Geom::LineLabel(label) });
+                    out.push(Piece { x, y, class: l.class as u8, geom: Geom::LineLabel(label) });
                 }
             }
         }
@@ -177,7 +178,8 @@ fn label_in(min_zoom: u8, z: u8, max_zoom: u8) -> bool {
 fn point_piece(g: &Grid, point: P, class: Class, icon: Icon, min_zoom: u8, rank: u32, name: String) -> Piece {
     let (x, y) = ((point[0] * g.n).floor() as u32, (point[1] * g.n).floor() as u32);
     let q = g.local(x, y, &[point])[0];
-    Piece { x, y, class, geom: Geom::Label(Label { x: q[0], y: q[1], class, population: rank, icon, min_zoom, name }) }
+    let label = Label { x: q[0], y: q[1], class, population: rank, icon, min_zoom, name };
+    Piece { x, y, class: class as u8, geom: Geom::Label(label) }
 }
 
 /// Builds all tiles of one zoom level and writes them below `out`. With `terrain`, every tile gets its terrain grid
@@ -206,7 +208,7 @@ pub fn build_zoom(
     let mut pieces: Vec<Piece> = data
         .lines
         .par_iter()
-        .filter(|f| f.min_zoom <= z && z <= f.class.max_zoom())
+        .filter(|f| f.min_zoom <= z && z <= f.max_zoom)
         .flat_map_iter(|f| {
             let mut out = Vec::new();
             let b = Rect::bbox(&f.points);
@@ -220,7 +222,7 @@ pub fn build_zoom(
             }
             out
         })
-        .chain(data.areas.par_iter().filter(|f| shown(f.class)).flat_map_iter(|f| {
+        .chain(data.areas.par_iter().filter(|f| f.min_zoom <= z && z <= f.max_zoom).flat_map_iter(|f| {
             let mut out = Vec::new();
             if ring_area(&f.rings[0]).abs() < min_area {
                 return out;
@@ -239,7 +241,7 @@ pub fn build_zoom(
             }
             out
         }))
-        .chain(data.places.par_iter().filter(|p| shown(p.class)).map(|p| {
+        .chain(data.places.par_iter().filter(|p| shown(p.class) && z <= p.max_zoom).map(|p| {
             let (x, y) = ((p.point[0] * g.n).floor() as u32, (p.point[1] * g.n).floor() as u32);
             let q = g.local(x, y, &[p.point])[0];
             let label = Label {
@@ -251,7 +253,7 @@ pub fn build_zoom(
                 min_zoom: 0,
                 name: p.name.clone(),
             };
-            Piece { x, y, class: p.class, geom: Geom::Label(label) }
+            Piece { x, y, class: p.class as u8, geom: Geom::Label(label) }
         }))
         .chain(
             data.labels
@@ -355,7 +357,10 @@ pub fn build_zoom(
                         push_line(&mut tile, p.class, &split_on_terrain(q, t, tol))
                     }
                     Geom::Line(q) => push_line(&mut tile, p.class, q),
-                    Geom::Polygon(rings) => push_polygon(&mut tile, p.class, rings, on_terrain),
+                    Geom::Polygon(rings) => {
+                        let class = Class::from_u8(p.class).expect("a fill class");
+                        push_polygon(&mut tile, class, rings, on_terrain)
+                    }
                     Geom::Label(l) => labels.push(l.clone()),
                     Geom::LineLabel(l) => tile.line_labels.push(l.clone()),
                 }

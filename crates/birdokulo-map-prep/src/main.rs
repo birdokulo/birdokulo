@@ -6,8 +6,10 @@ mod geom;
 mod labels;
 mod lod2;
 mod osm;
+mod overlay;
 mod pack;
 mod roofs;
+mod sea;
 mod serve;
 mod terrain;
 mod tiles;
@@ -69,6 +71,26 @@ enum Command {
         /// has it, else `name`. Without it, `name` (the local name).
         #[arg(long)]
         lang: Option<String>,
+        /// Leaves out the sea as an area (assembled from the coastline; without it only the coastline is drawn).
+        #[arg(long)]
+        no_sea: bool,
+        /// Adds power lines (`power=line` from z12, `power=minor_line` z14) and pipelines (`man_made=pipeline`,
+        /// z13) as line classes of their own. Tiles with them need an engine of 0.2.1 or later.
+        #[arg(long)]
+        utilities: bool,
+        /// Another extract drawn around the main one at low zoom levels only (repeatable): land and sea, water,
+        /// forest, major roads, railways, borders, cities, towns and villages – what the main extract has (by OSM
+        /// id) left out.
+        #[arg(long)]
+        context: Vec<PathBuf>,
+        /// The highest zoom level with features from `--context` extracts.
+        #[arg(long, default_value_t = 10)]
+        context_max_zoom: u8,
+        /// A GeoJSON file (WGS 84) drawn as lines of a class of its own at high zoom levels: `<file>:<class>`
+        /// with class `parcel` or `overlay` (also `power_line`, `power_minor_line`, `pipeline`); polygons as
+        /// their outlines (repeatable). Tiles with them need an engine of 0.2.1 or later.
+        #[arg(long, value_parser = overlay::parse_arg)]
+        overlay: Vec<(PathBuf, u8)>,
     },
     /// Reads an elevation model (GeoTIFF in ETRS89 / UTM, such as the BKG DGM200) and prints its height at points.
     TerrainCheck {
@@ -120,13 +142,19 @@ fn main() -> Result<()> {
             lod2_by,
             terrain,
             lang,
+            no_sea,
+            utilities,
+            context,
+            context_max_zoom,
+            overlay,
         } => {
             if let Some(lang) = &lang {
                 labels::set_language(lang).map_err(anyhow::Error::msg)?;
             }
             let buildings = (buildings || !buildings_bbox.is_empty()).then_some((buildings_bbox, building_bands));
             lod2.extend(lod2_by.into_iter().map(|p| (SOURCE_LOD2_BY, p)));
-            build(input, out, max_zoom, buildings, &lod2, terrain.as_deref(), lang.as_deref())
+            let layers = Layers { sea: !no_sea, utilities, context, context_max_zoom, overlay };
+            build(input, out, max_zoom, buildings, &lod2, terrain.as_deref(), lang.as_deref(), &layers)
         }
         Command::TerrainCheck { terrain, at } => {
             let t = Instant::now();
@@ -190,6 +218,17 @@ fn parse_lod2(s: &str) -> Result<(u32, PathBuf), String> {
     Ok((bit, PathBuf::from(path)))
 }
 
+/// Layers beyond the OSM extract itself: the sea, utilities, context extracts, overlays.
+#[derive(Debug)]
+struct Layers {
+    sea: bool,
+    utilities: bool,
+    context: Vec<PathBuf>,
+    context_max_zoom: u8,
+    overlay: Vec<(PathBuf, u8)>,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build(
     input: PathBuf,
     out: PathBuf,
@@ -198,9 +237,21 @@ fn build(
     lod2: &[(u32, PathBuf)],
     terrain: Option<&std::path::Path>,
     lang: Option<&str>,
+    layers: &Layers,
 ) -> Result<()> {
     if max_zoom > 16 {
         bail!("--max-zoom above 16 is not supported");
+    }
+    if layers.context_max_zoom > max_zoom {
+        bail!("--context-max-zoom above --max-zoom");
+    }
+    // Read the overlays first: a broken file fails here, not after the main stage.
+    let mut overlay_lines = Vec::new();
+    for (path, class) in &layers.overlay {
+        let t = Instant::now();
+        let lines = overlay::read(path, *class).with_context(|| format!("overlay {}", path.display()))?;
+        eprintln!("overlay {}: {} lines in {:.1?}", path.display(), lines.len(), t.elapsed());
+        overlay_lines.extend(lines);
     }
     if buildings.is_none() && !lod2.is_empty() {
         bail!("--lod2 needs --buildings (or --buildings-bbox)");
@@ -236,7 +287,28 @@ fn build(
         eprintln!("LoD2 index: {} documents in {:.1?}", units.len(), t_index.elapsed());
     }
     let data_date = osm::data_date(&input).with_context(|| format!("reading {}", input.display()))?;
-    let data = osm::read(&input).with_context(|| format!("reading {}", input.display()))?;
+    let options = osm::Options { utilities: layers.utilities, keep_ids: !layers.context.is_empty(), context: None };
+    let mut data = osm::read(&input, &options).with_context(|| format!("reading {}", input.display()))?;
+    if let Some(ids) = data.ids.take() {
+        for path in &layers.context {
+            let t = Instant::now();
+            let options = osm::Options { context: Some((layers.context_max_zoom, &ids)), ..osm::Options::default() };
+            let mut more = osm::read(path, &options).with_context(|| format!("reading {}", path.display()))?;
+            eprintln!(
+                "context {}: {} lines, {} areas, {} places in {:.1?}",
+                path.display(),
+                more.lines.len(),
+                more.areas.len(),
+                more.places.len(),
+                t.elapsed()
+            );
+            data.lines.append(&mut more.lines);
+            data.areas.append(&mut more.areas);
+            data.places.append(&mut more.places);
+            data.coast.append(&mut more.coast);
+        }
+    }
+    data.lines.extend(overlay_lines);
     let terrain = match terrain {
         Some(path) => {
             let t = Instant::now();
@@ -267,6 +339,40 @@ fn build(
     }
     let (west, north) = world_to_lon_lat(x0, y0);
     let (east, south) = world_to_lon_lat(x1, y1);
+
+    // The sea, from the coastlines of all extracts (each way once), inside the bounds.
+    if layers.sea && !data.coast.is_empty() {
+        let t = Instant::now();
+        let mut coast = std::mem::take(&mut data.coast);
+        coast.sort_by_key(|(id, _)| *id);
+        coast.dedup_by_key(|(id, _)| *id);
+        let ways = coast.len();
+        let (rings, chains) = sea::join_directed(coast.into_iter().map(|(_, p)| p).collect());
+        // Where the extract cuts the coast: the open ends, for checking (a few dozen in a country's extract).
+        for c in chains.iter().take(64) {
+            let (a, b) = (world_to_lon_lat(c[0][0], c[0][1]), world_to_lon_lat(c[c.len() - 1][0], c[c.len() - 1][1]));
+            eprintln!("  coast cut: {:.4},{:.4} → {:.4},{:.4} ({} points)", a.0, a.1, b.0, b.1, c.len());
+        }
+        let mut stats = sea::Stats { ways, ..sea::Stats::default() };
+        let polygons = sea::assemble(rings, chains, geom::Rect { x0, y0, x1, y1 }, &mut stats);
+        eprintln!(
+            "sea: {} coastline ways, {} islands, {} enclosed waters, {} open chains ({} gaps bridged; ends not \
+             alternating along the box: {}), {} islands outside any sea, {} polygons in {:.1?}",
+            stats.ways,
+            stats.islands,
+            stats.enclosed_water,
+            stats.open_chains,
+            stats.gaps_bridged,
+            stats.inconsistent,
+            stats.holes_outside,
+            stats.polygons,
+            t.elapsed()
+        );
+        data.areas.extend(polygons.into_iter().map(|rings| osm::AreaFeature {
+            min_zoom: 0,
+            ..osm::AreaFeature::new(birdokulo_map_format::Class::Water, rings)
+        }));
+    }
 
     let mut zooms = Vec::new();
     for z in 0..=max_zoom {

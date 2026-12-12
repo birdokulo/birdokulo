@@ -242,7 +242,7 @@ pub fn quantize(points: &[P], ox: f64, oy: f64, scale: f64) -> Vec<Q> {
 }
 
 /// Appends a line as a strip of quads: two vertices per point, moved apart by the (mitred) normal.
-pub fn push_line(tile: &mut Tile, class: Class, pts: &[Q]) {
+pub fn push_line(tile: &mut Tile, class: u8, pts: &[Q]) {
     if pts.len() < 2 {
         return;
     }
@@ -569,7 +569,7 @@ mod tests {
         let mut tile = Tile::default();
         push_polygon(&mut tile, Class::Water, &[vec![[0, 0], [10, 0], [10, 10], [0, 10]]], None);
         assert_eq!(tile.fill_indices.len(), 6);
-        push_line(&mut tile, Class::Minor, &[[0, 0], [10, 0], [10, 10]]);
+        push_line(&mut tile, Class::Minor as u8, &[[0, 0], [10, 0], [10, 10]]);
         assert_eq!(tile.line_vertices.len(), 6);
         assert_eq!(tile.line_indices.len(), 12);
     }
