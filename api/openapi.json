@@ -447,6 +447,17 @@
             "$ref": "#/components/schemas/QualityView",
             "description": "How good the result is – what a client should check."
           },
+          "range": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HouseRangeView",
+                "description": "The block of house numbers asked for (`7-9`), machine-readable – no need to parse `label`; none for one\nnumber or a list (`housenumbers` and `missing` name those)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "score": {
             "type": "number",
             "format": "double",
@@ -469,6 +480,31 @@
           "street": {
             "type": "string",
             "description": "The street as the source writes it."
+          }
+        }
+      },
+      "HouseRangeView": {
+        "type": "object",
+        "description": "A block of house numbers asked for (spec § 4).",
+        "required": [
+          "from",
+          "to",
+          "step"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "The first house number, as birdokulo writes it: `7`, `12a`."
+          },
+          "step": {
+            "type": "integer",
+            "format": "int32",
+            "description": "2 where both ends are numbers on the same side of the street – the block needs every second number (`7-9`: 7\nand 9); 1 otherwise – every number (`7-10`: its two ends must exist) or every letter (`12a-c`).",
+            "minimum": 0
+          },
+          "to": {
+            "type": "string",
+            "description": "The last house number."
           }
         }
       },

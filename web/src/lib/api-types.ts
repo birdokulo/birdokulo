@@ -151,6 +151,7 @@ export interface components {
             postcode?: string | null;
             /** @description How good the result is – what a client should check. */
             quality: components["schemas"]["QualityView"];
+            range?: components["schemas"]["HouseRangeView"] | null;
             /**
              * Format: double
              * @description 0 to 1, for ranking.
@@ -165,6 +166,19 @@ export interface components {
             state?: string | null;
             /** @description The street as the source writes it. */
             street: string;
+        };
+        /** @description A block of house numbers asked for (spec § 4). */
+        HouseRangeView: {
+            /** @description The first house number, as birdokulo writes it: `7`, `12a`. */
+            from: string;
+            /**
+             * Format: int32
+             * @description 2 where both ends are numbers on the same side of the street – the block needs every second number (`7-9`: 7
+             *     and 9); 1 otherwise – every number (`7-10`: its two ends must exist) or every letter (`12a-c`).
+             */
+            step: number;
+            /** @description The last house number. */
+            to: string;
         };
         /** @description An error: what was refused or went wrong. */
         Problem: {

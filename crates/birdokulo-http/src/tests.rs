@@ -32,6 +32,7 @@ async fn search_through_the_api() {
         (QualityView::Block, vec!["7".into(), "8".into(), "9".into()])
     );
     assert!(body.contains(r#""quality":"block""#));
+    assert!(body.contains(r#""range":{"from":"7","to":"9","step":2}"#), "{body}");
     assert_eq!(get(&router, "/api/v1/search?q=%20").await.0, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(get(&router, "/api/v1/search?q=x&limit=0").await.0, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(get(&router, "/api/v1/search").await.0, StatusCode::BAD_REQUEST);

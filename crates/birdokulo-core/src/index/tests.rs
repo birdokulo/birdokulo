@@ -60,6 +60,13 @@ fn blocks_and_lists() {
     assert_eq!((list.quality, list.missing.clone()), (Quality::PartialBlock, vec!["74".to_owned()]));
     let letters = first(&index, "Karl-Marx-Allee 12a-c");
     assert_eq!((letters.quality, letters.housenumbers.len()), (Quality::Block, 3));
+    // The block asked for, machine-readable: ends and step.
+    let range = |from: &str, to: &str, step| Some(HouseRange { from: from.into(), to: to.into(), step });
+    assert_eq!(block.range, range("7", "9", 2));
+    assert_eq!(letters.range, range("12a", "12c", 1));
+    assert_eq!(first(&index, "Musterstraße 7 bis 10 Musterstadt").range, range("7", "10", 1));
+    assert_eq!(list.range, None, "a list names its numbers");
+    assert_eq!(first(&index, "Musterstraße 7 Musterstadt").range, None);
 }
 
 #[test]

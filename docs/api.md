@@ -32,7 +32,9 @@ Both searches take:
 
 A result names the address, its coordinate (WGS 84), its `quality` – what a client should check –, a `score`, its
 `sources`, and where known the `municipality_key` (in Germany the *Amtlicher Gemeindeschlüssel*), the `state`
-(ISO 3166-2, `DE-BE`) and the `country` (`DE`). Every field is always there, `null` where empty; new fields may come,
+(ISO 3166-2, `DE-BE`) and the `country` (`DE`). A block of house numbers asked for (`7-9`) is in `range` as `from`,
+`to` and `step` (2: every second number, the same side; 1: every number or letter) – `housenumbers` names those
+found, `missing` those asked for and not found ([spec § 4](spec.md#4-house-numbers)). Every field is always there, `null` where empty; new fields may come,
 none goes ([stability](stability.md)).
 
 The server logs no queries and connects nowhere. To serve others, put a reverse proxy with TLS in front

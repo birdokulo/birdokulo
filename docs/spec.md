@@ -76,7 +76,11 @@ What someone may write, and how birdokulo reads it:
 | `22-1`, `15a-1` | a sub-number (Hamburg's way of writing `22/1`): the second number is smaller, so no block; `5-12` is a block unless the street has `5/12` |
 
 A block or list is answered as one result: the house numbers found, their mean coordinate, and the quality
-*block* – or *partial block* when some of them are missing (§ 5.4). `72/74` is ambiguous with the fraction form
+*block* – or *partial block* when some of them are missing (§ 5.4). Since 0.2.1 a block asked for is also in the
+answer machine-readable, so that a client need not parse it: `range` with `from`, `to` and `step` – 2 where both ends
+are numbers on the same side (`7-9`: the block needs 7 and 9, and takes 8 where it exists), 1 otherwise (`7-10` needs
+its two ends, `12a-c` every letter); `null` for one number or a list, whose numbers `housenumbers` and `missing`
+name. `72/74` is ambiguous with the fraction form
 `12/1`: a second number larger than the first and of the same parity is read as a list (OPEN: verify against official
 data).
 
@@ -207,6 +211,7 @@ A result:
   "street": "Musterstraße",
   "housenumbers": ["7", "9"],
   "missing": [],
+  "range": {"from": "7", "to": "9", "step": 2},
   "postcode": "12345",
   "place": "Musterstadt",
   "district": "Nord",

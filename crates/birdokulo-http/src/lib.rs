@@ -29,7 +29,17 @@ use birdokulo_service::{AppError, Options, Quality, Query as Asked, Structured, 
         description = "The open API of birdokulo: free, self-hosted geocoding – official address data and OpenStreetMap, in Rust."
     ),
     paths(search, structured, health, data),
-    components(schemas(Problem, HitView, QualityView, Health, DataView, FileView, SourceView, StateView))
+    components(schemas(
+        Problem,
+        HitView,
+        QualityView,
+        HouseRangeView,
+        Health,
+        DataView,
+        FileView,
+        SourceView,
+        StateView
+    ))
 )]
 pub struct ApiDoc;
 
@@ -81,6 +91,9 @@ pub struct HitView {
     pub housenumbers: Vec<String>,
     /// House numbers asked for and not found.
     pub missing: Vec<String>,
+    /// The block of house numbers asked for (`7-9`), machine-readable – no need to parse `label`; none for one
+    /// number or a list (`housenumbers` and `missing` name those).
+    pub range: Option<HouseRangeView>,
     /// The postcode, if the found addresses share one.
     pub postcode: Option<String>,
     /// The place.
@@ -116,6 +129,7 @@ impl From<birdokulo_core::Hit> for HitView {
             street: hit.street,
             housenumbers: hit.housenumbers,
             missing: hit.missing,
+            range: hit.range.map(|r| HouseRangeView { from: r.from, to: r.to, step: r.step }),
             postcode: hit.postcode,
             place: hit.place,
             district: hit.district,
@@ -130,6 +144,18 @@ impl From<birdokulo_core::Hit> for HitView {
             country: hit.country,
         }
     }
+}
+
+/// A block of house numbers asked for (spec § 4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct HouseRangeView {
+    /// The first house number, as birdokulo writes it: `7`, `12a`.
+    pub from: String,
+    /// The last house number.
+    pub to: String,
+    /// 2 where both ends are numbers on the same side of the street – the block needs every second number (`7-9`: 7
+    /// and 9); 1 otherwise – every number (`7-10`: its two ends must exist) or every letter (`12a-c`).
+    pub step: u32,
 }
 
 /// What a search asks.

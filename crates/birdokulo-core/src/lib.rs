@@ -15,6 +15,6 @@ pub mod region;
 pub use frozen::{Frozen, FrozenError};
 pub use housenumber::{HouseNumber, HouseNumbers};
 pub use index::{
-    Bbox, Coverage, Geocoder, Hit, Index, Meta, Options, Quality, Query, Record, StateCoverage, Structured,
+    Bbox, Coverage, Geocoder, Hit, HouseRange, Index, Meta, Options, Quality, Query, Record, StateCoverage, Structured,
 };
 pub use layers::{Layer, Layers};

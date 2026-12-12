@@ -39,7 +39,7 @@ pub struct Record {
 }
 
 /// How good a result is (spec § 5.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Quality {
     /// The house number exists in a source.
@@ -53,11 +53,24 @@ pub enum Quality {
     /// Only the street was found.
     Street,
     /// Only the place or district was found – the query names nothing more.
+    #[default]
     Place,
 }
 
+/// A block of house numbers asked for, machine-readable (spec § 4): its ends and which numbers between them it needs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HouseRange {
+    /// The first house number, as birdokulo writes it (`7`, `12a`).
+    pub from: String,
+    /// The last house number.
+    pub to: String,
+    /// 2 where both ends are plain numbers on the same side of the street: the block needs every second number
+    /// (`7-9`: 7 and 9); 1 otherwise – every number (`7-10` needs its ends) or every letter (`12a-c`: 12a, 12b, 12c).
+    pub step: u32,
+}
+
 /// One result of a search.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Hit {
     /// The address in one line.
     pub label: String,
@@ -67,6 +80,8 @@ pub struct Hit {
     pub housenumbers: Vec<String>,
     /// House numbers asked for and not found.
     pub missing: Vec<String>,
+    /// The block of house numbers asked for (`7-9`), machine-readable; none for one number or a list.
+    pub range: Option<HouseRange>,
     /// The postcode, if the found addresses share one.
     pub postcode: Option<String>,
     /// The place.
@@ -1213,6 +1228,7 @@ fn places(store: &impl Store, query: &str, unfinished: bool) -> Vec<Hit> {
                 street: String::new(),
                 housenumbers: Vec::new(),
                 missing: Vec::new(),
+                range: None,
                 postcode: None,
                 district: (!district.is_empty()).then_some(district),
                 place,
@@ -1250,6 +1266,7 @@ fn answer(street: &StreetView, numbers: Option<&HouseNumbers>, store: &impl Stor
         street: street.name.to_owned(),
         housenumbers: Vec::new(),
         missing: Vec::new(),
+        range: None,
         postcode: None,
         place: street.place.to_owned(),
         district: (!street.district.is_empty()).then(|| street.district.to_owned()),
@@ -1303,6 +1320,10 @@ fn answer(street: &StreetView, numbers: Option<&HouseNumbers>, store: &impl Stor
         if let Some(wanted) = numbers {
             hit.missing = wanted.required().iter().map(ToString::to_string).collect();
         }
+    }
+    if let Some(HouseNumbers::Block(from, to)) = numbers {
+        let step = if from.number != to.number && from.number % 2 == to.number % 2 { 2 } else { 1 };
+        hit.range = Some(HouseRange { from: from.to_string(), to: to.to_string(), step });
     }
     let numbers = match (hit.quality, numbers) {
         (Quality::Street | Quality::Place, _) | (_, None) => String::new(),
