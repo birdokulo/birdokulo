@@ -9,5 +9,7 @@ A [falkOSS](https://falkoss.org) project: everything included, no telemetry.
 cargo install birdokulo
 ```
 
+It installs `birdokulo` and its short alias `birdo` (Esperanto for bird) – the same command line.
+
 Documentation: https://birdokulo.github.io/birdokulo/ · Source: https://github.com/birdokulo/birdokulo ·
 Licence: AGPL-3.0-or-later.

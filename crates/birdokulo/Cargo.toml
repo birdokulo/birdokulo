@@ -9,6 +9,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
+# Two binaries, one command line: `birdokulo` and its short alias `birdo` (src/bin/birdo.rs).
+default-run = "birdokulo"
 keywords = ["geocoding", "geocoder", "address", "openstreetmap", "cli"]
 categories = ["science::geo", "command-line-utilities"]
 

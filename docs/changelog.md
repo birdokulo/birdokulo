@@ -8,6 +8,10 @@ nav_order: 7
 What changed from release to release – newest first. A release (`.github/workflows/release.yml`) takes its notes from
 its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the code has (`scripts/release-version.py`).
 
+## [Unreleased]
+
+- `birdo` – Esperanto for bird – the short alias of `birdokulo`: `cargo install birdokulo` installs both.
+
 ## [0.1.1] – 2026-12-12
 
 The SDKs, released: the map for Flutter and for the web.

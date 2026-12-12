@@ -15,7 +15,7 @@ Germany to follow. It brings its own map as well – vector tiles drawn on the G
 ## Install
 
 ```sh
-cargo install birdokulo            # the geocoder: command line, terminal interface, API and web app
+cargo install birdokulo            # the geocoder: command line, terminal interface, API and web app (alias: birdo)
 cargo install birdokulo-map-prep   # the map's tiles: prepare, pack, serve
 ```
 

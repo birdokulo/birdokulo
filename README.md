@@ -12,7 +12,7 @@ The documentation is at [birdokulo.github.io/birdokulo](https://birdokulo.github
 ## Install
 
 ```sh
-cargo install birdokulo            # the geocoder: command line, terminal interface, API and web app
+cargo install birdokulo            # the geocoder: command line, terminal interface, API and web app (alias: birdo)
 cargo install birdokulo-map-prep   # the map's tiles: prepare, pack, serve
 ```
 
