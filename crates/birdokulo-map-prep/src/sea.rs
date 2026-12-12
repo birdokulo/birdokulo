@@ -29,7 +29,23 @@ pub struct Stats {
     /// Gaps between chains bridged (pieces of the coast the extract left out).
     pub gaps_bridged: usize,
     pub holes_outside: usize,
+    /// Open ends further than [`MAX_CUT`] from the box's edge: the extract cut the coast inside its box (along its
+    /// polygon), so the way from there to the edge is a guess.
+    pub inner_cuts: usize,
 }
+
+impl Stats {
+    /// Whether the open ends pair up along the box (each chain's way out to the edge meets the next chain's way
+    /// in). If not, the sea polygons cross themselves or each other and would be drawn wrongly. Ends cut inside the
+    /// box ([`Stats::inner_cuts`]) are allowed: a cut box rarely matches the data's bounds exactly, and a cut at a
+    /// border in a fjord gives a short guess only.
+    pub fn sound(&self) -> bool {
+        self.inconsistent == 0
+    }
+}
+
+/// How far (world units, about 5 km at 50° N) an open end may lie from the box's edge.
+pub const MAX_CUT: f64 = 5.0 / 40_075.0 / 0.64;
 
 /// Joins coastline ways (positions, land on the left) end to start: closed rings and open chains, each in the
 /// direction of its ways. Ends match when their positions are equal (the same node gives the same position). A way
@@ -192,6 +208,9 @@ pub fn assemble(mut rings: Vec<Vec<P>>, chains: Vec<Vec<P>>, b: Rect, stats: &mu
     let (closed, chains) = close_gaps(chains, &b, stats);
     rings.extend(closed);
     stats.open_chains = chains.len();
+    let off_edge = |p: P| (p[0] - to_edge(&b, p)[0]).hypot(p[1] - to_edge(&b, p)[1]) > MAX_CUT;
+    stats.inner_cuts =
+        chains.iter().map(|c| usize::from(off_edge(c[0])) + usize::from(off_edge(*c.last().unwrap()))).sum();
     // Walked backwards, a chain enters at its last point and leaves at its first.
     let enter: Vec<f64> = chains.iter().map(|c| perimeter(&b, to_edge(&b, *c.last().unwrap()))).collect();
     let leave: Vec<f64> = chains.iter().map(|c| perimeter(&b, to_edge(&b, c[0]))).collect();
@@ -287,6 +306,7 @@ mod tests {
         let mut stats = Stats::default();
         let sea = assemble(Vec::new(), vec![coast], BOX, &mut stats);
         assert_eq!((sea.len(), stats.inconsistent), (1, 0));
+        assert!(stats.sound());
         // Above the coast: 10 × 4 plus the triangle down to y = 5.
         assert!((area(&sea) - 45.0).abs() < 1e-9, "{}", area(&sea));
         // The other way round, the sea is south.

@@ -76,6 +76,11 @@ enum Command {
         /// Leaves out the sea as an area (assembled from the coastline; without it only the coastline is drawn).
         #[arg(long)]
         no_sea: bool,
+        /// Draws the sea even when the ends where the extract cuts the coast do not pair up along its box (a
+        /// country's extract cut along its polygon, as Geofabrik's are): the sea is then a guess and mostly wrong.
+        /// Without it such a sea is left out, with a warning.
+        #[arg(long)]
+        sea_guess: bool,
         /// Adds power lines (`power=line` from z12, `power=minor_line` z14) and pipelines (`man_made=pipeline`,
         /// z13) as line classes of their own. Tiles with them need an engine of 0.2.1 or later.
         #[arg(long)]
@@ -167,6 +172,7 @@ fn main() -> Result<()> {
             terrain,
             lang,
             no_sea,
+            sea_guess,
             utilities,
             context,
             context_max_zoom,
@@ -177,7 +183,7 @@ fn main() -> Result<()> {
             }
             let buildings = (buildings || !buildings_bbox.is_empty()).then_some((buildings_bbox, building_bands));
             lod2.extend(lod2_by.into_iter().map(|p| (SOURCE_LOD2_BY, p)));
-            let layers = Layers { sea: !no_sea, utilities, context, context_max_zoom, overlay };
+            let layers = Layers { sea: !no_sea, sea_guess, utilities, context, context_max_zoom, overlay };
             build(input, out, max_zoom, buildings, &lod2, terrain.as_deref(), lang.as_deref(), &layers)
         }
         Command::TerrainCheck { terrain, at } => {
@@ -259,6 +265,7 @@ fn parse_lod2(s: &str) -> Result<(u32, PathBuf), String> {
 #[derive(Debug)]
 struct Layers {
     sea: bool,
+    sea_guess: bool,
     utilities: bool,
     context: Vec<PathBuf>,
     context_max_zoom: u8,
@@ -394,17 +401,28 @@ fn build(
         let polygons = sea::assemble(rings, chains, geom::Rect { x0, y0, x1, y1 }, &mut stats);
         eprintln!(
             "sea: {} coastline ways, {} islands, {} enclosed waters, {} open chains ({} gaps bridged; ends not \
-             alternating along the box: {}), {} islands outside any sea, {} polygons in {:.1?}",
+             alternating along the box: {}; cut inside the box: {}), {} islands outside any sea, {} polygons in {:.1?}",
             stats.ways,
             stats.islands,
             stats.enclosed_water,
             stats.open_chains,
             stats.gaps_bridged,
             stats.inconsistent,
+            stats.inner_cuts,
             stats.holes_outside,
             stats.polygons,
             t.elapsed()
         );
+        let polygons = if stats.sound() || layers.sea_guess {
+            polygons
+        } else {
+            eprintln!(
+                "warning: the sea is left out: the ends where the extract cuts the coast (above) do not pair up along \
+                 its box, so where the sea lies beyond them is not known. Cut the extract along a box (osmium extract -b), add \
+                 the neighbouring extracts with --context, or draw a guess with --sea-guess."
+            );
+            Vec::new()
+        };
         data.areas.extend(polygons.into_iter().map(|rings| osm::AreaFeature {
             min_zoom: 0,
             ..osm::AreaFeature::new(birdokulo_map_format::Class::Water, rings)
