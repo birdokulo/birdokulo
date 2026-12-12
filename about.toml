@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# cargo-about: the licences of every Rust crate compiled into what a release ships (scripts/third-party-licenses.py).
+# The accepted licences are deny.toml's; a crate under any other licence fails the generation.
+accepted = [
+  # Where a crate offers a choice, the first of these that it offers is used.
+  "MIT",
+  "Apache-2.0",
+  "Zlib",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "0BSD",
+  "MIT-0",
+  "Unlicense",
+  "CC0-1.0",
+  "BSL-1.0",
+  "Unicode-3.0",
+  "CDLA-Permissive-2.0",
+  "MPL-2.0",
+  "LGPL-2.1-or-later",
+  "AGPL-3.0-only",
+  "AGPL-3.0-or-later",
+]
+# Every target a release builds for (map-native.yml, binaries.yml, the WASM core): a crate used on one of them only is
+# listed too.
+targets = [
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "aarch64-apple-ios",
+  "aarch64-apple-ios-sim",
+  "x86_64-apple-ios",
+  "aarch64-linux-android",
+  "x86_64-linux-android",
+  "armv7-linux-androideabi",
+  "x86_64-pc-windows-msvc",
+  "aarch64-pc-windows-msvc",
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-unknown-linux-musl",
+  "aarch64-unknown-linux-musl",
+  "wasm32-unknown-unknown",
+]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
