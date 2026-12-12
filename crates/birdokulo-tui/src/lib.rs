@@ -141,6 +141,7 @@ fn quality_name(hit: &Hit) -> &'static str {
         birdokulo_core::Quality::Interpolated => "interpolated",
         birdokulo_core::Quality::Street => "street",
         birdokulo_core::Quality::Place => "place",
+        birdokulo_core::Quality::Name => "name",
     }
 }
 

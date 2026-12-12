@@ -4,7 +4,7 @@
 //! address from several layers becomes one answer, as the build would link it: the better quality wins, at equal
 //! quality the official coordinate, and the sources, the attribution and a missing postcode or district are joined.
 
-use crate::index::{Coverage, Geocoder, Hit, Meta, Options, Quality, Query, rank};
+use crate::index::{Coverage, Geocoder, Hit, Meta, Options, Quality, Query, Reverse, rank};
 use crate::normalize::key;
 
 /// A layer: an index or an index file.
@@ -53,6 +53,34 @@ impl Geocoder for Layers {
         rank(&mut hits, options.focus);
         hits.truncate(options.limit);
         hits
+    }
+
+    /// Each layer's nearest, joined where two name the same house, the nearest first.
+    fn reverse(&self, lat: f64, lon: f64, options: &Reverse) -> Vec<Hit> {
+        if let [one] = self.0.as_slice() {
+            return one.reverse(lat, lon, options);
+        }
+        let mut hits: Vec<Hit> = Vec::new();
+        for hit in self.0.iter().flat_map(|layer| layer.reverse(lat, lon, options)) {
+            match hits.iter_mut().find(|h| same(h, &hit)) {
+                Some(found) => {
+                    let distance = found.distance.zip(hit.distance).map(|(a, b)| a.min(b));
+                    join(found, hit);
+                    found.distance = distance;
+                }
+                None => hits.push(hit),
+            }
+        }
+        hits.sort_by(|a, b| {
+            a.distance.unwrap_or(0.0).total_cmp(&b.distance.unwrap_or(0.0)).then(a.label.cmp(&b.label))
+        });
+        hits.truncate(options.limit);
+        hits
+    }
+
+    /// Summed over the layers.
+    fn names(&self) -> usize {
+        self.0.iter().map(|l| l.names()).sum()
     }
 
     /// Summed over the layers: an address in two layers counts twice.
@@ -117,6 +145,10 @@ fn same(a: &Hit, b: &Hit) -> bool {
     };
     if place(a) != place(b) {
         return false;
+    }
+    let name = |h: &Hit| h.quality == Quality::Name;
+    if name(a) || name(b) {
+        return name(a) && name(b) && a.name == b.name && metres(a, b) <= SAME_HOUSE;
     }
     a.housenumbers == b.housenumbers
         && key(&a.street) == key(&b.street)
@@ -186,6 +218,7 @@ mod tests {
             area: String::new(),
             lon,
             lat: 52.5,
+            ..Default::default()
         }
     }
 

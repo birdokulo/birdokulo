@@ -5,16 +5,22 @@
 use std::{
     io::Write,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock, RwLock},
 };
 
 use birdokulo_core::{Index, index::QUERY_MAX};
 use birdokulo_store::{Data, Loaded, StoreError};
 
-pub use birdokulo_core::{Bbox, Coverage, Hit, Meta, Options, Quality, Query, StateCoverage, Structured};
+pub use birdokulo_core::{
+    Bbox, Coverage, Hit, HouseRange, Meta, Options, Quality, Query, Reverse, StateCoverage, Structured,
+    reverse::RADIUS_MAX,
+};
 pub use birdokulo_store::File;
 
 /// The most results one search gives.
 pub const LIMIT_MAX: usize = 50;
+/// How far a reverse search looks unless told otherwise, in metres.
+pub const RADIUS_DEFAULT: f64 = 1000.0;
 
 /// Why a command did not happen.
 #[derive(Debug, thiserror::Error)]
@@ -46,6 +52,9 @@ pub enum AppError {
     /// A box that is not west ≤ east and south ≤ north within the world.
     #[error("the box must be west,south,east,north with west ≤ east and south ≤ north, in degrees")]
     Bbox,
+    /// A radius outside 1 to [`RADIUS_MAX`] metres.
+    #[error("the radius must be between 1 and {RADIUS_MAX} metres")]
+    Radius,
     /// A source's date that is not `source=YYYY-MM-DD`.
     #[error("a date must be given as source=YYYY-MM-DD: {0}")]
     Date(String),
@@ -60,6 +69,8 @@ pub struct DataInfo {
     pub files: Vec<File>,
     /// Streets and addresses in all; an address in two files counts twice.
     pub size: (usize, usize),
+    /// Named places in all (spec § 5.6).
+    pub names: usize,
     /// The date of each source's data, as the index files say; a source without a date was not given one.
     pub dates: std::collections::BTreeMap<String, String>,
 }
@@ -67,8 +78,8 @@ pub struct DataInfo {
 /// What [`build`] wrote, per source file.
 #[derive(Debug, Default, Clone)]
 pub struct Built {
-    /// Each source file with the addresses read and skipped.
-    pub files: Vec<(PathBuf, usize, usize)>,
+    /// Each source file with the addresses read, skipped, and the named places read.
+    pub files: Vec<(PathBuf, usize, usize, usize)>,
 }
 
 /// Writes the intermediate format (spec § 7.2) from official house coordinates and OpenStreetMap extracts. Official
@@ -95,11 +106,11 @@ pub fn build(hk: &[PathBuf], osm: &[PathBuf], out: &Path) -> Result<Built, AppEr
                 birdokulo_sources::hk::read(&text, &mut write)
             }
         };
-        built.files.push((path.clone(), counts.read, counts.skipped));
+        built.files.push((path.clone(), counts.read, counts.skipped, 0));
     }
     for path in osm {
         let counts = birdokulo_sources::osm::read(path, &mut write).map_err(|e| fail(path, &e))?;
-        built.files.push((path.clone(), counts.read, counts.skipped));
+        built.files.push((path.clone(), counts.read, counts.skipped, counts.named));
     }
     drop(write);
     result.and_then(|()| writer.flush()).map_err(|e| fail(out, &e))?;
@@ -138,23 +149,42 @@ pub fn index(
     Ok((streets, addresses, bytes, loaded))
 }
 
-/// One workspace: the index and what can be done with it.
-pub struct Workspace {
+/// The data a workspace serves: what one load gave.
+struct Current {
     index: Data,
     loaded: Loaded,
     /// Read once, when first asked: it reads every address.
-    coverage: std::sync::OnceLock<Coverage>,
+    coverage: OnceLock<Coverage>,
+}
+
+impl Current {
+    fn load(paths: &[PathBuf]) -> Result<Self, AppError> {
+        let (index, loaded) = birdokulo_store::load(paths)?;
+        Ok(Current { index, loaded, coverage: OnceLock::new() })
+    }
+}
+
+/// One workspace: the index and what can be done with it. Its data can be loaded again while it serves
+/// ([`Workspace::reload`]): every query works on the data it started with.
+pub struct Workspace {
+    current: RwLock<Arc<Current>>,
+    /// The files it was loaded from, to load again.
+    paths: Vec<PathBuf>,
+    /// One reload at a time.
+    reloading: Mutex<()>,
 }
 
 impl std::fmt::Debug for Workspace {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Workspace").field("size", &self.index.size()).field("loaded", &self.loaded).finish()
+        let current = self.current();
+        f.debug_struct("Workspace").field("size", &current.index.size()).field("loaded", &current.loaded).finish()
     }
 }
 
 impl Default for Workspace {
     fn default() -> Self {
-        Workspace { index: Box::new(Index::new()), loaded: Loaded::default(), coverage: std::sync::OnceLock::new() }
+        let current = Current { index: Box::new(Index::new()), loaded: Loaded::default(), coverage: OnceLock::new() };
+        Workspace { current: RwLock::new(Arc::new(current)), paths: Vec::new(), reloading: Mutex::new(()) }
     }
 }
 
@@ -166,14 +196,34 @@ impl Workspace {
 
     /// A workspace with the addresses of these files: index files and files in the intermediate format (spec § 7.2).
     pub fn load(paths: &[impl AsRef<Path>]) -> Result<Self, AppError> {
-        let (index, loaded) = birdokulo_store::load(paths)?;
-        Ok(Workspace { index, loaded, coverage: std::sync::OnceLock::new() })
+        let paths: Vec<PathBuf> = paths.iter().map(|p| p.as_ref().to_owned()).collect();
+        let current = Current::load(&paths)?;
+        Ok(Workspace { current: RwLock::new(Arc::new(current)), paths, reloading: Mutex::new(()) })
+    }
+
+    /// The data now served; a query holds it until it is done, even if a reload swaps it meanwhile.
+    fn current(&self) -> Arc<Current> {
+        // A thread that panicked while holding the lock left it whole: the swap is one assignment.
+        self.current.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Loads the same files again – new data under the same names – while the old data serves, then swaps them at
+    /// once (docs/operation.md, "Changing the data"). Memory holds both while the new is read. If loading fails,
+    /// the old data stays and the error says why. Returns what is served now.
+    pub fn reload(&self) -> Result<DataInfo, AppError> {
+        let _one = self.reloading.lock().unwrap_or_else(|e| e.into_inner());
+        let new = Arc::new(Current::load(&self.paths)?);
+        let old = std::mem::replace(&mut *self.current.write().unwrap_or_else(|e| e.into_inner()), new);
+        // The old data goes when the last query that started on it is done.
+        drop(old);
+        Ok(self.data())
     }
 
     /// Streets, addresses, and the addresses skipped while loading.
     pub fn size(&self) -> (usize, usize, usize) {
-        let (streets, addresses) = self.index.size();
-        (streets, addresses, self.loaded.skipped)
+        let current = self.current();
+        let (streets, addresses) = current.index.size();
+        (streets, addresses, current.loaded.skipped)
     }
 
     /// Forward geocoding of free text (spec § 5).
@@ -218,23 +268,55 @@ impl Workspace {
                 return Err(AppError::Bbox);
             }
         }
-        Ok(self.index.find(&query, &options))
+        Ok(self.current().index.find(&query, &options))
+    }
+
+    /// Reverse geocoding (spec § 5.7): the addresses nearest to a point, the nearest first, at most `radius` metres
+    /// away (default [`RADIUS_DEFAULT`]).
+    pub fn reverse(&self, lat: f64, lon: f64, limit: usize, radius: Option<f64>) -> Result<Vec<Hit>, AppError> {
+        if !((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)) {
+            return Err(AppError::Point);
+        }
+        if !(1..=LIMIT_MAX).contains(&limit) {
+            return Err(AppError::Limit);
+        }
+        let radius = radius.unwrap_or(RADIUS_DEFAULT);
+        if !(1.0..=RADIUS_MAX).contains(&radius) {
+            return Err(AppError::Radius);
+        }
+        Ok(self.current().index.reverse(lat, lon, &Reverse { limit, radius }))
     }
 
     /// What is served: the version, the files, the dates of the sources' data (spec § 6).
     pub fn data(&self) -> DataInfo {
+        let current = self.current();
         DataInfo {
             version: env!("CARGO_PKG_VERSION"),
-            files: self.loaded.files.clone(),
-            size: self.index.size(),
-            dates: self.index.meta().dates,
+            files: current.loaded.files.clone(),
+            size: current.index.size(),
+            names: current.index.names(),
+            dates: current.index.meta().dates,
         }
     }
 
-    /// How many addresses there are per state and source. The first call reads every address (for Germany about a
-    /// second); later calls answer at once.
-    pub fn coverage(&self) -> &Coverage {
-        self.coverage.get_or_init(|| self.index.coverage())
+    /// What is served and what it covers, from the same data even while a reload swaps it.
+    pub fn data_and_coverage(&self) -> (DataInfo, Coverage) {
+        let current = self.current();
+        let info = DataInfo {
+            version: env!("CARGO_PKG_VERSION"),
+            files: current.loaded.files.clone(),
+            size: current.index.size(),
+            names: current.index.names(),
+            dates: current.index.meta().dates,
+        };
+        (info, current.coverage.get_or_init(|| current.index.coverage()).clone())
+    }
+
+    /// How many addresses there are per state and source. The first call after a load reads every address (for
+    /// Germany about a second); later calls answer at once.
+    pub fn coverage(&self) -> Coverage {
+        let current = self.current();
+        current.coverage.get_or_init(|| current.index.coverage()).clone()
     }
 }
 
@@ -281,6 +363,46 @@ mod tests {
         assert!(matches!(workspace.find(Query::Text("x"), turned), Err(AppError::Bbox)));
         assert!(matches!(bbox("1,2,3"), Err(AppError::Bbox)));
         assert!(matches!(bbox("1,2,3,nan"), Err(AppError::Bbox)));
+        let near = workspace.reverse(52.1001, 13.1001, 3, None).unwrap();
+        assert_eq!((near.len(), near[0].street.as_str(), near[0].distance), (3, "Bismarckstraße", Some(0.0)));
+        assert!(matches!(workspace.reverse(91.0, 0.0, 3, None), Err(AppError::Point)));
+        assert!(matches!(workspace.reverse(52.0, 13.0, 0, None), Err(AppError::Limit)));
+        assert!(matches!(workspace.reverse(52.0, 13.0, 3, Some(0.5)), Err(AppError::Radius)));
+        assert!(matches!(workspace.reverse(52.0, 13.0, 3, Some(20_000.0)), Err(AppError::Radius)));
+    }
+
+    #[test]
+    fn data_is_loaded_again_while_it_serves() {
+        let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/musterstadt.csv");
+        let dir = std::env::temp_dir().join(format!("birdokulo-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let served = dir.join("served.birdokulo");
+        index(&[fixture], &served, &["osm=2026-12-01".to_owned()]).unwrap();
+        let workspace = Workspace::load(&[&served]).unwrap();
+        let before = workspace.data();
+        assert_eq!(before.dates["osm"], "2026-12-01");
+        // A query that started before the swap keeps its data.
+        let held = workspace.current();
+        // New data under the same name: one address fewer, another date.
+        let fewer = dir.join("fewer.csv");
+        let text = std::fs::read_to_string(fixture).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        std::fs::write(&fewer, lines[..lines.len() - 1].join("\n") + "\n").unwrap();
+        index(&[&fewer], &dir.join("new.birdokulo"), &["osm=2026-12-02".to_owned()]).unwrap();
+        std::fs::rename(dir.join("new.birdokulo"), &served).unwrap();
+        let after = workspace.reload().unwrap();
+        assert_eq!(after.dates["osm"], "2026-12-02");
+        assert_eq!(after.size.1 + 1, before.size.1);
+        assert_eq!(workspace.data(), after, "what is served now");
+        assert_eq!(workspace.coverage().states.iter().map(|s| s.addresses).sum::<usize>(), after.size.1);
+        assert_eq!(held.index.size(), before.size, "the old data until the query is done");
+        drop(held);
+        // A file that cannot be read keeps the old data, and says why.
+        std::fs::write(&served, b"BIRDO\0\0\x03 broken").unwrap();
+        assert!(matches!(workspace.reload(), Err(AppError::Store(_))));
+        assert_eq!(workspace.data(), after);
+        assert!(!workspace.search("Musterstraße 7-9", 5).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -296,7 +418,7 @@ mod tests {
         let data = workspace.data();
         assert_eq!(data.dates.get("osm").map(String::as_str), Some("2026-12-01"));
         assert_eq!(data.files.len(), 2);
-        assert_eq!((data.files[0].layout, data.files[1].layout), (Some(2), None));
+        assert_eq!((data.files[0].layout, data.files[1].layout), (Some(3), None));
         assert!(!data.files[0].name.contains('/'), "the name only");
         let coverage = workspace.coverage();
         assert_eq!(coverage.states.iter().map(|s| s.addresses).sum::<usize>(), data.size.1);

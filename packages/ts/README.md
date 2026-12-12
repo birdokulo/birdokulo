@@ -8,6 +8,8 @@ import { Geocoder } from "@birdokulo/sdk";
 const geocoder = new Geocoder("https://geo.example.org");
 const [hit] = await geocoder.search("Bismarckstraße 27, 50672 Köln", { limit: 5 });
 console.log(hit.label, hit.lat, hit.lon, hit.quality); // quality: exact, block, interpolated, street, place …
+const near = await geocoder.reverse(52.5163, 13.3777, { limit: 3, radius: 200 }); // the nearest addresses
+console.log(near[0]?.distance); // metres
 ```
 
 Results come best first, typed from the API's description; a refused or failed request throws `GeocoderError` with

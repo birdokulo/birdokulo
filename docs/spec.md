@@ -76,7 +76,11 @@ What someone may write, and how birdokulo reads it:
 | `22-1`, `15a-1` | a sub-number (Hamburg's way of writing `22/1`): the second number is smaller, so no block; `5-12` is a block unless the street has `5/12` |
 
 A block or list is answered as one result: the house numbers found, their mean coordinate, and the quality
-*block* – or *partial block* when some of them are missing (§ 5.4). `72/74` is ambiguous with the fraction form
+*block* – or *partial block* when some of them are missing (§ 5.4). Since 0.2.1 a block asked for is also in the
+answer machine-readable, so that a client need not parse it: `range` with `from`, `to` and `step` – 2 where both ends
+are numbers on the same side (`7-9`: the block needs 7 and 9, and takes 8 where it exists), 1 otherwise (`7-10` needs
+its two ends, `12a-c` every letter); `null` for one number or a list, whose numbers `housenumbers` and `missing`
+name. `72/74` is ambiguous with the fraction form
 `12/1`: a second number larger than the first and of the same parity is read as a list (OPEN: verify against official
 data).
 
@@ -138,6 +142,20 @@ within one place (Berlin has several Wilhelmstraßen) stay in label order: how m
 about which one is meant (OPEN: an importance, e.g. from the road class). A score between 0 and 1 is shown, but the
 quality is what a client should check.
 
+**Whole names before completions** (0.2.1). Within one quality, an answer found by a whole name – exactly or with
+typing errors – comes before one reached by completing an unfinished word (§ 5.5), whatever the score or size; and a
+place found by its own name (0.85) before one found through a district of that name (0.84). In 0.2.0, "Hamm" typed as
+you go gave Bochum first: its district Hamme was a completion with the same score as the city of Hamm, and the bigger
+place won. A completed district is named in the answer ("Hamme, Bochum"). With `complete=true` a typing error in the last,
+unfinished word ranks with the completions – the word may go on: "Mün" is one letter from "Auen" and the start of
+München; "Ham" is one letter from Hamm and the start of Hamburg, and the bigger comes first. Measured 2026-12-12 on Germany (layout 2, the 200 largest places by
+addresses in the intermediate format, `scripts/measure.py places`): the place itself first when typed in full 199 of
+200 times (0.2.0: 195), with `complete=true` 199 of 200 (0.2.0: 191; "Hamm" → Bochum, "Mainz" → Wiesbaden, "Moers" →
+Wolfsburg, "Witten" → Berlin), every start from three characters 1,067 of 1,248 (0.2.0: 243; a start is often
+the start of a bigger place, and the biggest places among the keys that start like it are taken, § 5.5). The one left: "Oldenburg" gives Oldenburg (Oldb), which is called Oldenburg too and is
+bigger than Oldenburg in Holstein. A village of a name before a city's district of that name – "Kreuzberg" – is the
+rule's price (OPEN: whether a much bigger district should win).
+
 Within a given place, a part of a street's name from a word on finds the street – `Rathenaustraße` for
 `Walther-Rathenau-Straße` – counted as one typing error; a street type alone (`Straße`, `Weg`, …) does not.
 
@@ -155,8 +173,10 @@ With `complete=true` (0.2) the last word of a query may be unfinished, as in a s
 - after a house number, **digits** (1–4) are the start of a postcode: `Bismarckstraße 27, 506`.
 
 A start completes only from three characters of its key, and only in the natural readings (§ 5.2). Bounds keep it
-fast: at most 50 street keys, 1000 streets, 200 place keys after a street and 20 alone – "Sch" after a street may stop
-before the place meant; one more letter finds it. A complete query gives the same answer with and without
+fast: at most 50 street keys, 1000 streets, 200 place keys after a street and 20 alone. Since 0.2.1 the place keys
+are those of the biggest places among the first 4,096 that start like it, not the first 20 in key order – "Lei" is
+Leipzig, "Ber" Berlin; "Sch" may still stop before the place meant, one more letter finds it. A typing error in the
+unfinished word ranks with the completions, not before them: the word may go on (§ 5.4). A complete query gives the same answer with and without
 `complete` (100 of 100 addresses, 2026-12-12).
 
 Measured 2026-12-12 (Germany, 22.3 million addresses; every start from three characters of 100 random addresses
@@ -164,6 +184,53 @@ Measured 2026-12-12 (Germany, 22.3 million addresses; every start from three cha
 time): median 3.6 ms, 95 % under 14 ms, the slowest 73 ms ("Hauptstraße 17, T": thousands of Hauptstraßen, § 9);
 2 of 2665 without an answer (a place start of two characters, and "Sch" beyond 200 place keys). **Target:** 95 % under
 20 ms, every query under 100 ms on such a machine.
+
+### 5.6 Named places
+
+Since 0.2.1 the index also holds **named places** from OpenStreetMap: nodes and ways with a `name` and a tag that
+says what they are – `tourism`, `historic`, `amenity`, `shop`, `leisure`, `office`, `craft`, `healthcare` (every value
+but a few rarely looked for by name: benches, waste baskets, vending machines, parking spaces, post boxes …), and
+`man_made` (towers, lighthouses, mills, water towers, observatories), `railway` (stations, halts), `aeroway`
+(aerodromes, terminals) with the values named. The set is `CATEGORIES` in `birdokulo-sources/src/osm.rs`. Where an
+object has several, the first in that order names its **category** (`tourism=attraction` before `man_made=tower`).
+Its place is `addr:city`, else the municipality it lies in, as for addresses (§ 7.1); its address, where it has one,
+is kept with it – and the address is an address too. OPEN: relations (large sites mapped as multipolygons).
+
+A named place is found by its whole name and by each part of it from a word on and each word of four letters or more –
+"Berliner Fernsehturm" by "Fernsehturm", "Apotheke am Markt" by "Apotheke" –, with the place it lies in or without:
+`Fernsehturm Stuttgart`, `Fernsehturm, Berlin`, typing errors as for streets (§ 5.3), and as you type (§ 5.5). It is
+answered with the quality **`name`**, its `name`, `category`, its address fields where it has them, and its own
+coordinate. It ranks in the step of streets and places (§ 5.4): its whole name 0.8, a part 0.78 – above a street
+without a house number (0.75), below a place (0.85): "Berlin" is the city, not a shop called Berlin. A query with a
+house number never gives a named place. One reading looks at 20,000 named places of a key at most to find those in the
+place asked for, 200 without a place. While its name is typed (§ 5.5), a named place ranks with the completions – a
+shop called "Frankf" does not hide Frankfurt – and typing errors in it are looked for only once it is finished.
+
+Measured 2026-12-12 on Germany (OpenStreetMap extract of 2026-12-11): 1,765,821 named places read by `birdokulo
+build` (1,765,800 in the index, the rest the same object twice); the index file grows from 1,000.4 MB to 1,174.2 MB
+(+17 %), the addresses stay the same (22,301,098; five addresses only a named place had). Found first:
+`Fernsehturm Stuttgart`, `Kölner Dom`, `Zeche Zollverein`, `Berliner Fernsehturm` (and `Fernsehturm, Berlin` second,
+after a bar in it); `Hauptbahnhof Leipzig` gives the restaurant and the bus station there, not the station named
+"Leipzig Hauptbahnhof" – among named places of the same key there is no ranking by importance yet, `Fernsehturm` alone
+gives one in Wolfsburg (**OPEN**: rank by kind or size, e.g. stations and attractions first). Search as you type with
+them: see § 9.
+
+### 5.7 Reverse geocoding
+
+`GET /api/v1/reverse?lat=…&lon=…` (0.2.1) gives the addresses nearest to a point – house level, the nearest first, at
+most `radius` metres away (default 1,000, at most 10,000), `limit` of them (default 5, at most 50) – each with the
+fields of a search result, quality `exact`, and `distance` in metres (haversine, to a decimetre). Named places are not
+answers of a reverse search.
+
+The **spatial index** is a grid of cells of 0.01° (1.1 km north to south, about 0.7 km east to west in Germany): per
+cell, the streets with a house in it. A search looks at the cells around the point, ring by ring, and stops once it has
+`limit` houses closer than anything in the next ring can be, or the ring lies beyond the radius. A street long enough
+to cross cells is listed in each; a house whose coordinate the official data replaced keeps the street listed in its
+old cell too (harmless: one more street looked at). An own grid rather than an R-tree crate (`rstar`): it is written
+into the index file as one more key map (cell → list of streets) and read in place like the others. Germany
+(2026-12-12, layout 3, addresses only): the grid adds 9.8 MB to the index file (1,000.4 MB instead of 990.6 MB);
+1,000 points within about 200 m of random addresses, through HTTP one after another: median 0.87 ms, 95 % under
+2.96 ms, the slowest 10.4 ms, none without an answer (`scripts/measure.py reverse`).
 
 ## 6. API
 
@@ -179,9 +246,10 @@ Under `/api/v1`, JSON, described in OpenAPI generated from the code (`api/openap
 - `GET /api/v1/data` – the version, the files, each source with the date of its data, its attribution and its
   addresses, and the addresses per state (how many official) – what the server covers. The first call after a start
   reads every address (0.8 s for Germany); later calls answer at once. **0.2.**
-- `GET /api/v1/reverse?lat=…&lon=…` – after 0.2.
-- Endpoints compatible with Photon (`/api`, GeoJSON) and Nominatim (`/search`, `/reverse`) – after v0.1; which
-  parameters exactly: OPEN.
+- `GET /api/v1/reverse?lat=…&lon=…&limit=5&radius=1000` – reverse geocoding (§ 5.7). **0.2.1.**
+- Endpoints shaped like Photon's: `GET /api` and `GET /reverse`, GeoJSON with Photon's property names – what they
+  take and what differs: [API](api.md#shaped-like-photon). **0.2.1.** Nominatim's (`/search`, `/reverse`): OPEN – its
+  `/reverse` would clash with Photon's.
 
 A result:
 
@@ -191,6 +259,7 @@ A result:
   "street": "Musterstraße",
   "housenumbers": ["7", "9"],
   "missing": [],
+  "range": {"from": "7", "to": "9", "step": 2},
   "postcode": "12345",
   "place": "Musterstadt",
   "district": "Nord",
@@ -242,8 +311,9 @@ taken as WGS 84 (they differ by well under a metre).
 Building the index is separate from serving it and reproducible:
 
 1. each source is read by its own **source module** (one per state, one for OpenStreetMap) into the **intermediate
-   format**: UTF-8 CSV with the header `source,street,housenumber,postcode,place,district,lon,lat`, one address
-   per line (WGS 84);
+   format**: UTF-8 CSV with the header `source,street,housenumber,postcode,place,district,area,lon,lat,name,category`,
+   one address or named place per line (WGS 84); `name` and `category` (0.2.1) are empty for an address alone, a
+   named place (§ 5.6) may have an address too. The header of 0.2.0, without the last two, is still read;
 2. the layers are **matched**, not merged: an OpenStreetMap address that is also official is linked to it; the
    official coordinate wins where both exist. An OpenStreetMap address joins the official street of the same name in
    the same place that has the same house number within 300 m – OpenStreetMap's district is often missing or names
@@ -268,12 +338,16 @@ The index file is read in place, without parsing: street, place and postcode key
 (`fst`), streets and houses in fixed-size records, strings once; a header with the magic `BIRDO` and a layout
 version; all of it checked once when opened, so that a damaged file is refused rather than read wrongly. **Layout 2**
 (0.2) adds the municipality key per street and the date of each source's data (`birdokulo index --date
-osm=2026-12-01`, once per source; a date it is not told it does not know). A version reads only its own layout
-([stability](stability.md)): index files of 0.1 are built again. Germany in layout 2: 990.6 MB, 10 MB more than in
-layout 1; the same answers for 600 of 600 random addresses (2026-12-12). It is
-written beside its target and renamed. Typing errors are found with a Levenshtein automaton on the key maps, which
-visits only the keys that can match. Read into memory for now: a memory map needs `unsafe`, which the workspace
-forbids (OPEN). Planned: a spatial index (`rstar`) for reverse geocoding.
+osm=2026-12-01`, once per source; a date it is not told it does not know). **Layout 3** (0.2.1) adds the grid for
+reverse geocoding (§ 5.7) and the named places (§ 5.6): their records (name, street, house number, category,
+postcode, locality, coordinate in units of 1e-7°, sources; 48 bytes each), a key map of their names, the categories,
+and the localities they lie in (place, district, municipality key and their keys, with the place's size). A version
+reads only its own layout ([stability](stability.md)): index files of 0.1 and 0.2.0 are built again. Germany in
+layout 2: 990.6 MB, 10 MB more than in layout 1; the same answers for 600 of 600 random addresses (2026-12-12);
+layout 3: 1,000.4 MB with addresses only, 1,174.2 MB with the named places (2026-12-12; § 5.6, § 5.7). It is
+written beside its target and renamed. Typing errors are found with a Levenshtein
+automaton on the key maps, which visits only the keys that can match. Read into memory for now: a memory map needs
+`unsafe`, which the workspace forbids (OPEN).
 
 ### 7.3 Licences of the data
 
@@ -318,8 +392,10 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
   measured 2026-12-11: 1.8 GB.
 - **Index files are built in CI**, not by operators: reading all sources needs far more memory (§ 7.2; Germany
   2026-12-11: 11.7 GB peak) and some sources need an account. A release carries the index files beside the binary.
-- Changing data: stop, swap the file, start (0.4 s for Germany). Running old and new side by side would need twice
-  the memory and is not a goal at the minimum size.
+- Changing data: stop, swap the file, start (0.4 s for Germany) – or, since 0.2.1, swap the file and send `SIGHUP`:
+  the server loads it while the old data answers and swaps them at once; a failed load keeps the old data. That
+  needs the memory of both for a moment ([operation](operation.md#changing-the-data)); without it only a memory map
+  (§ 11).
 - Measured 2026-12-10 on an Apple Silicon laptop (release build), Berlin official + OpenStreetMap Brandenburg:
   `birdokulo build` 26 s, 690 MB peak; intermediate format 115 MB; `birdokulo serve` loads 1,232,435 addresses in 52,352
   streets in 4.6 s and holds 710 MB; answers in 2–19 ms. `birdokulo index` writes a 54 MB index file in 4 s; served
@@ -382,6 +458,17 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
   processors only add caches. So `serve` uses as many threads as processors, **at most 4** (`--threads` to change),
   and a thread keeps 8 automata. **Bound:** under 1.7 GB for Germany with 4 threads (measured 1.63 GB after 1,200
   queries and 2,665 typed starts) – inside the 4 GB minimum with the system and room to grow.
+- **A million queries** (2026-12-12; Germany, layout 3 with named places, 1.17 GB file; 4 server threads, 4 clients;
+  search, search as you type, structured search and reverse a quarter each, from 1,000 random addresses;
+  `scripts/measure.py load`): resident memory 1.2 GB after the start, 1.58 GB after some 10,000 earlier
+  measurement queries, then 1.81 GB at 10,000, 1.74 GB at 100,000, 1.83 GB at 1,000,000 – every 100,000 between
+  1.62 and 1.86 GB, no trend: it does not grow with use. 0 errors, 783 queries a second on a machine busy with other
+  work. **Bound** with named places: under 1.9 GB for Germany with 4 threads; inside 4 GB with room for a reload
+  ([operation](operation.md#changing-the-data)).
+- Search as you type with named places (2026-12-12, 2,617 typed starts, one after another, machine under load):
+  median 5.6–5.7 ms, 95 % under 20.5–21.4 ms; without named places 4.8–5.4 ms and 15.8–19.3 ms in the same rounds,
+  0.2.0 4.8–5.1 ms and 16.9–18.0 ms. The named places cost about 0.5 ms in the median; whether that holds on a quiet
+  machine: **OPEN**.
 - Answer times on the same machine and data (while it was building other code): one query after another median
   7.4 ms, 95 % under 10.6 ms, the slowest 20 ms; search as you type § 5.5.
 - How to run it – listen address, reverse proxy, service manager, changing data: [operation](operation.md).
@@ -398,7 +485,8 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
 
 - Official house coordinates of the other states ([sources](sources.md): open in 15 of 16, mostly without postcodes; Bayern only for a fee); the quality field (A/B/C) of HK-DE.
 - Memory-mapping the index file (needs `unsafe` in `birdokulo-store`): not needed for 4 GB as of 2026-12-11; again when
-  the server grows. Why it grows beyond the file: § 9 (2026-12-12).
+  the server grows. Why it grows beyond the file: § 9 (2026-12-12). It would also let a reload on `SIGHUP` (0.2.1)
+  do without twice the memory – a decision for the maintainer.
 - CI build (workflow *Data*, 2026-12-11, not yet run): one job per source keeps each small; the largest is
   OpenStreetMap Germany – 5 GB extract, about 2 GB intermediate format, 1 GB index file. Whether a hosted runner's memory
   and disk suffice is checked on the first run (OPEN); how sources that need an account (Brandenburg via GEOBROKER) or
@@ -408,7 +496,7 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
 - Whether parser and normalisation become MIT too, for offline apps.
 - Fraction house numbers (`12/1`) vs lists (`72/74`) – check against the data.
 - Target values (§ 9); index size for Berlin/Brandenburg, Germany, Europe, the planet.
-- Photon- and Nominatim-compatible parameters.
+- Nominatim-compatible endpoints; the details of Photon's form marked OPEN in [API](api.md#shaped-like-photon).
 - Ranking among namesakes in one place (road class?); closeness to a given point decides among equally good answers
   since 0.2 – whether it should also outweigh a small difference in score: OPEN.
 - Search as you type: a house number as it is typed (`2` on the way to `27`), and a start of two characters.

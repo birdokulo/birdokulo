@@ -52,10 +52,12 @@ pub struct Loaded {
 pub struct File {
     /// Its name, without the directories.
     pub name: String,
-    /// The layout of an index file (1 or 2); none for the intermediate format.
+    /// The layout of an index file; none for the intermediate format.
     pub layout: Option<u8>,
     /// Its streets and addresses; for the intermediate format, those of all such files together.
     pub size: (usize, usize),
+    /// Its named places (spec § 5.6); for the intermediate format, those of all such files together.
+    pub names: usize,
 }
 
 fn name(path: &Path) -> String {
@@ -108,7 +110,8 @@ pub fn load(paths: &[impl AsRef<Path>]) -> Result<(Data, Loaded), StoreError> {
             let bytes = std::fs::read(path).map_err(|e| StoreError::Io(path.to_owned(), e))?;
             let frozen = Frozen::open(bytes).map_err(|e| StoreError::Index(path.to_owned(), e))?;
             loaded.records += frozen.size().1;
-            loaded.files.push(File { name: name(path), layout: Some(frozen.layout()), size: frozen.size() });
+            let names = frozen.names();
+            loaded.files.push(File { name: name(path), layout: Some(frozen.layout()), size: frozen.size(), names });
             layers.push(Box::new(frozen));
         } else {
             texts.push(path);
@@ -120,7 +123,7 @@ pub fn load(paths: &[impl AsRef<Path>]) -> Result<(Data, Loaded), StoreError> {
         loaded.skipped += read.skipped;
         loaded.skipped_by_source = read.skipped_by_source;
         for path in &texts {
-            loaded.files.push(File { name: name(path), layout: None, size: index.size() });
+            loaded.files.push(File { name: name(path), layout: None, size: index.size(), names: index.names() });
         }
         layers.push(Box::new(index));
     }

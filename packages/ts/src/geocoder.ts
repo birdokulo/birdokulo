@@ -5,7 +5,7 @@ import type { components } from "./api-types.js";
 
 /** One result of a search: the address, its coordinate (WGS 84) and how good it is. */
 export type Hit = components["schemas"]["HitView"];
-/** How good a result is: `exact`, `block`, `partial_block`, `interpolated`, `street` or `place`. */
+/** How good a result is: `exact`, `block`, `partial_block`, `interpolated`, `street`, `place`, or `name` for a named place. */
 export type Quality = components["schemas"]["QualityView"];
 /** What a server serves: version, files, sources with the date of their data, and the addresses per state. */
 export type Data = components["schemas"]["DataView"];
@@ -29,6 +29,15 @@ export interface SearchOptions {
 export interface TextSearchOptions extends SearchOptions {
   /** Search as you type: the last word may be unfinished – the start of a street or place, or of a postcode. */
   complete?: boolean;
+}
+
+export interface ReverseOptions {
+  /** How many addresses at most, 1 to 50 (the server's default otherwise, 5). */
+  limit?: number;
+  /** Only addresses at most this many metres away, up to 10,000 (the server's default otherwise, 1,000). */
+  radius?: number;
+  /** Cancels the request. */
+  signal?: AbortSignal;
 }
 
 /** An address in fields instead of free text; a street or a place is needed. */
@@ -78,6 +87,14 @@ export class Geocoder {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(fields)) if (value) params.set(key, value);
     return this.#get<Hit[]>("search/structured", withOptions(params, options), options.signal);
+  }
+
+  /** Reverse geocoding: the addresses nearest to a point, the nearest first, each with its `distance` in metres. */
+  async reverse(lat: number, lon: number, options: ReverseOptions = {}): Promise<Hit[]> {
+    const params = new URLSearchParams({ lat: String(lat), lon: String(lon) });
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
+    if (options.radius !== undefined) params.set("radius", String(options.radius));
+    return this.#get<Hit[]>("reverse", params, options.signal);
   }
 
   /** Whether the server is up: it answers only once its data is loaded. */

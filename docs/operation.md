@@ -58,9 +58,10 @@ server {
 ## Service manager
 
 birdokulo needs no root and writes nothing: it reads its index files and listens (checked 2026-12-12 with a
-read-only index file and a read-only working directory). It stops on SIGTERM and Ctrl-C. A systemd unit that says
-so – CI runs exactly this block on an Ubuntu runner (job `systemd` in `ci.yml`, `scripts/test-systemd.sh`: start,
-`/api/v1/health`, a search, `systemctl reload`, stop – **OPEN until its first run**):
+read-only index file and a read-only working directory). It stops on SIGTERM and Ctrl-C, and loads its data again on
+SIGHUP (below). A systemd unit that says so – CI runs exactly this block on an Ubuntu runner (job `systemd` in
+`ci.yml`, `scripts/test-systemd.sh`: start, `/api/v1/health`, a search, `systemctl reload`, stop – **OPEN until its
+first run**):
 
 ```ini
 # /etc/systemd/system/birdokulo.service
@@ -86,11 +87,30 @@ WantedBy=multi-user.target
 
 ## Changing the data
 
-A new index file replaces the old one while the server is stopped – running old and new side by side would need
-twice the memory ([spec § 9](spec.md#9-operation)):
+**Without a pause (0.2.1, Unix):** move the new index file over the old one and send the server `SIGHUP`. It loads
+the files given with `--data` again while the old data answers, then swaps them at once; a query that started before
+keeps the data it started with. If loading fails – a damaged file, one of another layout – the old data stays and
+stderr says why (`birdokulo: reload failed, the old data stays: …`); after a reload it says
+`birdokulo: reloaded – … addresses …`. `GET /api/v1/data` then shows the new files, the date of each source's data and
+what they cover.
+
+```sh
+mv de.birdokulo.new /var/lib/birdokulo/de.birdokulo    # on the same file system: no reader sees half a file
+systemctl reload birdokulo                             # with ExecReload=/bin/kill -HUP $MAINPID in the unit
+```
+
+**Memory is doubled for a moment:** while the new file is read, the old one is still in memory, and queries that
+started on the old data hold it until they end. Measured 2026-12-12 with Germany (from the index without named places,
+1.0 GB, to the one with them, 1.17 GB): 1.0 GB resident before, 2.2 GB at the peak, 1.2 GB after; the reload took
+1.2 s, and 36 queries sent meanwhile were all answered. Leave that room under `MemoryMax` – the 3G below is just
+enough for Germany; raise it if the server has grown with many threads (§ *Memory*). Without it – a memory map of the index file would let the operating system share the
+pages instead – birdokulo would need `unsafe` code in `birdokulo-store`, which the workspace forbids: **OPEN**, a
+decision for the maintainer ([spec § 11](spec.md#11-open)).
+
+**With a pause**, where the memory does not allow twice the index:
 
 1. stop the server;
-2. move the new file over the old one (`mv` on the same file system, so no reader sees half a file);
+2. move the new file over the old one;
 3. start the server;
 4. wait until `GET /api/v1/health` answers – it listens only once the data is loaded; for Germany 0.45 s from start
    to the first answer (2026-12-12).
@@ -102,14 +122,14 @@ systemctl start birdokulo
 until curl -fs http://127.0.0.1:18095/api/v1/health; do sleep 0.2; done
 ```
 
-Behind a reverse proxy, requests in that half second get an error from the proxy; where the memory allows twice the
-index, a second server on another port can answer meanwhile. `GET /api/v1/data` then shows the new files, the
-date of each source's data and what they cover.
+Behind a reverse proxy, requests in that half second get an error from the proxy.
 
 ## Memory
 
 Germany (22.3 million addresses): 0.95 GB after the start – the index file is read whole –, under 1.7 GB with
-4 threads after some thousand queries ([spec § 9](spec.md#9-operation) explains why it grows). The minimum is a VM
+4 threads after some thousand queries ([spec § 9](spec.md#9-operation) explains why it grows). With the named places
+(0.2.1, 1.17 GB file): 1.2 GB after the start, between 1.6 and 1.9 GB over a million mixed queries on 4 threads, with
+no trend – measured at 10,000, 100,000 and every 100,000 up to 1,000,000 (2026-12-12). The minimum is a VM
 with 2 vCPU and 4 GB. Fewer threads hold less: each keeps its own cache of typing-error automata. Building index
 files needs far more memory; they come built ([getting the data](data.md)).
 
@@ -144,4 +164,6 @@ podman run -d --name birdokulo --read-only -p 127.0.0.1:8080:8080 \
   systemd unit.
 - **Several files:** `… ghcr.io/birdokulo/birdokulo:<version> serve --listen 0.0.0.0:8080 --data /data/be.birdokulo
   --data /data/osm-de.birdokulo`.
-- **New data:** replace the file on the host and restart the container (as in "Changing the data").
+- **New data:** replace the file on the host (beside it, then rename) and send the container SIGHUP (`podman kill
+  --signal HUP <name>`, `docker kill --signal HUP <name>`) – it loads the data again while the old answers (as in
+  "Changing the data"); restarting the container works too.

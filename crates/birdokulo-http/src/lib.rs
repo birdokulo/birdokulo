@@ -28,8 +28,19 @@ use birdokulo_service::{AppError, Options, Quality, Query as Asked, Structured, 
         title = "birdokulo",
         description = "The open API of birdokulo: free, self-hosted geocoding – official address data and OpenStreetMap, in Rust."
     ),
-    paths(search, structured, health, data),
-    components(schemas(Problem, HitView, QualityView, Health, DataView, FileView, SourceView, StateView))
+    paths(search, structured, reverse, health, data),
+    components(schemas(
+        Problem,
+        HitView,
+        QualityView,
+        HouseRangeView,
+        Health,
+        DataView,
+        FileView,
+        SourceView,
+        StateView,
+        StateKindView
+    ))
 )]
 pub struct ApiDoc;
 
@@ -55,6 +66,9 @@ pub enum QualityView {
     /// Only the place or district was found – the query names nothing more; the coordinate is the mean of its
     /// addresses.
     Place,
+    /// A named place – a shop, a sight, an office – found by its name: `name` and `category` say what it is, the
+    /// address fields where it is; the coordinate is the object's.
+    Name,
 }
 
 impl From<Quality> for QualityView {
@@ -66,6 +80,7 @@ impl From<Quality> for QualityView {
             Quality::Interpolated => QualityView::Interpolated,
             Quality::Street => QualityView::Street,
             Quality::Place => QualityView::Place,
+            Quality::Name => QualityView::Name,
         }
     }
 }
@@ -81,6 +96,9 @@ pub struct HitView {
     pub housenumbers: Vec<String>,
     /// House numbers asked for and not found.
     pub missing: Vec<String>,
+    /// The block of house numbers asked for (`7-9`), machine-readable – no need to parse `label`; none for one
+    /// number or a list (`housenumbers` and `missing` name those).
+    pub range: Option<HouseRangeView>,
     /// The postcode, if the found addresses share one.
     pub postcode: Option<String>,
     /// The place.
@@ -107,6 +125,12 @@ pub struct HitView {
     pub state: Option<String>,
     /// The country as an ISO 3166-1 code (`DE`), from the municipality key.
     pub country: Option<String>,
+    /// The name of a named place (quality `name`), as OpenStreetMap writes it.
+    pub name: Option<String>,
+    /// What a named place is, as OpenStreetMap's `key=value`: `tourism=attraction`, `shop=bakery`, `amenity=school`.
+    pub category: Option<String>,
+    /// How far the address lies from the point of a reverse search, in metres; none for a search.
+    pub distance: Option<f64>,
 }
 
 impl From<birdokulo_core::Hit> for HitView {
@@ -116,6 +140,7 @@ impl From<birdokulo_core::Hit> for HitView {
             street: hit.street,
             housenumbers: hit.housenumbers,
             missing: hit.missing,
+            range: hit.range.map(|r| HouseRangeView { from: r.from, to: r.to, step: r.step }),
             postcode: hit.postcode,
             place: hit.place,
             district: hit.district,
@@ -128,8 +153,23 @@ impl From<birdokulo_core::Hit> for HitView {
             municipality_key: hit.municipality_key,
             state: hit.state,
             country: hit.country,
+            name: hit.name,
+            category: hit.category,
+            distance: hit.distance,
         }
     }
+}
+
+/// A block of house numbers asked for (spec § 4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct HouseRangeView {
+    /// The first house number, as birdokulo writes it: `7`, `12a`.
+    pub from: String,
+    /// The last house number.
+    pub to: String,
+    /// 2 where both ends are numbers on the same side of the street – the block needs every second number (`7-9`: 7
+    /// and 9); 1 otherwise – every number (`7-10`: its two ends must exist) or every letter (`12a-c`).
+    pub step: u32,
 }
 
 /// What a search asks.
@@ -183,6 +223,20 @@ pub struct StructuredParams {
     pub lon: Option<f64>,
     /// Only answers inside the box `west,south,east,north`, in degrees (WGS 84).
     pub bbox: Option<String>,
+}
+
+/// What a reverse search asks: a point.
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+pub struct ReverseParams {
+    /// Latitude, WGS 84.
+    pub lat: f64,
+    /// Longitude, WGS 84.
+    pub lon: f64,
+    /// How many addresses at most, 1 to 50.
+    #[serde(default = "default_limit")]
+    pub limit: usize,
+    /// Only addresses at most this many metres away, 1 to 10,000 (default 1,000).
+    pub radius: Option<f64>,
 }
 
 fn default_limit() -> usize {
@@ -263,6 +317,17 @@ async fn structured(
     Ok(Json(hits.into_iter().map(HitView::from).collect()))
 }
 
+/// Reverse geocoding: the addresses nearest to a point, the nearest first, each with its distance in metres.
+#[utoipa::path(get, path = "/api/v1/reverse", params(ReverseParams),
+    responses((status = 200, body = Vec<HitView>), (status = 422, body = Problem)))]
+async fn reverse(
+    State(workspace): State<Shared>,
+    Query(params): Query<ReverseParams>,
+) -> Result<Json<Vec<HitView>>, ApiError> {
+    let hits = workspace.reverse(params.lat, params.lon, params.limit, params.radius)?;
+    Ok(Json(hits.into_iter().map(HitView::from).collect()))
+}
+
 /// Whether the server answers.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Health {
@@ -282,12 +347,14 @@ async fn health() -> Json<Health> {
 pub struct FileView {
     /// Its name, without the directories.
     pub name: String,
-    /// The layout of an index file (1 or 2); none for a file in the intermediate format.
+    /// The layout of an index file (3 since 0.2.1); none for a file in the intermediate format.
     pub layout: Option<u8>,
     /// Its streets; for the intermediate format, those of all such files together.
     pub streets: usize,
     /// Its addresses; for the intermediate format, those of all such files together.
     pub addresses: usize,
+    /// Its named places; for the intermediate format, those of all such files together.
+    pub names: usize,
 }
 
 /// A source of the data.
@@ -303,11 +370,24 @@ pub struct SourceView {
     pub addresses: usize,
 }
 
+/// Where the addresses of a state come from (docs/data.md, "What is delivered, per state").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StateKindView {
+    /// The state's official house coordinates are loaded, OpenStreetMap beside them: an address the state knows has
+    /// its official coordinate.
+    Official,
+    /// OpenStreetMap only: no official data of this state is loaded – `quality` then says what OpenStreetMap has.
+    Osm,
+}
+
 /// What the data covers in one state.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct StateView {
     /// The state as an ISO 3166-2 code; none for addresses without a municipality key.
     pub state: Option<String>,
+    /// Whether the state's official data is loaded, or OpenStreetMap only.
+    pub kind: StateKindView,
     /// Its addresses.
     pub addresses: usize,
     /// Of them, those with an official coordinate.
@@ -327,6 +407,8 @@ pub struct DataView {
     pub streets: usize,
     /// Addresses in all; an address in two files counts twice.
     pub addresses: usize,
+    /// Named places in all – shops, sights, offices … from OpenStreetMap.
+    pub names: usize,
     /// The sources, with date, attribution and addresses.
     pub sources: Vec<SourceView>,
     /// What the data covers, per state.
@@ -337,8 +419,8 @@ pub struct DataView {
 /// addresses per state and source. The first call after a start reads every address (about a second for Germany).
 #[utoipa::path(get, path = "/api/v1/data", responses((status = 200, body = DataView)))]
 async fn data(State(workspace): State<Shared>) -> Json<DataView> {
-    let info = workspace.data();
-    let coverage = workspace.coverage();
+    let (info, coverage) = workspace.data_and_coverage();
+    let coverage = &coverage;
     let mut per_source: BTreeMap<String, usize> = BTreeMap::new();
     for state in &coverage.states {
         for (source, n) in &state.sources {
@@ -353,10 +435,17 @@ async fn data(State(workspace): State<Shared>) -> Json<DataView> {
         files: info
             .files
             .into_iter()
-            .map(|f| FileView { name: f.name, layout: f.layout, streets: f.size.0, addresses: f.size.1 })
+            .map(|f| FileView {
+                name: f.name,
+                layout: f.layout,
+                streets: f.size.0,
+                addresses: f.size.1,
+                names: f.names,
+            })
             .collect(),
         streets: info.size.0,
         addresses: info.size.1,
+        names: info.names,
         sources: per_source
             .into_iter()
             .map(|(id, addresses)| SourceView {
@@ -371,6 +460,7 @@ async fn data(State(workspace): State<Shared>) -> Json<DataView> {
             .iter()
             .map(|s| StateView {
                 state: s.state.clone(),
+                kind: if s.official > 0 { StateKindView::Official } else { StateKindView::Osm },
                 addresses: s.addresses,
                 official: s.official,
                 sources: s.sources.clone(),
@@ -430,31 +520,69 @@ async fn no_web() -> ApiError {
     ApiError(StatusCode::NOT_FOUND, "this server serves the API alone, under /api/v1".into())
 }
 
-/// The router: the API under `/api/v1`, and – with `web` – the web app around it.
+/// The router: the API under `/api/v1`, endpoints shaped like Photon's at `/api` and `/reverse`, and – with `web` –
+/// the web app around them.
 pub fn router(workspace: Workspace, web: bool) -> Router {
+    shared_router(Arc::new(workspace), web)
+}
+
+fn shared_router(workspace: Shared, web: bool) -> Router {
     let api = Router::new()
         .route("/openapi.json", get(openapi_json))
         .route("/search", get(search))
         .route("/search/structured", get(structured))
+        .route("/reverse", get(reverse))
         .route("/health", get(health))
         .route("/data", get(data))
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "no such route of the API".into()) });
-    let router = Router::new().nest("/api/v1", api);
+    // Shaped like Photon's (docs/api.md): `/api` is this path alone – `/api/v1/…` is the API above.
+    let router = Router::new()
+        .nest("/api/v1", api)
+        .route("/api", get(photon::search))
+        .route("/api/", get(photon::search))
+        .route("/reverse", get(photon::reverse))
+        .route("/reverse/", get(photon::reverse));
     let router = if web { router.fallback(web_app) } else { router.fallback(no_web) };
-    router.with_state(Arc::new(workspace))
+    router.with_state(workspace)
 }
 
 /// Serves a workspace at `address` until interrupted or terminated (SIGTERM, as a service manager stops it); `ready`
-/// is told the address. Without `web`, the API alone.
+/// is told the address. Without `web`, the API alone. On Unix, SIGHUP loads the data files again while the old data
+/// serves, and swaps them once loaded; if loading fails, the old data stays (docs/operation.md).
 pub async fn serve(
     workspace: Workspace,
     address: SocketAddr,
     web: bool,
     ready: impl FnOnce(SocketAddr),
 ) -> std::io::Result<()> {
+    let workspace = Arc::new(workspace);
     let listener = tokio::net::TcpListener::bind(address).await?;
     ready(listener.local_addr()?);
-    axum::serve(listener, router(workspace, web)).with_graceful_shutdown(stopped()).await
+    #[cfg(unix)]
+    tokio::spawn(reload_on_hangup(workspace.clone()));
+    axum::serve(listener, shared_router(workspace, web)).with_graceful_shutdown(stopped()).await
+}
+
+/// Loads the data again on every SIGHUP, one load at a time, and says on stderr what came of it – the files, never a
+/// query.
+#[cfg(unix)]
+async fn reload_on_hangup(workspace: Shared) {
+    let Ok(mut hangup) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) else { return };
+    while hangup.recv().await.is_some() {
+        let started = std::time::Instant::now();
+        let workspace = workspace.clone();
+        match tokio::task::spawn_blocking(move || workspace.reload()).await {
+            Ok(Ok(info)) => eprintln!(
+                "birdokulo: reloaded – {} addresses in {} streets, {} named places, in {:.1?}",
+                info.size.1,
+                info.size.0,
+                info.names,
+                started.elapsed()
+            ),
+            Ok(Err(e)) => eprintln!("birdokulo: reload failed, the old data stays: {e}"),
+            Err(e) => eprintln!("birdokulo: reload failed, the old data stays: {e}"),
+        }
+    }
 }
 
 /// Until Ctrl-C, or on Unix SIGTERM.
@@ -476,5 +604,6 @@ async fn stopped() {
     }
 }
 
+mod photon;
 #[cfg(test)]
 mod tests;

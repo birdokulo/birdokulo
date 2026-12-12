@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The command line of birdokulo – `birdokulo` and its alias `birdo` run it: search, the terminal interface, the API with the web app, and the API's description.
+//! The command line of birdokulo – `birdokulo` and its alias `birdo` run it: search, reverse geocoding, the terminal
+//! interface, the API with the web app, and the API's description.
 
 use std::path::PathBuf;
 
@@ -78,6 +79,23 @@ enum Command {
         #[command(flatten)]
         data: Data,
     },
+    /// Reverse geocoding: the addresses nearest to a point, as JSON, each with its distance in metres.
+    Reverse {
+        /// Latitude, WGS 84.
+        #[arg(allow_negative_numbers = true)]
+        lat: f64,
+        /// Longitude, WGS 84.
+        #[arg(allow_negative_numbers = true)]
+        lon: f64,
+        /// How many addresses at most.
+        #[arg(long, default_value_t = 5)]
+        limit: usize,
+        /// Only addresses at most this many metres away (default 1000, at most 10000).
+        #[arg(long)]
+        radius: Option<f64>,
+        #[command(flatten)]
+        data: Data,
+    },
     /// The terminal interface.
     Tui {
         #[command(flatten)]
@@ -135,8 +153,8 @@ pub fn main() -> anyhow::Result<()> {
         Command::Build { hk, osm, out } => {
             let started = std::time::Instant::now();
             let built = birdokulo_service::build(&hk, &osm, &out)?;
-            for (path, read, skipped) in built.files {
-                eprintln!("birdokulo: {} – {read} addresses, {skipped} skipped", path.display());
+            for (path, read, skipped, named) in built.files {
+                eprintln!("birdokulo: {} – {read} addresses, {named} named places, {skipped} skipped", path.display());
             }
             eprintln!("birdokulo: wrote {} in {:.1?}", out.display(), started.elapsed());
         }
@@ -145,6 +163,13 @@ pub fn main() -> anyhow::Result<()> {
             let started = std::time::Instant::now();
             let options = birdokulo_service::Options { complete, ..birdokulo_service::Options::limit(limit) };
             let hits = workspace.find(birdokulo_service::Query::Text(&query), options)?;
+            eprintln!("birdokulo: {} results in {:.1?}", hits.len(), started.elapsed());
+            println!("{}", serde_json::to_string_pretty(&hits)?);
+        }
+        Command::Reverse { lat, lon, limit, radius, data } => {
+            let workspace = data.load()?;
+            let started = std::time::Instant::now();
+            let hits = workspace.reverse(lat, lon, limit, radius)?;
             eprintln!("birdokulo: {} results in {:.1?}", hits.len(), started.elapsed());
             println!("{}", serde_json::to_string_pretty(&hits)?);
         }

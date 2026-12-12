@@ -56,6 +56,44 @@ until then the state is covered by OpenStreetMap alone.
 Which sources birdokulo passes on is a decision of falkOSS; until it is made, *shipped* is the plan, not a promise
 (OPEN: legal review of combining the licences, spec § 11).
 
+### What is delivered, per state
+
+What an index file of birdokulo holds for each state, and why (as of 2026-12-12). A server says the same for the data it
+serves: `GET /api/v1/data` lists per state its addresses, how many have an official coordinate, its sources and
+`kind` – `official` where the state's house coordinates are loaded, `osm` where OpenStreetMap is all.
+
+| State | Official house coordinates in birdokulo's index files | Why |
+|---|---|---|
+| Baden-Württemberg, Berlin, Bremen, Hamburg, Hessen, Mecklenburg-Vorpommern, Niedersachsen, Nordrhein-Westfalen, Rheinland-Pfalz, Saarland, Sachsen, Sachsen-Anhalt | yes, beside OpenStreetMap | open licence, downloadable without an account; CI fetches them (*What CI fetches*, below) |
+| Brandenburg | only if you get them yourself; otherwise OpenStreetMap only | a free account at the LGB is needed; how CI could get them: **OPEN** |
+| Schleswig-Holstein | only if you get them yourself; otherwise OpenStreetMap only | a download job on the state's portal; CI does not run it yet: **OPEN** |
+| Thüringen | no – OpenStreetMap only | the state switched its downloads off on 2026-11-20; before, a CAPTCHA kept CI out |
+| Bayern | no – OpenStreetMap only | the state sells its house coordinates (0.15 € a house, at least 100 €); its open 3D buildings carry addresses, a reader for them is planned |
+
+Two things are still to be decided, so *yes* above is the plan, not a promise: whether combining OpenStreetMap (ODbL)
+with the official licences in one release is sound (**OPEN**, legal review, spec § 7.3), and which sources falkOSS
+passes on at all. The **monthly index files** (workflow *Data*) are built as a draft release; publishing them waits for
+the maintainer's decision on redistributing them (**OPEN**).
+
+**What `quality` means where OpenStreetMap is all** (Bayern, Thüringen, and Brandenburg or Schleswig-Holstein without
+their own files):
+
+- `exact` – OpenStreetMap has an object with that house number: a node, or a building whose coordinate is the mean
+  of its outline. Nothing official confirms it; `sources` is `["osm"]`. The coordinate is where a mapper put it –
+  usually on or in the building, not the official house coordinate (how far apart the two are where both exist:
+  **OPEN**, not measured yet).
+- `interpolated` – the number is not in OpenStreetMap; the coordinate lies between its neighbours on the same side.
+  Where houses are missing, this comes more often than with official data.
+- `street` with the number in `missing` – OpenStreetMap has the street but neither the house nor neighbours on both
+  sides of it.
+- `place`, the municipality key, the state – as elsewhere: the municipality comes from OpenStreetMap's boundaries.
+
+How complete OpenStreetMap is can be seen where both exist (Germany, 2026-12-12, `/api/v1/data`): of all addresses
+of a state, OpenStreetMap had 70.5 % in Schleswig-Holstein, 72.2 % in Sachsen-Anhalt, 82–84 % in Bremen,
+Baden-Württemberg and Niedersachsen, 90–96 % in the others. For Bayern (2,445,082 addresses from OpenStreetMap) and
+Thüringen (449,055) there is no official count to compare with (**OPEN**); expect a similar range – one address in ten
+to one in four answered as `interpolated` or `street` instead of `exact`.
+
 ### What CI fetches
 
 The workflow *Data* (`.github/workflows/data.yml`, once a month and by hand) builds one index file per shipped
@@ -168,5 +206,6 @@ covered by OpenStreetMap.
 ## Updating
 
 The states update their files every few weeks to months; OpenStreetMap changes daily. A new birdokulo release brings new
-index files for the shipped sources. For sources you get yourself, repeat the steps and swap the index file: stop the
+index files for the shipped sources. For sources you get yourself, repeat the steps and swap the index file: move it
+over the old one and send the server `SIGHUP` (0.2.1; it loads the new file while the old one answers), or stop the
 server, replace the file, start it again (under a second) – [operation](operation.md#changing-the-data).

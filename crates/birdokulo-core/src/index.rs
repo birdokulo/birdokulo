@@ -7,15 +7,17 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::reverse::Reverse;
 use crate::{
     housenumber::{HouseNumber, HouseNumbers},
+    names::{Locality, Named, NamedView},
     normalize::{distance, key, tolerance},
     query::{Reading, readings},
     region,
 };
 
-/// One address of a source, in the intermediate format (spec § 7.2).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// One address or named place of a source, in the intermediate format (spec § 7.2).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     /// `osm`, or the official source (e.g. `be`, `bb`).
     pub source: String,
@@ -36,10 +38,15 @@ pub struct Record {
     pub lon: f64,
     /// WGS 84.
     pub lat: f64,
+    /// The name of a named place – a shop, a sight, an office (spec § 5.6) –, or empty for an address alone. A named
+    /// place may have an address too; then the line adds both.
+    pub name: String,
+    /// What a named place is, as `key=value` of OpenStreetMap (`tourism=attraction`); empty for an address.
+    pub category: String,
 }
 
 /// How good a result is (spec § 5.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Quality {
     /// The house number exists in a source.
@@ -53,11 +60,26 @@ pub enum Quality {
     /// Only the street was found.
     Street,
     /// Only the place or district was found – the query names nothing more.
+    #[default]
     Place,
+    /// A named place – a shop, a sight, an office (spec § 5.6) –, found by its name; its coordinate is the object's.
+    Name,
+}
+
+/// A block of house numbers asked for, machine-readable (spec § 4): its ends and which numbers between them it needs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HouseRange {
+    /// The first house number, as birdokulo writes it (`7`, `12a`).
+    pub from: String,
+    /// The last house number.
+    pub to: String,
+    /// 2 where both ends are plain numbers on the same side of the street: the block needs every second number
+    /// (`7-9`: 7 and 9); 1 otherwise – every number (`7-10` needs its ends) or every letter (`12a-c`: 12a, 12b, 12c).
+    pub step: u32,
 }
 
 /// One result of a search.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Hit {
     /// The address in one line.
     pub label: String,
@@ -67,6 +89,8 @@ pub struct Hit {
     pub housenumbers: Vec<String>,
     /// House numbers asked for and not found.
     pub missing: Vec<String>,
+    /// The block of house numbers asked for (`7-9`), machine-readable; none for one number or a list.
+    pub range: Option<HouseRange>,
     /// The postcode, if the found addresses share one.
     pub postcode: Option<String>,
     /// The place.
@@ -92,6 +116,12 @@ pub struct Hit {
     pub state: Option<String>,
     /// The country, as an ISO 3166-1 code (`DE`), from the municipality key.
     pub country: Option<String>,
+    /// The name of a named place (quality [`Quality::Name`]).
+    pub name: Option<String>,
+    /// What a named place is, as OpenStreetMap's `key=value` (`tourism=attraction`).
+    pub category: Option<String>,
+    /// How far the address lies from the point of a reverse search, in metres (spec § 5.7).
+    pub distance: Option<f64>,
     /// How many addresses the place has: for ranking, not part of the answer.
     #[serde(skip)]
     pub place_size: usize,
@@ -253,13 +283,16 @@ pub(crate) fn coverage(store: &impl Store) -> Coverage {
     coverage
 }
 
-/// How a hit was matched: which reading of the query (the same for every layer) and how many typing errors in its
-/// place and street.
+/// How a hit was matched: which reading of the query (the same for every layer), how many typing errors in its
+/// place and street, and whether an unfinished word was completed to reach it (spec § 5.5).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Matched {
     pub(crate) reading: usize,
     pub(crate) place_errors: usize,
     pub(crate) street_errors: usize,
+    /// The street or place was reached by completing what was typed, not by its whole name: such a hit comes after
+    /// every hit of the same quality matched by a whole name, with or without typing errors (spec § 5.4).
+    pub(crate) completed: bool,
 }
 
 /// One house of a street: a coordinate and its sources. Postcodes and sources are kept once in [`Tables`] and named
@@ -420,10 +453,23 @@ pub(crate) trait Store {
     fn street_count(&self) -> usize;
     /// The streets whose key starts with `prefix`, from the first `keys` such keys in key order (spec § 5.5).
     fn streets_with_prefix(&self, prefix: &str, keys: usize) -> Vec<usize>;
-    /// The streets of the place and district keys that start with `prefix`, from the first `keys` such keys.
+    /// The streets of the place and district keys that start with `prefix`: of the `keys` such keys whose places are
+    /// the biggest, among the first [`PREFIX_SCAN`] in key order.
     fn places_with_prefix(&self, prefix: &str, keys: usize) -> Vec<usize>;
     /// The streets with addresses in a postcode that starts with `prefix`; none if no postcode does.
     fn streets_by_postcode_prefix(&self, prefix: &str) -> Option<Vec<usize>>;
+    /// The streets with a house in a cell of the grid (spec § 5.7).
+    fn streets_in_cell(&self, cell: u64) -> Vec<usize>;
+    /// How many named places there are; their ids are `0..name_count()`.
+    fn name_count(&self) -> usize;
+    /// A named place.
+    fn named(&self, id: usize) -> NamedView<'_>;
+    /// The named places with exactly this key – of their whole name or a part of it.
+    fn names_by_key(&self, key: &str) -> Vec<usize>;
+    /// The named places whose key lies within `max` typing errors of `wanted`, with their errors.
+    fn names_within(&self, wanted: &str, max: usize) -> Vec<(usize, usize)>;
+    /// The named places whose key starts with `prefix`, from the first `keys` such keys.
+    fn names_with_prefix(&self, prefix: &str, keys: usize) -> Vec<usize>;
 }
 
 /// The values of the first `keys` keys of a map that start with `prefix`, in key order.
@@ -431,6 +477,21 @@ fn with_prefix<'a, V: 'a>(map: impl IntoIterator<Item = (&'a String, &'a V)>, pr
     let mut found: Vec<(&String, &V)> = map.into_iter().filter(|(k, _)| k.starts_with(prefix)).collect();
     found.sort_unstable_by(|a, b| a.0.cmp(b.0));
     found.into_iter().take(keys).map(|(_, v)| v).collect()
+}
+
+/// How many keys an unfinished place name looks at, in key order, to pick the biggest places of.
+pub(crate) const PREFIX_SCAN: usize = 4096;
+
+/// The `keys` items of the biggest size, in their order otherwise: "Lei" is Leipzig, not the first in key order.
+pub(crate) fn biggest<T>(items: Vec<T>, keys: usize, size: impl Fn(&T) -> usize) -> Vec<T> {
+    if items.len() <= keys {
+        return items;
+    }
+    let mut sized: Vec<(usize, usize, T)> = items.into_iter().enumerate().map(|(i, t)| (size(&t), i, t)).collect();
+    sized.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    sized.truncate(keys);
+    sized.sort_by_key(|(_, i, _)| *i);
+    sized.into_iter().map(|(_, _, t)| t).collect()
 }
 
 /// Keeps the closest matches: a smaller error replaces, an equal one adds.
@@ -456,6 +517,10 @@ pub trait Geocoder {
     fn meta(&self) -> Meta;
     /// How many addresses it has per state and source; this reads every address.
     fn coverage(&self) -> Coverage;
+    /// The addresses nearest to a point, the nearest first (spec § 5.7).
+    fn reverse(&self, lat: f64, lon: f64, options: &Reverse) -> Vec<Hit>;
+    /// How many named places it holds (spec § 5.6).
+    fn names(&self) -> usize;
 }
 
 /// Streets, places and postcodes, with the keys to find them.
@@ -473,6 +538,15 @@ pub struct Index {
     /// Addresses per place, for ranking: by [`Street::place_id`].
     pub(crate) place_sizes: HashMap<String, usize>,
     pub(crate) meta: Meta,
+    /// Named places (spec § 5.6), their keys, and what they share: categories and localities.
+    pub(crate) names: Vec<Named>,
+    pub(crate) by_name: HashMap<String, Vec<usize>>,
+    pub(crate) categories: Vec<String>,
+    category_ids: HashMap<String, u32>,
+    pub(crate) localities: Vec<Locality>,
+    locality_ids: HashMap<(String, String, String), u32>,
+    /// Cells of the grid → the streets with a house in them (spec § 5.7).
+    pub(crate) cells: HashMap<u64, Vec<usize>>,
 }
 
 /// The longest query, in characters.
@@ -489,10 +563,70 @@ impl Index {
         (self.streets.len(), self.addresses)
     }
 
-    /// Adds an address. A house number like `79/81` or `7-9` in a source adds each of its houses. Where official data
-    /// and OpenStreetMap name the same house, it is kept once with both sources and the official coordinate
-    /// (spec § 7.2). An address without a valid house number or street is skipped; the answer says so.
+    /// Adds an address, a named place, or both. A house number like `79/81` or `7-9` in a source adds each of its
+    /// houses. Where official data and OpenStreetMap name the same house, it is kept once with both sources and the
+    /// official coordinate (spec § 7.2). A record with neither a name nor a valid house number and street is skipped;
+    /// the answer says so.
     pub fn add(&mut self, record: &Record) -> bool {
+        let named = !record.name.trim().is_empty() && self.add_name(record);
+        self.add_address(record) || named
+    }
+
+    /// Adds a named place (spec § 5.6).
+    fn add_name(&mut self, record: &Record) -> bool {
+        let keys = crate::names::name_keys(&record.name);
+        if keys.is_empty() || record.place.is_empty() {
+            return false;
+        }
+        let id = self.names.len();
+        for k in keys {
+            self.by_name.entry(k).or_default().push(id);
+        }
+        let category = match self.category_ids.get(&record.category) {
+            Some(id) => *id,
+            None => {
+                let id = self.categories.len() as u32;
+                self.categories.push(record.category.clone());
+                self.category_ids.insert(record.category.clone(), id);
+                id
+            }
+        };
+        let place = (record.place.clone(), record.district.clone(), record.area.clone());
+        let locality = match self.locality_ids.get(&place) {
+            Some(id) => *id,
+            None => {
+                let id = self.localities.len() as u32;
+                self.localities.push(Locality {
+                    place: record.place.clone(),
+                    place_key: key(&record.place),
+                    short_key: short_place(&record.place).map(key).unwrap_or_default(),
+                    district: record.district.clone(),
+                    district_key: key(&record.district),
+                    area: record.area.clone(),
+                });
+                self.locality_ids.insert(place, id);
+                id
+            }
+        };
+        let source = self.tables.source(&record.source);
+        let postcode = self.tables.postcode(&record.postcode);
+        self.names.push(Named {
+            name: record.name.split_whitespace().collect::<Vec<_>>().join(" "),
+            category,
+            street: record.street.clone(),
+            housenumber: record.housenumber.clone(),
+            postcode,
+            locality,
+            // As the index file keeps them: in units of 1e-7 degrees, OpenStreetMap's own.
+            lon: (record.lon * 1e7).round() / 1e7,
+            lat: (record.lat * 1e7).round() / 1e7,
+            sources: source,
+        });
+        true
+    }
+
+    /// Adds an address.
+    fn add_address(&mut self, record: &Record) -> bool {
         let Some(numbers) = HouseNumbers::parse(&record.housenumber) else { return false };
         let members = match &numbers {
             HouseNumbers::One(one) => vec![one.clone()],
@@ -543,12 +677,15 @@ impl Index {
         let postcode = self.tables.postcode(&record.postcode);
         let place_id = self.streets[id].place_id();
         let street = &mut self.streets[id];
+        let cell = crate::reverse::cell(record.lat, record.lon);
+        let mut moved = false;
         for number in members {
             match street.houses.get_mut(&number) {
                 Some(house) => {
                     house.sources |= source;
                     if official && !house.official {
                         (house.lon, house.lat, house.official) = (record.lon, record.lat, true);
+                        moved = true;
                     }
                     if house.postcode == 0 {
                         house.postcode = postcode;
@@ -559,7 +696,15 @@ impl Index {
                     *self.place_sizes.entry(place_id.clone()).or_default() += 1;
                     let house = House { postcode, lon: record.lon, lat: record.lat, sources: source, official };
                     street.houses.insert(number, house);
+                    moved = true;
                 }
+            }
+        }
+        if moved {
+            // Houses of one street mostly come one after another: the last street of the cell is most often this one.
+            let streets = self.cells.entry(cell).or_default();
+            if streets.last() != Some(&id) && !streets.contains(&id) {
+                streets.push(id);
             }
         }
         true
@@ -629,6 +774,14 @@ impl Index {
 impl Geocoder for Index {
     fn find(&self, query: &Query, options: &Options) -> Vec<Hit> {
         find(self, query, options)
+    }
+
+    fn reverse(&self, lat: f64, lon: f64, options: &Reverse) -> Vec<Hit> {
+        crate::reverse::reverse(self, lat, lon, options)
+    }
+
+    fn names(&self) -> usize {
+        self.names.len()
     }
 
     fn size(&self) -> (usize, usize) {
@@ -717,13 +870,66 @@ impl Store for Index {
     }
 
     fn places_with_prefix(&self, prefix: &str, keys: usize) -> Vec<usize> {
-        with_prefix(&self.by_place, prefix, keys).into_iter().flatten().copied().collect()
+        let found = with_prefix(&self.by_place, prefix, PREFIX_SCAN);
+        biggest(found, keys, |ids| ids.first().map_or(0, |id| self.place_size(*id)))
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect()
     }
 
     fn streets_by_postcode_prefix(&self, prefix: &str) -> Option<Vec<usize>> {
         let found: Vec<usize> =
             with_prefix(&self.by_postcode, prefix, usize::MAX).into_iter().flatten().copied().collect();
         (!found.is_empty()).then_some(found)
+    }
+
+    fn streets_in_cell(&self, cell: u64) -> Vec<usize> {
+        self.cells.get(&cell).cloned().unwrap_or_default()
+    }
+
+    fn name_count(&self) -> usize {
+        self.names.len()
+    }
+
+    fn named(&self, id: usize) -> NamedView<'_> {
+        let named = &self.names[id];
+        let at = &self.localities[named.locality as usize];
+        NamedView {
+            name: &named.name,
+            category: &self.categories[named.category as usize],
+            street: &named.street,
+            housenumber: &named.housenumber,
+            postcode: &self.tables.postcodes[named.postcode as usize],
+            place: &at.place,
+            place_key: &at.place_key,
+            short_key: &at.short_key,
+            district: &at.district,
+            district_key: &at.district_key,
+            area: &at.area,
+            lon: named.lon,
+            lat: named.lat,
+            sources: named.sources,
+            place_size: self.place_sizes.get(&format!("{}\u{1f}{}", at.place_key, at.area)).copied().unwrap_or(0),
+        }
+    }
+
+    fn names_by_key(&self, key: &str) -> Vec<usize> {
+        self.by_name.get(key).cloned().unwrap_or_default()
+    }
+
+    fn names_within(&self, wanted: &str, max: usize) -> Vec<(usize, usize)> {
+        let mut found = Vec::new();
+        for (k, ids) in &self.by_name {
+            if let Some(d) = distance(wanted, k, max) {
+                found.extend(ids.iter().map(|id| (*id, d)));
+            }
+        }
+        found
+    }
+
+    fn names_with_prefix(&self, prefix: &str, keys: usize) -> Vec<usize> {
+        with_prefix(&self.by_name, prefix, keys).into_iter().flatten().copied().collect()
     }
 }
 
@@ -760,34 +966,61 @@ fn streets(store: &impl Store, wanted: &str, among: Option<&[usize]>) -> Vec<(us
     }
 }
 
+/// The streets a place or district name found: all of them, sorted and once; the typing errors of the closest names;
+/// and, sorted, those reached only by completing an unfinished name.
+#[derive(Debug, Default)]
+struct PlaceMatch {
+    ids: Vec<usize>,
+    errors: usize,
+    completed: Vec<usize>,
+}
+
+impl PlaceMatch {
+    fn completed(&self, id: usize) -> bool {
+        self.completed.binary_search(&id).is_ok()
+    }
+}
+
 /// The streets of a place or district – exact key, else within the typing tolerance. An unfinished name (search as
 /// you type) also finds the places it is the start of, from the first `complete` such keys: "Düssel" is a village and
-/// the start of Düsseldorf.
-fn place(store: &impl Store, wanted: &str, complete: Option<usize>) -> Option<(Vec<usize>, usize)> {
+/// the start of Düsseldorf; those are marked as completed, so that the whole name ranks first (spec § 5.4). A name
+/// within the typing tolerance of an unfinished word ranks with the completions too: the word may go on – "Mün" is
+/// one letter from "Auen" and the start of München.
+fn place(store: &impl Store, wanted: &str, complete: Option<usize>) -> Option<PlaceMatch> {
     let found = match store.streets_by_place(wanted) {
         Some(ids) => Some((ids, 0)),
         None => store.places_within(wanted, tolerance(wanted)),
     };
-    let Some(keys) = complete.filter(|_| wanted.chars().count() >= COMPLETE_MIN) else { return found };
-    let completed = store.places_with_prefix(wanted, keys);
-    match found {
-        _ if completed.is_empty() => found,
-        Some((mut ids, errors)) => {
-            ids.extend(completed);
-            Some((ids, errors))
-        }
-        None => Some((completed, 1)),
+    let mut completed = match complete.filter(|_| wanted.chars().count() >= COMPLETE_MIN) {
+        Some(keys) => store.places_with_prefix(wanted, keys),
+        None => Vec::new(),
+    };
+    let (mut ids, errors) = match found {
+        Some(found) => found,
+        None if completed.is_empty() => return None,
+        None => (Vec::new(), 1),
+    };
+    if complete.is_some() && errors > 0 {
+        completed.append(&mut ids);
     }
+    ids.sort_unstable();
+    ids.dedup();
+    completed.sort_unstable();
+    completed.dedup();
+    completed.retain(|id| ids.binary_search(id).is_err());
+    ids.extend(&completed);
+    ids.sort_unstable();
+    Some(PlaceMatch { ids, errors, completed })
 }
 
 /// How long an unfinished word must be, in characters of its key, to be completed (spec § 5.5).
-const COMPLETE_MIN: usize = 3;
+pub(crate) const COMPLETE_MIN: usize = 3;
 /// How many place keys an unfinished place completes to at most: after a street, which narrows them down ("Ber"
 /// reaches Berlin), and alone, where each is an answer.
 const COMPLETE_PLACES: usize = 200;
 const COMPLETE_PLACE_ANSWERS: usize = 20;
 /// How many street keys an unfinished street completes to at most.
-const COMPLETE_KEYS: usize = 50;
+pub(crate) const COMPLETE_KEYS: usize = 50;
 /// How many streets one unfinished street name answers with at most – "Haupts" is thousands of Hauptstraßen.
 const COMPLETE_STREETS: usize = 1000;
 
@@ -869,6 +1102,7 @@ fn search(store: &impl Store, query: &str, complete: bool) -> Vec<Hit> {
     let query: String = query.chars().take(QUERY_MAX).collect();
     let (unfinished, query) = if complete { unfinished(&query) } else { (Unfinished::default(), query) };
     let mut hits: Vec<(Hit, usize)> = Vec::new();
+    let mut named: Vec<(Hit, usize)> = Vec::new();
     for (n, reading) in readings(&query).iter().enumerate() {
         // The natural readings come first. Where one of them found the house without a typing error, the others –
         // splits not at a comma or the house number – cannot do better; each costs typing-error automata of several
@@ -891,11 +1125,20 @@ fn search(store: &impl Store, query: &str, complete: bool) -> Vec<Hit> {
                 None => hits.push((hit, street)),
             }
         }
+        for (mut hit, id) in crate::names::find(store, reading, unfinished.word.as_deref()) {
+            hit.matched.reading = n;
+            // One result per named place: the best reading wins.
+            match named.iter_mut().find(|(_, i)| *i == id) {
+                Some((best, _)) if best.score >= hit.score => {}
+                Some(best) => *best = (hit, id),
+                None => named.push((hit, id)),
+            }
+        }
     }
     // Among equally good answers, the bigger place first: without a place, the Bismarckstraße of a city before that
     // of a village (spec § 5.4). Namesakes within one place stay in label order – how many houses a street has says
     // nothing about which one is meant; OPEN: an importance, e.g. from the road class.
-    let mut hits: Vec<Hit> = hits.into_iter().map(|(hit, _)| hit).collect();
+    let mut hits: Vec<Hit> = hits.into_iter().chain(named).map(|(hit, _)| hit).collect();
     if unfinished.postcode.is_none() {
         hits.extend(places(store, &query, unfinished.word.is_some()));
     }
@@ -904,16 +1147,19 @@ fn search(store: &impl Store, query: &str, complete: bool) -> Vec<Hit> {
 
 /// Where the street and place answers stand: one step, ordered by score among each other – "Potsdam" is the city
 /// before a street of that name in a village, "Falkensee" the town before a "Harkensee" one typing error away.
+/// Named places stand there too: "Fernsehturm Stuttgart" is the tower, before a street of that name.
 fn step(quality: Quality) -> Quality {
-    if quality == Quality::Place { Quality::Street } else { quality }
+    if matches!(quality, Quality::Place | Quality::Name) { Quality::Street } else { quality }
 }
 
-/// The best first: by quality, score, then – with a focus – the closer, then the bigger place.
+/// The best first: by quality, a whole name before a completed one, score, then – with a focus – the closer, then the
+/// bigger place (spec § 5.4).
 pub(crate) fn rank(hits: &mut [Hit], focus: Option<(f64, f64)>) {
     let near = |hit: &Hit| focus.map_or(0.0, |point| metres((hit.lat, hit.lon), point));
     hits.sort_by(|a, b| {
         step(a.quality)
             .cmp(&step(b.quality))
+            .then(a.matched.completed.cmp(&b.matched.completed))
             .then(b.score.total_cmp(&a.score))
             .then(near(a).total_cmp(&near(b)))
             .then(b.place_size.cmp(&a.place_size))
@@ -933,13 +1179,13 @@ fn resolve(store: &impl Store, reading: &Reading, unfinished: &Unfinished) -> Ve
     // Narrow down by place and postcode; a place or postcode that does not exist rules the reading out.
     let mut among: Option<Vec<usize>> = None;
     let mut place_errors = 0;
+    let mut place_completed = PlaceMatch::default();
     if !reading.place.is_empty() {
         let complete = place_unfinished.then_some(COMPLETE_PLACES);
-        let Some((mut ids, errors)) = place(store, &key(&reading.place), complete) else { return Vec::new() };
-        ids.sort_unstable();
-        ids.dedup();
-        among = Some(ids);
-        place_errors = errors;
+        let Some(found) = place(store, &key(&reading.place), complete) else { return Vec::new() };
+        among = Some(found.ids.clone());
+        place_errors = found.errors;
+        place_completed = found;
     }
     // A layer without postcodes (most official data, spec § 7.1) answers by the place alone; without a place it
     // cannot tell where the postcode lies and keeps out.
@@ -964,7 +1210,10 @@ fn resolve(store: &impl Store, reading: &Reading, unfinished: &Unfinished) -> Ve
             None => ids,
         });
     }
-    let mut found = streets(store, &street_key, among.as_deref());
+    // Typing errors in an unfinished word rank with the completions: the word may go on.
+    let found = streets(store, &street_key, among.as_deref());
+    let mut found: Vec<(usize, usize, bool)> =
+        found.into_iter().map(|(id, errors)| (id, errors, street_unfinished && errors > 0)).collect();
     if street_unfinished && street_key.chars().count() >= COMPLETE_MIN {
         // The streets the typed start completes to, as one typing error: an exact name stays first.
         let completed: Vec<usize> = match among.as_deref() {
@@ -972,24 +1221,25 @@ fn resolve(store: &impl Store, reading: &Reading, unfinished: &Unfinished) -> Ve
             None => store.streets_with_prefix(&street_key, COMPLETE_KEYS),
         };
         for id in completed.into_iter().take(COMPLETE_STREETS) {
-            if !found.iter().any(|(f, _)| *f == id) {
-                found.push((id, 1));
+            if !found.iter().any(|(f, _, _)| *f == id) {
+                found.push((id, 1, true));
             }
         }
     }
     let mut out = Vec::new();
-    for (id, errors) in found {
+    for (id, errors, completed) in found {
         let mut hit = answer(&store.street(id), reading.numbers.as_ref(), store);
         hit.place_size = store.place_size(id);
         hit.matched.place_errors = place_errors;
         hit.matched.street_errors = errors;
+        hit.matched.completed = completed || place_completed.completed(id);
         let base = match hit.quality {
             Quality::Exact => 1.0,
             Quality::Block => 0.98,
             Quality::PartialBlock => 0.9,
             Quality::Interpolated => 0.8,
             Quality::Street if reading.numbers.is_none() => 0.75,
-            Quality::Street | Quality::Place => 0.6,
+            Quality::Street | Quality::Place | Quality::Name => 0.6,
         };
         let natural = if reading.natural { 0.0 } else { 0.05 };
         let errors = (errors + place_errors) as f64 * 0.05;
@@ -1016,6 +1266,10 @@ struct PlaceSum {
     lat: f64,
     n: usize,
     bits: u32,
+    /// Reached by completing an unfinished name.
+    completed: bool,
+    /// Typing errors in the name that found it.
+    errors: usize,
 }
 
 impl PlaceSum {
@@ -1048,7 +1302,9 @@ pub(crate) const PLACE_READING: usize = usize::MAX;
 const PLACE_SAMPLE: usize = 1000;
 
 /// A query that is only a place or district (and perhaps a postcode): the places it names, each at the mean of its
-/// addresses. An exact name scores above a street without a house number (0.75), one typing error below it.
+/// addresses. An exact name scores above a street without a house number (0.75), one typing error below it; a place
+/// found by its own name (0.85) before one found by a district of that name (0.84), and both before a place reached by
+/// completing an unfinished name (spec § 5.4): "Hamm" is the city of Hamm, then Hamme, a district of Bochum.
 fn places(store: &impl Store, query: &str, unfinished: bool) -> Vec<Hit> {
     let mut words: Vec<&str> = query.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()).collect();
     let postcode =
@@ -1059,21 +1315,33 @@ fn places(store: &impl Store, query: &str, unfinished: bool) -> Vec<Hit> {
         return Vec::new();
     }
     let complete = unfinished.then_some(COMPLETE_PLACE_ANSWERS);
-    let Some((mut ids, errors)) = place(store, &wanted, complete) else { return Vec::new() };
+    let Some(found) = place(store, &wanted, complete) else { return Vec::new() };
+    let mut ids = found.ids.clone();
     if let Some(postcode) = postcode.filter(|_| store.has_postcodes()) {
-        let Some(within) = store.streets_by_postcode(postcode) else { return Vec::new() };
+        let Some(mut within) = store.streets_by_postcode(postcode) else { return Vec::new() };
+        within.sort_unstable();
         ids.retain(|id| within.binary_search(id).is_ok());
     }
-    ids.sort_unstable();
-    ids.dedup();
     // Streets of one municipality: grouped by its key, and by the place's size where the key is unknown.
-    // (place, district, place size, municipality key) → streets.
-    type Group = (String, String, usize, String);
+    // (place, district, place size, municipality key, completed, typing errors) → streets. The district is named where
+    // the query named it rather than the place.
+    type Group = (String, String, usize, String, bool, usize);
     let mut groups: Vec<(Group, Vec<usize>)> = Vec::new();
     for id in ids {
         let street = store.street(id);
-        let district = if key(street.district) == wanted { street.district.to_owned() } else { String::new() };
-        let group = (street.place.to_owned(), district, store.place_size(id), street.area.to_owned());
+        let completed = found.completed(id);
+        // Its names: the place, the place's first part, the district. Found by their start, else by typing errors.
+        let short = short_place(street.place).map(key).unwrap_or_default();
+        let names = [key(street.place), short, key(street.district)];
+        let starts = completed && names.iter().any(|k| !k.is_empty() && k.starts_with(&wanted));
+        let errors = if starts { 0 } else { found.errors };
+        let names_it = |k: &String| {
+            !k.is_empty() && if starts { k.starts_with(&wanted) } else { distance(&wanted, k, errors).is_some() }
+        };
+        let by_district = !names_it(&names[0]) && !names_it(&names[1]) && names_it(&names[2]);
+        let district = if by_district { street.district.to_owned() } else { String::new() };
+        let group =
+            (street.place.to_owned(), district, store.place_size(id), street.area.to_owned(), completed, errors);
         match groups.iter_mut().find(|(g, _)| *g == group) {
             Some((_, members)) => members.push(id),
             None => groups.push((group, vec![id])),
@@ -1082,9 +1350,9 @@ fn places(store: &impl Store, query: &str, unfinished: bool) -> Vec<Hit> {
     // Each group's addresses (a sample of its streets): sums of coordinates, count, sources.
     let mut found: Vec<PlaceSum> = groups
         .into_iter()
-        .map(|((place, district, size, area), members)| {
+        .map(|((place, district, size, area, completed, errors), members)| {
             let every = members.len().div_ceil(PLACE_SAMPLE).max(1);
-            let mut sum = PlaceSum { place, district, size, area, ..PlaceSum::default() };
+            let mut sum = PlaceSum { place, district, size, area, completed, errors, ..PlaceSum::default() };
             for &id in members.iter().step_by(every) {
                 for (_, house) in store.street(id).houses {
                     (sum.lon, sum.lat, sum.n, sum.bits) =
@@ -1102,7 +1370,11 @@ fn places(store: &impl Store, query: &str, unfinished: bool) -> Vec<Hit> {
         'pairs: for i in 0..found.len() {
             for j in i + 1..found.len() {
                 let (a, b) = (&found[i], &found[j]);
-                if a.place == b.place && a.district == b.district && a.metres(b) <= SAME_PLACE {
+                if a.place == b.place
+                    && a.district == b.district
+                    && (a.completed, a.errors) == (b.completed, b.errors)
+                    && a.metres(b) <= SAME_PLACE
+                {
                     let b = found.remove(j);
                     found[i].join(b);
                     merged = true;
@@ -1125,28 +1397,33 @@ fn places(store: &impl Store, query: &str, unfinished: bool) -> Vec<Hit> {
     found.retain(|_| !stray.next().unwrap_or(false));
     found
         .into_iter()
-        .map(|PlaceSum { place, district, area, size, lon, lat, n, bits }| {
+        .map(|PlaceSum { place, district, area, size, lon, lat, n, bits, completed, errors }| {
             let n = n.max(1) as f64;
             let sources = store.sources(bits);
+            let base = if district.is_empty() { 0.85 } else { 0.84 };
             let mut hit = Hit {
                 label: if district.is_empty() { place.clone() } else { format!("{district}, {place}") },
                 street: String::new(),
                 housenumbers: Vec::new(),
                 missing: Vec::new(),
+                range: None,
                 postcode: None,
                 district: (!district.is_empty()).then_some(district),
                 place,
                 lat: lat / n,
                 lon: lon / n,
                 quality: Quality::Place,
-                score: ((0.85 - errors as f64 * 0.15) * 100.0_f64).round().max(0.0) / 100.0,
+                score: ((base - errors as f64 * 0.15) * 100.0_f64).round().max(0.0) / 100.0,
                 attribution: crate::attribution::attributions(&sources),
                 sources,
                 municipality_key: None,
                 state: None,
                 country: None,
+                name: None,
+                category: None,
+                distance: None,
                 place_size: size,
-                matched: Matched { reading: PLACE_READING, place_errors: errors, street_errors: 0 },
+                matched: Matched { reading: PLACE_READING, place_errors: errors, street_errors: 0, completed },
             };
             hit.locate(&area);
             hit
@@ -1155,7 +1432,7 @@ fn places(store: &impl Store, query: &str, unfinished: bool) -> Vec<Hit> {
 }
 
 /// The answer a street gives to the house numbers asked for.
-fn answer(street: &StreetView, numbers: Option<&HouseNumbers>, store: &impl Store) -> Hit {
+pub(crate) fn answer(street: &StreetView, numbers: Option<&HouseNumbers>, store: &impl Store) -> Hit {
     // `5-12` on a street with the sub-number 5/12 (Hamburg) asks for that house, not for a block.
     let sub = match numbers {
         Some(HouseNumbers::Block(from, to)) if from.is_plain() && to.is_plain() => {
@@ -1170,6 +1447,7 @@ fn answer(street: &StreetView, numbers: Option<&HouseNumbers>, store: &impl Stor
         street: street.name.to_owned(),
         housenumbers: Vec::new(),
         missing: Vec::new(),
+        range: None,
         postcode: None,
         place: street.place.to_owned(),
         district: (!street.district.is_empty()).then(|| street.district.to_owned()),
@@ -1182,6 +1460,9 @@ fn answer(street: &StreetView, numbers: Option<&HouseNumbers>, store: &impl Stor
         municipality_key: None,
         state: None,
         country: None,
+        name: None,
+        category: None,
+        distance: None,
         place_size: 0,
         matched: Matched::default(),
     };
@@ -1224,6 +1505,10 @@ fn answer(street: &StreetView, numbers: Option<&HouseNumbers>, store: &impl Stor
             hit.missing = wanted.required().iter().map(ToString::to_string).collect();
         }
     }
+    if let Some(HouseNumbers::Block(from, to)) = numbers {
+        let step = if from.number != to.number && from.number % 2 == to.number % 2 { 2 } else { 1 };
+        hit.range = Some(HouseRange { from: from.to_string(), to: to.to_string(), step });
+    }
     let numbers = match (hit.quality, numbers) {
         (Quality::Street | Quality::Place, _) | (_, None) => String::new(),
         (_, Some(wanted)) => format!(" {wanted}"),
@@ -1262,4 +1547,4 @@ fn short_place(place: &str) -> Option<&str> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
