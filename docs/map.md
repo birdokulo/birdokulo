@@ -1065,13 +1065,11 @@ GPU 6.7 ms. Web demo checked in WebGPU and WebGL 2 (the Claude desktop app's bro
   example is not run there).
 - **Raster fallback:** none in the engine (see "When the GPU cannot draw"); whether to offer prepared raster tiles
   for devices without a usable GPU is OPEN.
-- **CSP check in a browser:** `examples/csp/check.sh` runs in CI with headless Chrome and SwiftShader (OPEN until
-  its first run there; locally checked in a Chromium-based browser, WebGPU and WebGL 2).
 - **Memory of the preparation** (19.2 GB peak RSS for Germany with all LoD2 and terrain, 35 min; 6.8 GB with OSM buildings
   only – fits a 16 GB runner, not an 8 GB one) and incremental updates (OSM diffs).
-- **Licence** of the engine (MIT) to be confirmed.
 - **Dependency age:** one exception to the 14-day rule: `pin-project-lite` 0.2.19 (2026-12-02, via
   `futures-util` ← `js-sys` ← wgpu), because 0.2.16–0.2.18 are yanked. Re-run `check-age.py` after 2026-12-16.
-- **Geocoder ranking** (observed, not part of the engine): the query "Potsdam" returned only a street named
-  "Potsdam" in Klein Bennebek, not the city. Landmarks are not searchable: "Fernsehturm Stuttgart" finds nothing,
+- **Geocoder ranking** (observed, not part of the engine): since 0.2 "Potsdam" finds the city first. While typing
+  (`complete`), a district that merely starts with the word can still come before the place itself – "Hamm" gives
+  Bochum (district Hamme) first (2026-12-12). Landmarks are not searchable: "Fernsehturm Stuttgart" finds nothing,
   its address (Jahnstraße 120) does.
