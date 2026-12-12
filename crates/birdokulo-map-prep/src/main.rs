@@ -18,7 +18,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use birdokulo_map_format::{SOURCE_LOD2_BY, SOURCE_TERRAIN, SOURCES, VERSION, world_to_lon_lat};
+use birdokulo_map_format::{
+    OPENSTREETMAP, SOURCE_INFO, SOURCE_LOD2_BY, SOURCE_TERRAIN, Source, VERSION, world_to_lon_lat,
+};
 use clap::{Parser, Subcommand};
 
 #[derive(Debug, Parser)]
@@ -63,6 +65,10 @@ enum Command {
         /// fills and lines are cut along it, buildings stand on it.
         #[arg(long)]
         terrain: Option<PathBuf>,
+        /// The language of the labels (an OSM language code such as `de` or `en`): `name:<lang>` where a feature
+        /// has it, else `name`. Without it, `name` (the local name).
+        #[arg(long)]
+        lang: Option<String>,
     },
     /// Reads an elevation model (GeoTIFF in ETRS89 / UTM, such as the BKG DGM200) and prints its height at points.
     TerrainCheck {
@@ -113,10 +119,14 @@ fn main() -> Result<()> {
             mut lod2,
             lod2_by,
             terrain,
+            lang,
         } => {
+            if let Some(lang) = &lang {
+                labels::set_language(lang).map_err(anyhow::Error::msg)?;
+            }
             let buildings = (buildings || !buildings_bbox.is_empty()).then_some((buildings_bbox, building_bands));
             lod2.extend(lod2_by.into_iter().map(|p| (SOURCE_LOD2_BY, p)));
-            build(input, out, max_zoom, buildings, &lod2, terrain.as_deref())
+            build(input, out, max_zoom, buildings, &lod2, terrain.as_deref(), lang.as_deref())
         }
         Command::TerrainCheck { terrain, at } => {
             let t = Instant::now();
@@ -150,6 +160,19 @@ fn main() -> Result<()> {
     }
 }
 
+/// A source as a JSON object: `{"id", "licence", "url", "text"}` (the texts are this crate's own: no escaping
+/// beyond quotes and backslashes needed).
+fn source_json(s: &Source) -> String {
+    let q = |v: &str| v.replace('\\', "\\\\").replace('"', "\\\"");
+    format!(
+        "{{\"id\": \"{}\", \"licence\": \"{}\", \"url\": \"{}\", \"text\": \"{}\"}}",
+        q(s.id),
+        q(s.licence),
+        q(s.url),
+        q(s.text)
+    )
+}
+
 fn parse_bbox(s: &str) -> Result<[f64; 4], String> {
     let v: Vec<f64> =
         s.split(',').map(|t| t.trim().parse::<f64>().map_err(|e| e.to_string())).collect::<Result<_, _>>()?;
@@ -174,6 +197,7 @@ fn build(
     buildings: Option<(Vec<[f64; 4]>, usize)>,
     lod2: &[(u32, PathBuf)],
     terrain: Option<&std::path::Path>,
+    lang: Option<&str>,
 ) -> Result<()> {
     if max_zoom > 16 {
         bail!("--max-zoom above 16 is not supported");
@@ -211,6 +235,7 @@ fn build(
     if !lod2.is_empty() {
         eprintln!("LoD2 index: {} documents in {:.1?}", units.len(), t_index.elapsed());
     }
+    let data_date = osm::data_date(&input).with_context(|| format!("reading {}", input.display()))?;
     let data = osm::read(&input).with_context(|| format!("reading {}", input.display()))?;
     let terrain = match terrain {
         Some(path) => {
@@ -221,12 +246,14 @@ fn build(
         }
         None => None,
     };
-    let sources: Vec<String> = SOURCES
+    // The sources as data (docs/map.md, "Attribution"): OpenStreetMap, then what else went in.
+    let used = SOURCE_INFO
         .iter()
-        .filter(|(bit, _)| lod2.iter().any(|(b, _)| b == bit) || (*bit == SOURCE_TERRAIN && terrain.is_some()))
-        .map(|(_, text)| format!("\"{text}\""))
-        .collect();
-    let sources = sources.join(", ");
+        .filter(|s| lod2.iter().any(|(b, _)| *b == s.bit) || (s.bit == SOURCE_TERRAIN && terrain.is_some()));
+    let sources: Vec<String> = std::iter::once(&OPENSTREETMAP).chain(used).map(source_json).collect();
+    let sources = sources.join(",\n    ");
+    let data_date = data_date.map_or("null".to_owned(), |d| format!("\"{d}\""));
+    let lang = lang.map_or("null".to_owned(), |l| format!("\"{l}\""));
     let read_seconds = started.elapsed().as_secs_f64();
 
     // Bounds from all line points (good enough for the client's initial view; country borders alone cover only
@@ -304,7 +331,7 @@ fn build(
         "{{\n  \"format\": \"birdokulo-map-tiles\",\n  \"version\": {VERSION},\n  \"tiles\": \"{{z}}/{{x}}/{{y}}.bmt\",\n  \
          \"minzoom\": 0,\n  \"maxzoom\": {max_zoom},\n  \"bounds\": [{west:.5}, {south:.5}, {east:.5}, {north:.5}],\n  \
          \"attribution\": \"© OpenStreetMap contributors, ODbL 1.0\",\n  \"source\": \"{name}\",\n  \
-         \"buildings\": {building_count},\n  \"sources\": [{sources}],\n  \"tile_count\": {total_tiles},\n  \"bytes\": {total_bytes},\n  \"read_seconds\": {read_seconds:.1},\n  \
+         \"data_date\": {data_date},\n  \"lang\": {lang},\n  \"buildings\": {building_count},\n  \"sources\": [\n    {sources}\n  ],\n  \"tile_count\": {total_tiles},\n  \"bytes\": {total_bytes},\n  \"read_seconds\": {read_seconds:.1},\n  \
          \"total_seconds\": {seconds:.1},\n  \"zooms\": [\n    {}\n  ]\n}}\n",
         per_zoom.join(",\n    ")
     );

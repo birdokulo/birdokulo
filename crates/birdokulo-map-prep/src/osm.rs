@@ -159,6 +159,33 @@ fn blobs(path: &Path) -> Result<impl ParallelIterator<Item = osmpbf::PrimitiveBl
     }))
 }
 
+/// When the extract was taken: the replication timestamp of its header (osmosis_replication_timestamp, set by
+/// Geofabrik and planet extracts, say), as ISO 8601 in UTC; none if the header has none.
+pub fn data_date(path: &Path) -> Result<Option<String>> {
+    let reader = BlobReader::from_path(path).with_context(|| format!("opening {}", path.display()))?;
+    for blob in reader {
+        if let BlobDecode::OsmHeader(header) = blob?.decode()? {
+            return Ok(header.osmosis_replication_timestamp().map(iso_date));
+        }
+    }
+    Ok(None)
+}
+
+/// Seconds since 1970 as `YYYY-MM-DDThh:mm:ssZ` (days to a civil date: Howard Hinnant's `civil_from_days`).
+pub fn iso_date(seconds: i64) -> String {
+    let (days, secs) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", secs / 3600, secs / 60 % 60, secs % 60)
+}
+
 pub fn read(path: &Path) -> Result<Data> {
     // Pass 1: tagged ways and relations.
     let t = Instant::now();
@@ -305,11 +332,11 @@ pub fn read(path: &Path) -> Result<Data> {
                     return;
                 }
                 node_labels.node(&tags, point());
-                let (mut class, mut name, mut population) = (None, None, 0);
+                let name = labels::name(&tags).map(str::to_string);
+                let (mut class, mut population) = (None, 0);
                 for (k, v) in tags {
                     match k {
                         "place" => class = place_class(v),
-                        "name" => name = Some(v.to_string()),
                         "population" => population = parse_population(v),
                         _ => {}
                     }
@@ -504,6 +531,13 @@ pub(crate) fn assemble(mut ways: Vec<Vec<i64>>) -> Vec<Vec<i64>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dates() {
+        assert_eq!(super::iso_date(0), "1970-01-01T00:00:00Z");
+        assert_eq!(super::iso_date(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(super::iso_date(1_796_990_461), "2026-12-11T12:01:01Z");
+    }
+
     use super::*;
 
     #[test]
