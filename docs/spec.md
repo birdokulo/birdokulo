@@ -203,7 +203,17 @@ answered with the quality **`name`**, its `name`, `category`, its address fields
 coordinate. It ranks in the step of streets and places (§ 5.4): its whole name 0.8, a part 0.78 – above a street
 without a house number (0.75), below a place (0.85): "Berlin" is the city, not a shop called Berlin. A query with a
 house number never gives a named place. One reading looks at 20,000 named places of a key at most to find those in the
-place asked for, 200 without a place.
+place asked for, 200 without a place. While its name is typed (§ 5.5), a named place ranks with the completions – a
+shop called "Frankf" does not hide Frankfurt – and typing errors in it are looked for only once it is finished.
+
+Measured 2026-12-12 on Germany (OpenStreetMap extract of 2026-12-11): 1,765,821 named places read by `birdokulo
+build` (1,765,800 in the index, the rest the same object twice); the index file grows from 1,000.4 MB to 1,174.2 MB
+(+17 %), the addresses stay the same (22,301,098; five addresses only a named place had). Found first:
+`Fernsehturm Stuttgart`, `Kölner Dom`, `Zeche Zollverein`, `Berliner Fernsehturm` (and `Fernsehturm, Berlin` second,
+after a bar in it); `Hauptbahnhof Leipzig` gives the restaurant and the bus station there, not the station named
+"Leipzig Hauptbahnhof" – among named places of the same key there is no ranking by importance yet, `Fernsehturm` alone
+gives one in Wolfsburg (**OPEN**: rank by kind or size, e.g. stations and attractions first). Search as you type with
+them: see § 9.
 
 ### 5.7 Reverse geocoding
 
@@ -217,7 +227,10 @@ cell, the streets with a house in it. A search looks at the cells around the poi
 `limit` houses closer than anything in the next ring can be, or the ring lies beyond the radius. A street long enough
 to cross cells is listed in each; a house whose coordinate the official data replaced keeps the street listed in its
 old cell too (harmless: one more street looked at). An own grid rather than an R-tree crate (`rstar`): it is written
-into the index file as one more key map (cell → list of streets) and read in place like the others.
+into the index file as one more key map (cell → list of streets) and read in place like the others. Germany
+(2026-12-12, layout 3, addresses only): the grid adds 9.8 MB to the index file (1,000.4 MB instead of 990.6 MB);
+1,000 points within about 200 m of random addresses, through HTTP one after another: median 0.87 ms, 95 % under
+2.96 ms, the slowest 10.4 ms, none without an answer (`scripts/measure.py reverse`).
 
 ## 6. API
 
@@ -331,7 +344,8 @@ postcode, locality, coordinate in units of 1e-7°, sources; 48 bytes each), a ke
 and the localities they lie in (place, district, municipality key and their keys, with the place's size). A version
 reads only its own layout ([stability](stability.md)): index files of 0.1 and 0.2.0 are built again. Germany in
 layout 2: 990.6 MB, 10 MB more than in layout 1; the same answers for 600 of 600 random addresses (2026-12-12);
-layout 3: see § 9. It is written beside its target and renamed. Typing errors are found with a Levenshtein
+layout 3: 1,000.4 MB with addresses only, 1,174.2 MB with the named places (2026-12-12; § 5.6, § 5.7). It is
+written beside its target and renamed. Typing errors are found with a Levenshtein
 automaton on the key maps, which visits only the keys that can match. Read into memory for now: a memory map needs
 `unsafe`, which the workspace forbids (OPEN).
 
@@ -444,6 +458,17 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
   processors only add caches. So `serve` uses as many threads as processors, **at most 4** (`--threads` to change),
   and a thread keeps 8 automata. **Bound:** under 1.7 GB for Germany with 4 threads (measured 1.63 GB after 1,200
   queries and 2,665 typed starts) – inside the 4 GB minimum with the system and room to grow.
+- **A million queries** (2026-12-12; Germany, layout 3 with named places, 1.17 GB file; 4 server threads, 4 clients;
+  search, search as you type, structured search and reverse a quarter each, from 1,000 random addresses;
+  `scripts/measure.py load`): resident memory 1.2 GB after the start, 1.58 GB after some 10,000 earlier
+  measurement queries, then 1.81 GB at 10,000, 1.74 GB at 100,000, 1.83 GB at 1,000,000 – every 100,000 between
+  1.62 and 1.86 GB, no trend: it does not grow with use. 0 errors, 783 queries a second on a machine busy with other
+  work. **Bound** with named places: under 1.9 GB for Germany with 4 threads; inside 4 GB with room for a reload
+  ([operation](operation.md#changing-the-data)).
+- Search as you type with named places (2026-12-12, 2,617 typed starts, one after another, machine under load):
+  median 5.6–5.7 ms, 95 % under 20.5–21.4 ms; without named places 4.8–5.4 ms and 15.8–19.3 ms in the same rounds,
+  0.2.0 4.8–5.1 ms and 16.9–18.0 ms. The named places cost about 0.5 ms in the median; whether that holds on a quiet
+  machine: **OPEN**.
 - Answer times on the same machine and data (while it was building other code): one query after another median
   7.4 ms, 95 % under 10.6 ms, the slowest 20 ms; search as you type § 5.5.
 - How to run it – listen address, reverse proxy, service manager, changing data: [operation](operation.md).

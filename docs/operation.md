@@ -99,8 +99,10 @@ systemctl reload birdokulo                             # with ExecReload=/bin/ki
 ```
 
 **Memory is doubled for a moment:** while the new file is read, the old one is still in memory, and queries that
-started on the old data hold it until they end – for Germany about 1 GB more for about a second (measured below). Leave
-that room under `MemoryMax`. Without it – a memory map of the index file would let the operating system share the
+started on the old data hold it until they end. Measured 2026-12-12 with Germany (from the index without named places,
+1.0 GB, to the one with them, 1.17 GB): 1.0 GB resident before, 2.2 GB at the peak, 1.2 GB after; the reload took
+1.2 s, and 36 queries sent meanwhile were all answered. Leave that room under `MemoryMax` – the 3G below is just
+enough for Germany; raise it if the server has grown with many threads (§ *Memory*). Without it – a memory map of the index file would let the operating system share the
 pages instead – birdokulo would need `unsafe` code in `birdokulo-store`, which the workspace forbids: **OPEN**, a
 decision for the maintainer ([spec § 11](spec.md#11-open)).
 
@@ -124,7 +126,9 @@ Behind a reverse proxy, requests in that half second get an error from the proxy
 ## Memory
 
 Germany (22.3 million addresses): 0.95 GB after the start – the index file is read whole –, under 1.7 GB with
-4 threads after some thousand queries ([spec § 9](spec.md#9-operation) explains why it grows). The minimum is a VM
+4 threads after some thousand queries ([spec § 9](spec.md#9-operation) explains why it grows). With the named places
+(0.2.1, 1.17 GB file): 1.2 GB after the start, between 1.6 and 1.9 GB over a million mixed queries on 4 threads, with
+no trend – measured at 10,000, 100,000 and every 100,000 up to 1,000,000 (2026-12-12). The minimum is a VM
 with 2 vCPU and 4 GB. Fewer threads hold less: each keeps its own cache of typing-error automata. Building index
 files needs far more memory; they come built ([getting the data](data.md)).
 
