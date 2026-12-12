@@ -4,6 +4,8 @@
 
 #![cfg(target_arch = "wasm32")]
 
+mod v12;
+
 use birdokulo_map::format::{Source, TileId};
 use birdokulo_map::{Map, MapError, Theme};
 use wasm_bindgen::prelude::*;
@@ -347,6 +349,8 @@ impl WebMap {
         if let Some(e) = self.map.error() {
             return Err(js_error(&e));
         }
+        // Flights and flings move on by the page's clock (unless the page ticks them itself).
+        self.map.advance_with_frame(js_sys::Date::now());
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             _ => {

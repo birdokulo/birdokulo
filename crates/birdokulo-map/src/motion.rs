@@ -221,11 +221,11 @@ impl Map {
         running
     }
 
-    /// Native frames advance animations on their own (by the monotonic clock) unless the host ticks them.
-    pub(crate) fn advance_by_frame(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
+    /// What a frame does: advances animations to `now_ms` unless the host ticks them itself ([`Map::tick`]).
+    /// Native frames call it with the monotonic clock; the web binding with the page's clock.
+    pub fn advance_with_frame(&mut self, now_ms: f64) {
         if self.motion.active() && !self.motion.manual {
-            self.advance_to(crate::now_ms());
+            self.advance_to(now_ms);
         }
     }
 

@@ -9,7 +9,7 @@
 //
 // Events (the class is an EventTarget): `viewchange` after a frame that shows another view (project your own things
 // again), `error` (a CustomEvent whose `detail` is a MapError) when the map cannot draw any more.
-import init, { WebMap } from "./pkg/birdokulo_map_wasm.js";
+import init, { abi_version, WebContext, WebMap } from "./pkg/birdokulo_map_wasm.js";
 import { MapError, type Source } from "./errors.js";
 import { archiveSource, serverSource, type TileSource } from "./sources.js";
 
@@ -39,6 +39,35 @@ export interface MapOptions {
   onViewChange?: (revision: number) => void;
   /** Called once when the map cannot draw any more – its GPU device was lost (the same as the `error` event). */
   onError?: (error: MapError) => void;
+  /**
+   * Share one WebGPU device with the page's other maps made with this option (less time to create a map; see
+   * docs/map.md, "Several maps on one device"). Where the browser has no WebGPU (or with `forceWebgl`) the map gets
+   * a WebGL 2 context of its own, as without this option.
+   */
+  shareDevice?: boolean;
+  /** Let the map glide on after a drag is released (the engine's `fling`). Off by default. */
+  inertia?: boolean;
+  /** Leave out labels hidden behind buildings and hills (default `true`). */
+  labelOcclusion?: boolean;
+}
+
+/** Where an animated move ends; what is left out stays as it is. */
+export interface CameraTarget {
+  lon?: number;
+  lat?: number;
+  zoom?: number;
+  pitch?: number;
+  bearing?: number;
+}
+
+/** What the map holds (bytes are estimates from buffer sizes). */
+export interface MemoryReport {
+  tilesLoaded: number;
+  tilesEmpty: number;
+  tilesInFlight: number;
+  tileBytes: number;
+  fixedBytes: number;
+  limits: { cacheTiles: number; cacheBytes: number; maxTiles: number };
 }
 
 export interface MapState {
@@ -58,6 +87,9 @@ export interface MapState {
 let ready: Promise<unknown> | undefined;
 /** Loads the engine (WASM) once per page. */
 const load = () => (ready ??= init());
+let shared: Promise<WebContext | undefined> | undefined;
+/** The page's shared WebGPU device, or undefined where there is none. */
+const sharedContext = () => (shared ??= WebContext.create().catch(() => undefined));
 
 /**
  * A map in an element. Creating it throws a {@link MapError} when the GPU cannot draw it: with `permanent` set (no
@@ -86,6 +118,9 @@ export class BirdokuloMap extends EventTarget {
   #twist: number | undefined;
   #turning = false;
   readonly #listeners: [string, EventListener][] = [];
+  readonly #inertia: boolean;
+  /** Recent pointer positions of a one-finger drag (time in ms, CSS pixels), for the velocity at release. */
+  #trail: { t: number; x: number; y: number }[] = [];
 
   private constructor(host: HTMLElement, canvas: HTMLCanvasElement, map: WebMap, source: TileSource, version: number,
     options: MapOptions) {
@@ -98,6 +133,7 @@ export class BirdokuloMap extends EventTarget {
     this.#onChange = options.onChange;
     this.#onViewChange = options.onViewChange;
     this.#onError = options.onError;
+    this.#inertia = options.inertia ?? false;
     this.#observer = new ResizeObserver(() => this.#resize());
     this.#observer.observe(host);
     this.#listen();
@@ -121,7 +157,10 @@ export class BirdokuloMap extends EventTarget {
     canvas.height = Math.max(1, Math.round(host.clientHeight * ratio));
     let map: WebMap;
     try {
-      map = await WebMap.create(canvas, ratio, meta.maxzoom ?? 14, options.forceWebgl ?? false);
+      const context = options.shareDevice && !options.forceWebgl ? await sharedContext() : undefined;
+      map = context
+        ? WebMap.create_in(context, canvas, ratio, meta.maxzoom ?? 14)
+        : await WebMap.create(canvas, ratio, meta.maxzoom ?? 14, options.forceWebgl ?? false);
     } catch (e) {
       canvas.remove();
       throw MapError.from(e);
@@ -134,6 +173,7 @@ export class BirdokuloMap extends EventTarget {
     if (options.labels !== undefined) map.set_label_mask(options.labels);
     if (options.terrain !== undefined) map.set_terrain(options.terrain);
     if (options.twoD) map.set_2d(true);
+    if (options.labelOcclusion === false) map.set_label_occlusion(false);
     const m = new BirdokuloMap(host, canvas, map, source, meta.version ?? 0, options);
     m.redraw();
     return m;
@@ -152,8 +192,72 @@ export class BirdokuloMap extends EventTarget {
     this.redraw();
   }
 
-  setView(lon: number, lat: number, zoom: number): void {
-    this.#map.set_view(lon, lat, zoom);
+  /** Moves the view; with `duration` (ms; negative: from the distance) animated – eased, or along a fly-to arc. */
+  setView(lon: number, lat: number, zoom: number, duration?: number): void {
+    if (duration === undefined) this.#map.set_view(lon, lat, zoom);
+    else {
+      const [, , , pitch, bearing] = this.#map.view();
+      this.#map.ease_to(lon, lat, zoom, pitch, bearing, duration);
+    }
+    this.redraw();
+  }
+
+  /**
+   * Moves the camera to `target` in `duration` ms (default: from the distance): eased, or along a fly-to arc for long
+   * moves. Any direct move (a drag, `setView` without duration …) cancels it.
+   */
+  easeTo(target: CameraTarget, duration = -1): void {
+    const [lon, lat, zoom, pitch, bearing] = this.#map.view();
+    this.#map.ease_to(target.lon ?? lon, target.lat ?? lat, target.zoom ?? zoom, target.pitch ?? pitch,
+      target.bearing ?? bearing, duration);
+    this.redraw();
+  }
+
+  /** Stops a running flight or glide. */
+  cancelAnimation(): void {
+    this.#map.cancel_animation();
+  }
+
+  isAnimating(): boolean {
+    return this.#map.is_animating();
+  }
+
+  /** The C ABI version of the engine module (`major << 16 | minor`), as `birdokulo_map_abi_version()` natively. */
+  static async abiVersion(): Promise<number> {
+    await load();
+    return abi_version();
+  }
+
+  /** Cache and drawing limits: tiles kept (0: 400), megabytes for loaded tiles (0: no limit), tiles drawn (0: 160). */
+  setLimits(cacheTiles: number, cacheMegabytes = 0, maxTiles = 0): void {
+    this.#map.set_limits(cacheTiles, cacheMegabytes, maxTiles);
+    this.redraw();
+  }
+
+  memory(): MemoryReport {
+    const m = this.#map.memory();
+    return {
+      tilesLoaded: m[0], tilesEmpty: m[1], tilesInFlight: m[2], tileBytes: m[3], fixedBytes: m[4],
+      limits: { cacheTiles: m[5], cacheBytes: m[6], maxTiles: m[7] },
+    };
+  }
+
+  /** Gives memory back: 1 the tiles not on screen, 2 every tile (fetched again when needed). Returns bytes freed. */
+  trimMemory(level: 1 | 2): number {
+    const freed = this.#map.trim_memory(level);
+    this.redraw();
+    return freed;
+  }
+
+  /** The current view as a PNG image (physical pixels). */
+  async screenshot(): Promise<Blob> {
+    const png = await this.#map.capture().png();
+    return new Blob([png as Uint8Array<ArrayBuffer>], { type: "image/png" });
+  }
+
+  /** Leave out labels hidden behind buildings and hills (`true`, the default) or draw them anyway. */
+  setLabelOcclusion(on: boolean): void {
+    this.#map.set_label_occlusion(on);
     this.redraw();
   }
 
@@ -182,8 +286,10 @@ export class BirdokuloMap extends EventTarget {
   }
 
   /** Shows the box (degrees) as large as it fits, `padding` CSS pixels from the edges, at the current pitch and bearing; returns the zoom. */
-  fitBounds(west: number, south: number, east: number, north: number, padding = 0): number {
-    const zoom = this.#map.fit_bounds(west, south, east, north, padding);
+  fitBounds(west: number, south: number, east: number, north: number, padding = 0, duration?: number): number {
+    const zoom = duration === undefined
+      ? this.#map.fit_bounds(west, south, east, north, padding)
+      : this.#map.fit_bounds_animated(west, south, east, north, padding, duration);
     this.redraw();
     return zoom;
   }
@@ -421,6 +527,7 @@ export class BirdokuloMap extends EventTarget {
       if (e.target !== this.#canvas) return;
       this.#host.setPointerCapture(e.pointerId);
       this.#pointers.set(e.pointerId, this.#local(e));
+      this.#trail = [];
       this.#turning = e.pointerType === "mouse" && (e.button === 2 || e.ctrlKey);
     });
     this.#on("pointermove", (e) => {
@@ -432,6 +539,8 @@ export class BirdokuloMap extends EventTarget {
         map.rotate_tilt((now.x - before.x) * 0.3, -(now.y - before.y) * 0.3);
       } else if (this.#pointers.size === 1) {
         map.pan(now.x - before.x, now.y - before.y);
+        this.#trail.push({ t: performance.now(), x: now.x, y: now.y });
+        if (this.#trail.length > 8) this.#trail.shift();
       } else if (this.#pointers.size === 2) {
         const [a0, b0] = [...this.#pointers.values()];
         this.#pointers.set(e.pointerId, now);
@@ -452,6 +561,20 @@ export class BirdokuloMap extends EventTarget {
       this.redraw();
     });
     const up = (e: PointerEvent) => {
+      // A one-finger drag let go while moving: glide on (the engine's fling; velocity over the last 100 ms).
+      if (this.#inertia && e.type === "pointerup" && this.#pointers.size === 1 && !this.#turning) {
+        const now = performance.now();
+        const recent = this.#trail.filter((p) => now - p.t < 100);
+        if (recent.length >= 2) {
+          const [a, b] = [recent[0], recent[recent.length - 1]];
+          const dt = (b.t - a.t) / 1000;
+          if (dt > 0) {
+            map.fling((b.x - a.x) / dt, (b.y - a.y) / dt);
+            this.redraw();
+          }
+        }
+      }
+      this.#trail = [];
       this.#pointers.delete(e.pointerId);
       this.#pinch = 0;
       this.#twist = undefined;

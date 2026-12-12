@@ -1007,7 +1007,8 @@ impl Map {
     /// Draws a frame into `target` (a view of a texture of the map's format and size).
     /// Draws nothing once the device is lost ([`Map::error`]).
     pub fn render(&mut self, target: &wgpu::TextureView) -> FrameStats {
-        self.advance_by_frame();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.advance_with_frame(now_ms());
         if self.error().is_some() {
             self.dirty = false;
             return FrameStats::default();
