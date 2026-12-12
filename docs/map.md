@@ -244,10 +244,10 @@ function (CI checks that it compiles as C99 and matches the library's symbols). 
 and byte buffers; strings the library returns stay valid until the next call of the same function on the same map;
 the library owns its buffers (tile bytes, points), so a host needs no allocator. One map is used from one thread.
 
-**ABI version:** `birdokulo_map_abi_version()` returns `major << 16 | minor` – today **1.1** (`BIRDOKULO_MAP_ABI_MAJOR`,
+**ABI version:** `birdokulo_map_abi_version()` returns `major << 16 | minor` – today **1.2** (`BIRDOKULO_MAP_ABI_MAJOR`,
 `_MINOR` in the header). A minor version only adds functions; a major version changes or removes one. Check it
 before the first call: the same major and at least the minor the host was written for. The ABI version is separate
-from the release version (0.2.0 ships ABI 1.1).
+from the release version (0.2.0 ships ABI 1.1, 0.2.1 ABI 1.2).
 
 **Errors are values:** `birdokulo_map_new` returns NULL when the GPU cannot draw; `birdokulo_map_error(NULL)` then
 gives the code and `birdokulo_map_error_text(NULL)` the message (per thread). On a running map
@@ -259,6 +259,119 @@ New in ABI 1.1 (0.2): `birdokulo_map_abi_version`, `_error`, `_error_text`, `_vi
 `_project`, `_unproject`, `_fit_bounds`, `_set_zoom_range`, `_set_2d`, `_sources`, `_set_meta`, `_meta_text`,
 `_add_style`, `_set_appearance`; `birdokulo_map_view` 5/6 (zoom range) and 7 (2D); `birdokulo_map_theme_text` 2/3
 (the pair).
+
+New in ABI 1.2 (0.2.1; see "Embedding"): `birdokulo_map_context_new`, `_context_free`, `_context_adapter`,
+`birdokulo_map_new_in`, `_new_for_surface`, `_present`, `_rotate_tilt_around`, `_fling`, `_ease_to`,
+`_fit_bounds_animated`, `_cancel_animation`, `_is_animating`, `_tick`, `_set_limits`, `_memory`, `_trim_memory`,
+`_screenshot_png`, `_set_label_occlusion`; `birdokulo_map_stat` 8/9 (labels hidden by buildings or hills, ms placing
+labels). The WASM module exports `abi_version()`, equal to `birdokulo_map_abi_version()` of the same release.
+
+## Embedding
+
+What a host needs beyond drawing one map into RGBA (0.2.1). Everything is in `birdokulo-map` and exposed 1:1: C ABI
+(`birdokulo_map_*`), WASM (`WebMap`, `WebContext`, `WebCapture`), TypeScript (`BirdokuloMap`) and Flutter
+(`MapEngine`, `MapContext`).
+
+### Drawing into a surface
+
+`birdokulo_map_new_for_surface(context, kind, handle, display, width, height, pixel_ratio, max_zoom)` makes a map that
+draws straight into a surface the host owns – no read-back, no copy through the CPU. Draw with
+`birdokulo_map_present(map)` (0 drawn, 1 the surface was busy or out of date and is configured again – draw again, −1
+error); `birdokulo_map_resize` reconfigures the surface; `birdokulo_map_render` (RGBA) returns NULL for such a map,
+`birdokulo_map_screenshot_png` works. With a context the map uses its device (the adapter must be able to present to
+the surface); with NULL it gets a device of its own, picked for the surface. The handles must outlive the map.
+Window ids are passed cast to a pointer.
+
+| kind | platform | `handle` | `display` | tested |
+|---|---|---|---|---|
+| 1 | iOS, macOS | `CAMetalLayer *` | NULL | macOS: a test makes a `CAMetalLayer` through the Objective-C runtime and draws into it |
+| 2 | macOS | `NSView *` (wgpu adds a Metal layer) | NULL | compiles; OPEN |
+| 3 | iOS | `UIView *` | NULL | OPEN (compiles for the iOS targets in CI) |
+| 4 | Android | `ANativeWindow *` (`ANativeWindow_fromSurface`) | NULL | OPEN (CI build only) |
+| 5 | Windows | `HWND` | `HINSTANCE` or NULL | OPEN (CI build only) |
+| 6 | Linux | `wl_surface *` | `wl_display *` (required) | OPEN (CI build only) |
+| 7 | Linux | Xlib `Window` | `Display *` | OPEN (CI build only) |
+| 8 | Linux | XCB window id | `xcb_connection_t *` | OPEN (CI build only) |
+| 9 | Windows (WinUI) | `SwapChainPanel` (DX12) | NULL | OPEN (CI build only) |
+| 10 | Windows | `IDCompositionVisual *` (DX12) | NULL | OPEN (CI build only) |
+
+A kind the platform does not have fails with error 3 and a message. On Linux, wgpu picks Vulkan or GL (EGL) for the
+surface by what the adapter offers; whether EGL works for Wayland and X11 surfaces here is OPEN. The Flutter package
+binds the functions (`MapEngine.createForSurface`, `present`), but its `MapView` still draws RGBA into an image; a
+zero-copy Flutter texture needs platform code per OS (OPEN).
+
+**Measured** (macOS, M1 Max, real tiles, Berlin Mitte z16, pitch 50°, 60 frames, ignored test
+`v12::tests::surface_against_rgba`): at 2400 × 1600 the RGBA path (draw, read back, copy) took a median of 10.1–15.3 ms
+per frame, the surface (draw, present, waiting until the GPU is done) 8.9–12.1 ms; without waiting the calling thread
+spends 8.6–9.0 ms (the GPU works on in parallel). At 1200 × 800 both were about 5 ms (RGBA 4.8, surface 5.3): the
+saving is the read-back, which grows with the pixels.
+
+### Several maps on one device
+
+`birdokulo_map_context_new()` creates adapter, device and queue once; `birdokulo_map_new_in(context, …)` and
+`_new_for_surface(context, …)` make maps on it. Maps keep the device alive, so the context may be freed before
+them. A lost device is reported to every map of the context. What is shared is the device only: each map still has
+its own pipelines, glyph atlas, shadow map and tile cache (sharing those is OPEN).
+
+On the web, `WebContext.create()` (TypeScript: the option `shareDevice`) gives one WebGPU device to every map made
+with `WebMap.create_in`. WebGL 2 cannot share: each canvas has a GL context of its own, and resources of one cannot
+be used in another – where the browser has no WebGPU (or with `forceWebgl`), each map gets its own context, as before.
+
+**Measured** (M1 Max, 1200 × 800 at ratio 2, ignored test `v12::tests::further_map_cost`, each mode in its own
+process, six further maps): on devices of their own a map took a median of 34.5–35.6 ms to create and draw its first
+frame, in one context 27.0–27.6 ms; resident memory grew by 37.5 and 37.3–37.4 MB per map – the device is cheap on
+Metal, the per-map resources (64 MB shadow map, 16 MB glyph atlas, multisampled attachments, by
+`birdokulo_map_memory` 4) are not. In the browser pane of the desktop app (WebGPU, 360 × 240 CSS pixels) a map made
+with `shareDevice` was ready in 19–20 ms, one with a device of its own in 87 ms.
+
+### Gestures without an SDK
+
+The SDKs' gestures are engine calls; a host without an SDK makes the same calls (logical pixels, degrees):
+
+- **Drag:** `pan(dx, dy)` with the pointer's movement since the last event – the ground under the pointer follows it.
+- **Wheel and pinch:** `zoom_around(delta, x, y)`; the point under (x, y) stays. A pinch from distance d₀ to d:
+  `delta = log₂(d / d₀)` around the midpoint; the SDKs take a wheel's `delta = −Δy / 300`, a double tap `+1`.
+- **Twist and tilt:** `rotate_tilt(Δbearing, Δpitch)` turns around the centre, `rotate_tilt_around(Δbearing,
+  Δpitch, x, y)` around a point, which stays where it is. Two fingers turning by Δα radians: `Δbearing = −Δα · 180/π`;
+  two fingers moving up together by Δy₁, Δy₂: `Δpitch = −(Δy₁ + Δy₂) / 4`; a mouse drag with the secondary button:
+  `rotate_tilt(0.3 · Δx, −0.3 · Δy)`.
+- **Inertia:** `fling(vx, vy)` with the pointer's velocity when it was lifted (px/s; the TypeScript SDK measures it
+  over the last 100 ms). The velocity decays as v(t) = v₀ · e^(−t/τ) with τ = 250 ms, so the map moves on by
+  v₀ · τ · (1 − e^(−t/τ)) – at most v₀ · τ (a release at 1000 px/s glides 250 px) – and stops below 8 px/s.
+  The SDKs leave it off by default (TypeScript and Flutter option `inertia`).
+
+### Animated flights
+
+`ease_to(lon, lat, zoom, pitch, bearing, duration_ms)` and `fit_bounds_animated(west, south, east, north, padding,
+duration_ms)` move the camera over time (`duration_ms` 0: at once; negative: from the distance). The progress t (0 to
+1) is eased in and out, `k = 4t³` for t < ½, else `1 − (2 − 2t)³ / 2`; pitch goes linearly in k, bearing the shorter
+way round. A move of more than 1.5 viewport sizes (at the lower of the two zooms) flies along van Wijk and Nuij's
+arc ("Smooth and efficient zooming and panning", 2003; ρ = 1.42): it zooms out and in again so that the view moves at
+a steady perceived speed; its automatic duration is 1000 · S / 1.2 ms (S the arc's length), at most 4 s; an eased
+move takes 500 ms. Any direct move of the camera (`set_view`, `pan`, `zoom_around`, `set_orientation`,
+`fit_bounds` …) and `cancel_animation` stop it; `is_animating` says whether one runs, and the view revision grows
+with every step.
+
+Natively each frame (`render`, `present`) advances animations by the monotonic clock; on the web by the page's clock
+(`Date.now()`); `needs_redraw` stays true while one runs. A host with a clock of its own (a game loop, a test) calls
+`tick(dt_ms)` instead – from then on frames no longer advance animations by themselves.
+
+### Memory
+
+`set_limits(cache_tiles, cache_mb, max_tiles)`: tiles kept in the cache (default 400, at least 16), megabytes the
+loaded tiles may take (default: no limit; the least recently drawn go first), tiles drawn at once (default 160,
+16–1024). 0 keeps a default. `birdokulo_map_memory(map, what)`: 0 tiles loaded, 1 known empty, 2 being fetched, 3
+bytes of the loaded tiles, 4 bytes of the fixed part (attachments, shadow map, glyph atlas, buffers), 5–7 the
+limits in effect, 8 the library's buffers for the host – estimates from buffer sizes, not what the driver reserves.
+`trim_memory(level)` gives memory back on the platform's warning: 1 drops the tiles the last frame did not draw, 2
+every tile (fetched again when needed) and the host buffers; it returns the bytes freed.
+
+### Screenshots
+
+`birdokulo_map_screenshot_png(map, &len)` draws the current view again into a texture of its own, reads it back and
+encodes a PNG (RGBA, 8 bit, Sub filter, zlib by `miniz_oxide`) in the engine – also for surface maps. On the web
+`map.capture()` starts the read-back and `await capture.png()` gives the bytes (WebGL 2 is polled every few
+milliseconds); TypeScript `screenshot()` returns a `Blob`, Flutter `screenshotPng()` the bytes.
 
 ## View: projection, fit, zoom range, 2D
 
@@ -740,13 +853,18 @@ Properties by kind of class:
 |---|---|
 | fills (`residential`, `industrial`, `grass`, `park`, `forest`, `pitch`, `pedestrian`, `water`) | `color`, `visible`, `min_zoom`, `max_zoom` |
 | buildings by use (`building`, `building_residential`, `building_commercial`, `building_industrial`, `building_public`, `building_religious`, `building_transport`, `building_outbuilding`) | same as fills; walls and roof in one colour, lit in the shader |
-| lines (`stream`, `canal`, `river`, `coastline`, `boundary_state`, `boundary_country`, `rail`, `path`, `service`, `minor`, `tertiary`, `secondary`, `primary`, `trunk`, `motorway`) | `color`, `casing`, `width`, `casing_width`, `visible`, `min_zoom`, `max_zoom` |
+| lines (`stream`, `canal`, `river`, `coastline`, `boundary_state`, `boundary_country`, `rail`, `path`, `service`, `minor`, `tertiary`, `secondary`, `primary`, `trunk`, `motorway`) | `color`, `casing`, `width`, `casing_width`, `dash`, `visible`, `min_zoom`, `max_zoom` |
 | labels (`state`, `city`, `town`, `village`, `suburb`, `hamlet`, `station`, `poi`, `house_number`, `water_name`, `area_name`, `road_name`, `waterway_name`) | `color`, `halo`, `size` (4–64 logical px), `caps`, `visible`, `min_zoom`, `max_zoom` |
 
 - **Colours:** `#rgb`, `#rrggbb` or `#rrggbbaa` (sRGB, straight alpha).
 - **Widths:** `[[zoom, px], …]`, at most 16 stops, zooms 0–24 strictly increasing, widths 0–256 logical pixels;
   exponential between stops (linear where one end is 0), constant outside. `casing_width` is the casing beyond the
   line on each side.
+- **Dashes** (since 0.2.1): `dash: [on, off]` in logical pixels (each 0–256, both > 0; `[]` or `[0, 0]` solid). The
+  distance along each line is computed when a tile is loaded (no format change) and the gaps are cut from the line
+  in the shader; the casing stays continuous, so a white railway on a black casing reads as alternating black and
+  white. The pattern scales with the
+  fractional zoom and restarts at tile edges (a joint can show a short dash; OPEN).
 - **Zoom range:** a class is shown while `visible` and `min_zoom ≤ zoom < max_zoom` (defaults 0 and 24). A style can
   only narrow what the tiles hold: each class is in the tiles from its own level of detail (`Class::min_zoom`), and
   buildings rise from z14.8 whatever the style says. A hidden building class is drawn transparent (it still writes
@@ -793,9 +911,25 @@ the added styles. wasm `add_style`, `set_appearance`, `theme()` with the pair; T
 - *amtlich* – in the spirit of German official topographic maps, restrained and technical: near-white paper,
   settlement areas in a pale red, forest pale green, water pale blue with strong blue linework, roads coded by
   colour (white → pale yellow → yellow → orange-yellow → orange → red) with thin dark casings, administrative
-  boundaries in violet, railways black, labels black. These are general conventions of such maps; colours are our
-  own, not taken from any official symbol catalogue or product (OPEN: compare once with the published catalogues,
-  without copying them).
+  boundaries in violet and dashed (state `[7, 3]`, country `[12, 4]`), railways as black-and-white dashes on a dark
+  casing (`[8, 8]`, since 0.2.1), labels black. These are general conventions of such maps; colours are our own,
+  not taken from any official symbol catalogue or product.
+
+**amtlich and the official conventions** (written from general knowledge of the AdV's ATKIS signature catalogues
+for the DTK series and of the basemap.de web map style; **not checked against the published documents – OPEN**,
+and nothing is copied from them):
+
+| | official maps (as remembered, OPEN) | amtlich |
+|---|---|---|
+| railways | black line with alternating white fields (DTK), grey in basemap.de | black/white dashes on a dark casing – same idea |
+| state and national boundaries | dash–dot patterns in violet/purple, ranked by width and pattern | violet, simple dashes of two lengths; no dash–dot (one pattern per class) |
+| motorways, federal roads | orange/yellow fills with dark casings by rank | white → yellow → orange → red by rank with thin dark casings – close |
+| settlement | red/pink settlement areas, buildings grey or red-brown | pale red land use, buildings by use in pale tones – differs in the buildings |
+| forest, water | green areas (with tree symbols in DTK), blue water with darker shore lines | pale green, pale blue with strong blue lines; no area symbols |
+| labels | typefaces and sizes by feature class, water names italic blue | one sans-serif (Noto Sans), colours by class; no italics |
+
+Missing for an official look: dash–dot patterns, area hatching and symbols, italic water names, a scale-bound
+generalisation – OPEN, and only as far as it does not copy the catalogues.
 
 ## Labels
 
@@ -823,6 +957,15 @@ already taken, so a test costs a few boxes, not all of them.
   left, so text is never upside down. A name is left out where neighbouring glyphs turn by more than 0.55 rad or
   the whole name by more than 1.3 rad, where it does not fit on the line, or where a glyph box is taken. The same
   name is not repeated within 180 logical pixels (dual carriageways, the neighbour tile's copy).
+- **Hidden by buildings and hills** (since 0.2.1; on by default, `set_label_occlusion(false)` turns it off): when
+  the map is tilted (pitch > 1°), each point label and each anchor of a line label is tested before it is placed: a
+  ray from the label (lifted onto the ground's height and, where it stands on a building, onto its roof) towards the
+  camera is marched in 48 steps (6 m first, then 12 % longer each, up to the tallest building, 400 m) against the
+  terrain grid and a 96 × 96 grid of roof heights per tile (built when a tile is loaded from its building triangles);
+  a label whose ray hits something is left out. Measured (Berlin Mitte z16.5, pitch 60°, bearing 20°, 1600 × 1000 at
+  ratio 2, M1 Max, snapshot): 63 labels left out (63 placed instead of 74), label placement 1.20–1.25 ms with the test
+  against 1.09–1.31 ms without (≈ 0.1–0.2 ms, within noise); `birdokulo_map_stat` 8/9 report both per frame.
+  Labels are left out, not faded (fading needs state across frames; OPEN).
 - **Style:** size, colour, halo, capitals and zoom range per class from the theme (`Theme::label`); the
   symbols' colours are the same in every theme (`style.rs`, `icon_look`; OPEN: symbol colours in themes), and
   the marker takes the theme's colours.
@@ -1053,11 +1196,11 @@ GPU 6.7 ms. Web demo checked in WebGPU and WebGL 2 (the Claude desktop app's bro
   there (OPEN: Chrome with timestamp queries enabled).
 - **Terrain, next steps:** a finer model than DGM200 (the states' DGM1/DGM5 at high zoom; Copernicus GLO-30 is a
   surface model, not bare earth) and terrain beyond Germany (neighbouring countries are flat continuations of the
-  border today); labels hidden behind hills (drawn on top today); the marker sits at the height of the centre's
+  border today); the marker sits at the height of the centre's
   ground; hillshade on a flat map (exaggeration 0 turns it off); skirts hide cracks between levels, but a coarse
   parent next to a fine child still shows a step on steep slopes.
 - **Seams** between tiles at high zoom for some water areas (visible on the Spree at z15).
-- **Styles, next steps:** dashed lines (boundaries, rail in official maps), symbol colours, per-class opacity of
+- **Styles, next steps:** dash–dot patterns and dashes continuous across tile edges, symbol colours, per-class opacity of
   buildings that also stops their depth writes, loading a style from a URL in the web demo (deliberately not: only files
   read locally), a file picker in the Flutter demo (the sandboxed app takes pasted JSON). The amtlich palette is
   not checked against the official symbol catalogues (OPEN).
