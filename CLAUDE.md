@@ -47,7 +47,7 @@ repository of their own.
 
 - **AGPL-3.0-or-later** by default, an SPDX header in every own source file; REUSE checked in CI.
 - **MIT** for what other apps embed: `birdokulo-map`, `-map-format`, `-map-ffi`, `-map-wasm`, `packages/flutter`,
-  `packages/ts` (the examples stay AGPL) – the split is OPEN until the licence decision. The label font (Noto Sans)
+  `packages/ts` (the examples stay AGPL) – decided by the partners (2026-12-12). The label font (Noto Sans)
   is OFL-1.1.
 - `docs/assets/`
   and `web/public/favicon.svg`

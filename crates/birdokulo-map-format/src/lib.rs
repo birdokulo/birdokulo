@@ -20,24 +20,18 @@ use std::ops::Range;
 
 /// The first bytes of every tile.
 pub const MAGIC: [u8; 4] = *b"BMT1";
-/// The magic of tiles written before the rename (birdokulo, until 2026-12-12); still read, until the next format
-/// version.
-pub const OLD_MAGIC: [u8; 4] = *b"FGT1";
-/// The format version the preparation writes.
+/// The format version the preparation writes – and the only one a client reads: tiles of another version are
+/// prepared again (`docs/map.md`, "Format versions").
 pub const VERSION: u16 = 8;
-/// The oldest format version a client reads. The rule (`docs/map.md`, "Format versions"): a client reads the current
-/// format and the one before it (N-1), so tiles prepared before a format change keep working for one release. Format 8
-/// is the first under this rule; format 7 numbered the fill classes differently and is not read.
-pub const MIN_VERSION: u16 = 8;
 
-/// Whether a client of this crate reads tiles of format `version` ([`MIN_VERSION`] to [`VERSION`]).
+/// Whether a client of this crate reads tiles of format `version`: only [`VERSION`].
 pub fn reads_version(version: u16) -> bool {
-    (MIN_VERSION..=VERSION).contains(&version)
+    version == VERSION
 }
 
-/// The format versions this crate reads, as text for messages: `8` or `8–9`.
+/// The format version this crate reads, as text for messages.
 pub fn supported_versions() -> String {
-    if MIN_VERSION == VERSION { VERSION.to_string() } else { format!("{MIN_VERSION}–{VERSION}") }
+    VERSION.to_string()
 }
 /// Tile-local units across a tile.
 pub const EXTENT: i32 = 4096;
@@ -848,7 +842,7 @@ fn push_indices(out: &mut Vec<u8>, indices: &[u32], len: usize) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     Magic,
-    /// A tile format version outside [`MIN_VERSION`]..=[`VERSION`].
+    /// A tile format version other than [`VERSION`].
     Version(u16),
     /// An archive version other than [`archive::ARCHIVE_VERSION`].
     ArchiveVersion(u16),
@@ -877,7 +871,7 @@ pub fn compress(tile: &[u8]) -> Vec<u8> {
 
 /// The tile in `bytes`: as it is if it starts with [`MAGIC`], inflated if it is zlib data.
 pub fn decompress(bytes: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, Error> {
-    if bytes.starts_with(&MAGIC) || bytes.starts_with(&OLD_MAGIC) {
+    if bytes.starts_with(&MAGIC) {
         return Ok(std::borrow::Cow::Borrowed(bytes));
     }
     // A zlib header: deflate (CM = 8) and a header checksum that divides by 31.
@@ -964,7 +958,7 @@ impl TileView {
         if bytes.len() < HEADER_LEN {
             return Err(Error::Truncated);
         }
-        if bytes[0..4] != MAGIC && bytes[0..4] != OLD_MAGIC {
+        if bytes[0..4] != MAGIC {
             return Err(Error::Magic);
         }
         let version = u16_at(bytes, 4);
@@ -1335,7 +1329,7 @@ mod tests {
     #[test]
     fn versions_outside_the_range_are_named() {
         let mut bytes = Tile::default().encode(TileId::new(3, 1, 2));
-        for (v, ok) in [(MIN_VERSION - 1, false), (MIN_VERSION, true), (VERSION, true), (VERSION + 1, false)] {
+        for (v, ok) in [(VERSION - 1, false), (VERSION, true), (VERSION + 1, false)] {
             bytes[4..6].copy_from_slice(&v.to_le_bytes());
             let parsed = TileView::parse(&bytes);
             assert_eq!(parsed.is_ok(), ok, "version {v}");

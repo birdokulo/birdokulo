@@ -1,68 +1,68 @@
-source,street,housenumber,postcode,place,district,lon,lat
-be,Bismarckstraße,1,12345,Musterstadt,Nord,13.1001,52.1001
-be,Bismarckstraße,2,12345,Musterstadt,Nord,13.1002,52.0999
-be,Bismarckstraße,3,12345,Musterstadt,Nord,13.1003,52.1001
-be,Bismarckstraße,4,12345,Musterstadt,Nord,13.1004,52.0999
-be,Bismarckstraße,5,12345,Musterstadt,Nord,13.1005,52.1001
-be,Bismarckstraße,6,12345,Musterstadt,Nord,13.1006,52.0999
-be,Bismarckstraße,7,12345,Musterstadt,Nord,13.1007,52.1001
-be,Bismarckstraße,9,12345,Musterstadt,Nord,13.1009,52.1001
-be,Bismarckstraße,10,12345,Musterstadt,Nord,13.101,52.0999
-be,Bismarckstraße,11,12345,Musterstadt,Nord,13.1011,52.1001
-be,Bismarckstraße,12,12345,Musterstadt,Nord,13.1012,52.0999
-be,Bismarckstraße,13,12345,Musterstadt,Nord,13.1013,52.1001
-be,Bismarckstraße,14,12345,Musterstadt,Nord,13.1014,52.0999
-be,Bismarckstraße,15,12345,Musterstadt,Nord,13.1015,52.1001
-be,Bismarckstraße,16,12345,Musterstadt,Nord,13.1016,52.0999
-be,Bismarckstraße,17,12345,Musterstadt,Nord,13.1017,52.1001
-be,Bismarckstraße,18,12345,Musterstadt,Nord,13.1018,52.0999
-be,Bismarckstraße,19,12345,Musterstadt,Nord,13.1019,52.1001
-be,Bismarckstraße,20,12345,Musterstadt,Nord,13.102,52.0999
-be,Bismarckstraße,21,12345,Musterstadt,Nord,13.1021,52.1001
-be,Bismarckstraße,22,12345,Musterstadt,Nord,13.1022,52.0999
-be,Bismarckstraße,23,12345,Musterstadt,Nord,13.1023,52.1001
-be,Bismarckstraße,24,12345,Musterstadt,Nord,13.1024,52.0999
-be,Bismarckstraße,26,12345,Musterstadt,Nord,13.1026,52.0999
-be,Bismarckstraße,28,12345,Musterstadt,Nord,13.1028,52.0999
-be,Bismarckstraße,29,12345,Musterstadt,Nord,13.1029,52.1001
-be,Bismarckstraße,30,12345,Musterstadt,Nord,13.103,52.0999
-osm,Bismarckstraße,25,12345,Musterstadt,Nord,13.1025,52.1001
-osm,Bismarckstraße,27,12345,Musterstadt,Nord,13.1027,52.1001
-osm,Bismarckstraße,1,,Musterstadt,Nord,13.1001,52.1001
-osm,Bismarckstraße,2,,Musterstadt,Nord,13.1002,52.0999
-osm,Bismarckstraße,3,,Musterstadt,Nord,13.1003,52.1001
-be,Bismarckstraße,27,54321,Beispielstadt,,13.6027,52.6001
-be,Bismarckstraße,29,54321,Beispielstadt,,13.6029,52.6001
-be,Musterstraße,1,12346,Musterstadt,Süd,13.2001,52.2001
-be,Musterstraße,2,12346,Musterstadt,Süd,13.2002,52.1999
-be,Musterstraße,3,12346,Musterstadt,Süd,13.2003,52.2001
-be,Musterstraße,4,12346,Musterstadt,Süd,13.2004,52.1999
-be,Musterstraße,5,12346,Musterstadt,Süd,13.2005,52.2001
-be,Musterstraße,6,12346,Musterstadt,Süd,13.2006,52.1999
-be,Musterstraße,7,12346,Musterstadt,Süd,13.2007,52.2001
-be,Musterstraße,8,12346,Musterstadt,Süd,13.2008,52.1999
-be,Musterstraße,9,12346,Musterstadt,Süd,13.2009,52.2001
-be,Musterstraße,10,12346,Musterstadt,Süd,13.201,52.1999
-be,Musterstraße,11,12346,Musterstadt,Süd,13.2011,52.2001
-be,Musterstraße,12,12346,Musterstadt,Süd,13.2012,52.1999
-be,Musterstraße,13,12346,Musterstadt,Süd,13.2013,52.2001
-be,Musterstraße,14,12346,Musterstadt,Süd,13.2014,52.1999
-be,Musterstraße,15,12346,Musterstadt,Süd,13.2015,52.2001
-be,Musterallee,70,12346,Musterstadt,Süd,13.307,52.2999
-be,Musterallee,72,12346,Musterstadt,Süd,13.3072,52.2999
-be,Musterallee,76,12346,Musterstadt,Süd,13.3076,52.2999
-be,Karl-Marx-Allee,10,12345,Musterstadt,Nord,13.401,52.3999
-be,Karl-Marx-Allee,12,12345,Musterstadt,Nord,13.4012,52.3999
-be,Karl-Marx-Allee,12a,12345,Musterstadt,Nord,13.4012,52.3999
-be,Karl-Marx-Allee,12b,12345,Musterstadt,Nord,13.4012,52.3999
-be,Karl-Marx-Allee,12c,12345,Musterstadt,Nord,13.4012,52.3999
-be,Karl-Marx-Allee,14,12345,Musterstadt,Nord,13.4014,52.3999
-be,Straße des 17. Juni,1,12347,Musterstadt,Süd,13.5001,52.5001
-be,Straße des 17. Juni,2,12347,Musterstadt,Süd,13.5002,52.4999
-be,Straße des 17. Juni,3,12347,Musterstadt,Süd,13.5003,52.5001
-be,Straße des 17. Juni,4,12347,Musterstadt,Süd,13.5004,52.4999
-be,Straße des 17. Juni,5,12347,Musterstadt,Süd,13.5005,52.5001
-bb,Seegefelder Weg,1,54321,Beispielstadt,Seefeld,13.7001,52.7001
-bb,Seegefelder Weg,3,54321,Beispielstadt,Seefeld,13.7003,52.7001
-bb,Seegefelder Weg,11,54321,Beispielstadt,Seefeld,13.7011,52.7001
-bb,Seegefelder Weg,13,54321,Beispielstadt,Seefeld,13.7013,52.7001
+source,street,housenumber,postcode,place,district,area,lon,lat
+be,Bismarckstraße,1,12345,Musterstadt,Nord,,13.1001,52.1001
+be,Bismarckstraße,2,12345,Musterstadt,Nord,,13.1002,52.0999
+be,Bismarckstraße,3,12345,Musterstadt,Nord,,13.1003,52.1001
+be,Bismarckstraße,4,12345,Musterstadt,Nord,,13.1004,52.0999
+be,Bismarckstraße,5,12345,Musterstadt,Nord,,13.1005,52.1001
+be,Bismarckstraße,6,12345,Musterstadt,Nord,,13.1006,52.0999
+be,Bismarckstraße,7,12345,Musterstadt,Nord,,13.1007,52.1001
+be,Bismarckstraße,9,12345,Musterstadt,Nord,,13.1009,52.1001
+be,Bismarckstraße,10,12345,Musterstadt,Nord,,13.101,52.0999
+be,Bismarckstraße,11,12345,Musterstadt,Nord,,13.1011,52.1001
+be,Bismarckstraße,12,12345,Musterstadt,Nord,,13.1012,52.0999
+be,Bismarckstraße,13,12345,Musterstadt,Nord,,13.1013,52.1001
+be,Bismarckstraße,14,12345,Musterstadt,Nord,,13.1014,52.0999
+be,Bismarckstraße,15,12345,Musterstadt,Nord,,13.1015,52.1001
+be,Bismarckstraße,16,12345,Musterstadt,Nord,,13.1016,52.0999
+be,Bismarckstraße,17,12345,Musterstadt,Nord,,13.1017,52.1001
+be,Bismarckstraße,18,12345,Musterstadt,Nord,,13.1018,52.0999
+be,Bismarckstraße,19,12345,Musterstadt,Nord,,13.1019,52.1001
+be,Bismarckstraße,20,12345,Musterstadt,Nord,,13.102,52.0999
+be,Bismarckstraße,21,12345,Musterstadt,Nord,,13.1021,52.1001
+be,Bismarckstraße,22,12345,Musterstadt,Nord,,13.1022,52.0999
+be,Bismarckstraße,23,12345,Musterstadt,Nord,,13.1023,52.1001
+be,Bismarckstraße,24,12345,Musterstadt,Nord,,13.1024,52.0999
+be,Bismarckstraße,26,12345,Musterstadt,Nord,,13.1026,52.0999
+be,Bismarckstraße,28,12345,Musterstadt,Nord,,13.1028,52.0999
+be,Bismarckstraße,29,12345,Musterstadt,Nord,,13.1029,52.1001
+be,Bismarckstraße,30,12345,Musterstadt,Nord,,13.103,52.0999
+osm,Bismarckstraße,25,12345,Musterstadt,Nord,,13.1025,52.1001
+osm,Bismarckstraße,27,12345,Musterstadt,Nord,,13.1027,52.1001
+osm,Bismarckstraße,1,,Musterstadt,Nord,,13.1001,52.1001
+osm,Bismarckstraße,2,,Musterstadt,Nord,,13.1002,52.0999
+osm,Bismarckstraße,3,,Musterstadt,Nord,,13.1003,52.1001
+be,Bismarckstraße,27,54321,Beispielstadt,,,13.6027,52.6001
+be,Bismarckstraße,29,54321,Beispielstadt,,,13.6029,52.6001
+be,Musterstraße,1,12346,Musterstadt,Süd,,13.2001,52.2001
+be,Musterstraße,2,12346,Musterstadt,Süd,,13.2002,52.1999
+be,Musterstraße,3,12346,Musterstadt,Süd,,13.2003,52.2001
+be,Musterstraße,4,12346,Musterstadt,Süd,,13.2004,52.1999
+be,Musterstraße,5,12346,Musterstadt,Süd,,13.2005,52.2001
+be,Musterstraße,6,12346,Musterstadt,Süd,,13.2006,52.1999
+be,Musterstraße,7,12346,Musterstadt,Süd,,13.2007,52.2001
+be,Musterstraße,8,12346,Musterstadt,Süd,,13.2008,52.1999
+be,Musterstraße,9,12346,Musterstadt,Süd,,13.2009,52.2001
+be,Musterstraße,10,12346,Musterstadt,Süd,,13.201,52.1999
+be,Musterstraße,11,12346,Musterstadt,Süd,,13.2011,52.2001
+be,Musterstraße,12,12346,Musterstadt,Süd,,13.2012,52.1999
+be,Musterstraße,13,12346,Musterstadt,Süd,,13.2013,52.2001
+be,Musterstraße,14,12346,Musterstadt,Süd,,13.2014,52.1999
+be,Musterstraße,15,12346,Musterstadt,Süd,,13.2015,52.2001
+be,Musterallee,70,12346,Musterstadt,Süd,,13.307,52.2999
+be,Musterallee,72,12346,Musterstadt,Süd,,13.3072,52.2999
+be,Musterallee,76,12346,Musterstadt,Süd,,13.3076,52.2999
+be,Karl-Marx-Allee,10,12345,Musterstadt,Nord,,13.401,52.3999
+be,Karl-Marx-Allee,12,12345,Musterstadt,Nord,,13.4012,52.3999
+be,Karl-Marx-Allee,12a,12345,Musterstadt,Nord,,13.4012,52.3999
+be,Karl-Marx-Allee,12b,12345,Musterstadt,Nord,,13.4012,52.3999
+be,Karl-Marx-Allee,12c,12345,Musterstadt,Nord,,13.4012,52.3999
+be,Karl-Marx-Allee,14,12345,Musterstadt,Nord,,13.4014,52.3999
+be,Straße des 17. Juni,1,12347,Musterstadt,Süd,,13.5001,52.5001
+be,Straße des 17. Juni,2,12347,Musterstadt,Süd,,13.5002,52.4999
+be,Straße des 17. Juni,3,12347,Musterstadt,Süd,,13.5003,52.5001
+be,Straße des 17. Juni,4,12347,Musterstadt,Süd,,13.5004,52.4999
+be,Straße des 17. Juni,5,12347,Musterstadt,Süd,,13.5005,52.5001
+bb,Seegefelder Weg,1,54321,Beispielstadt,Seefeld,,13.7001,52.7001
+bb,Seegefelder Weg,3,54321,Beispielstadt,Seefeld,,13.7003,52.7001
+bb,Seegefelder Weg,11,54321,Beispielstadt,Seefeld,,13.7011,52.7001
+bb,Seegefelder Weg,13,54321,Beispielstadt,Seefeld,,13.7013,52.7001

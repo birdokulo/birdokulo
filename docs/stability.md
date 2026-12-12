@@ -26,14 +26,11 @@ interface's keys – may change in any release.
 
 - **A breaking change only in a minor release** (0.2 → 0.3), never in a patch release (0.2.0 → 0.2.1). Each is named
   in the [changelog](changelog.md) with what to do.
-- **HTTP `/api/v1`:** fields and parameters are added, never removed, renamed or given another meaning within `v1`;
-  clients ignore fields they do not know. A field that may be empty is always there, `null` where empty. What would
-  break `v1` comes as `/api/v2`, with `v1` kept for at least one more minor release.
-- **File formats – the current one and the one before (N-1):** a release reads files of its own layout and of the
-  layout before it, so data built for the last release keeps working while the new one is built. The index file:
-  0.2 writes layout 2 and reads 1 and 2. The map's tiles: 0.2 reads format 8, as 0.1 did; from the next format
-  on, the engine reads it and 8 ([map](map.md)). An older file is refused with a message that names the
-  versions read.
+- **No backward compatibility before 1.0:** a release may change the HTTP API, the C ABI, the SDKs and the file
+  formats; what changed and what to do is in the changelog. Clients ignore fields they do not know; a field that may
+  be empty is always there, `null` where empty.
+- **File formats – only the current one:** a release reads the files it writes and refuses others with a message
+  that names the version it reads; data is built again for it. 0.2: index layout 2, tile format 8.
 - **C ABI:** `birdokulo_map_abi_version()` gives major and minor (0.2: 1.1). The major rises with every change that
   breaks a host built against an older header; adding a function raises the minor. A host checks it once at start –
   the Flutter package refuses a library with another major or an older minor.

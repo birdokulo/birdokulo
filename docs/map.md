@@ -28,8 +28,7 @@ Status: prototype, 2026-12. Measurements are from one machine (Apple M1 Max, mac
 | `packages/ts/examples/csp` | a page under a strict Content Security Policy, checked in CI | AGPL-3.0-or-later |
 
 **Licences:** what other apps embed (format, engine, ffi, wasm, the Flutter package, the TypeScript SDK) is MIT; the
-preparation, the server and the examples are AGPL-3.0-or-later – the split is **to be confirmed (OPEN)** with the
-licence decision of birdokulo. Map data © OpenStreetMap contributors, ODbL 1.0 – every client must show the
+preparation, the server and the examples are AGPL-3.0-or-later (decided 2026-12-12). Map data © OpenStreetMap contributors, ODbL 1.0 – every client must show the
 attribution (`birdokulo_map::ATTRIBUTION`, grown by the sources of what is drawn: `attribution()`; as data with
 licence and link: `sources()`, see "Attribution and meta.json").
 
@@ -324,7 +323,7 @@ Every source has a stable id, a licence (SPDX id where there is one) and a link 
 
 `birdokulo-map-prep build` writes, since 0.2, `"data_date"` – the OSM extract's replication timestamp from its
 header, ISO 8601 in UTC, `null` if the extract has none – and `"sources"` as objects `{id, licence, url, text}`
-(before: texts, still read and ignored). The engine reads them with `set_meta`: `TileSetMeta::data_date`,
+(before 0.2: texts, no longer read – prepare such a tile set again). The engine reads them with `set_meta`: `TileSetMeta::data_date`,
 C ABI `birdokulo_map_meta_text(map, 0|1)` (date; source lines), wasm `data_date()`, `meta_sources()`, TypeScript
 `dataDate()`, `metaSources()`, Flutter `dataDate`, `metaSources`.
 
@@ -352,7 +351,7 @@ All numbers little-endian; every section starts on a 4-byte boundary.
 
 | Offset | Size | Field |
 |---|---|---|
-| 0 | 4 | magic `BMT1` (`FGT1` before 2026-12-12, still read until the next version) |
+| 0 | 4 | magic `BMT1` (`FGT1` before 2026-12-12, no longer read) |
 | 4 | 2 | version (`8`) |
 | 6 | 1 | z |
 | 7 | 1 | bytes per index: 2 (`u16`, when all three vertex counts are ≤ 65 536) or 4 (`u32`) |
@@ -365,17 +364,16 @@ All numbers little-endian; every section starts on a 4-byte boundary.
 Clients put the version from `meta.json` into tile URLs (`?v=8`), so a browser cache never hands them tiles of an
 older format.
 
-**Format versions (rule since 0.2):** an engine reads the format it writes, N, and the one before, N−1
-(`format::MIN_VERSION`, `format::reads_version`), so tile sets on a server and apps in the field need not change on
-the same day. The rule starts with the next format change: this engine reads 8 only, since format 7 numbered the fill
-classes differently and cannot be drawn correctly. Anything outside the range is refused with the range named –
-`tile format version 9 is not supported (this engine reads 8)` – and so is an archive whose tiles are outside it.
+**Format versions:** an engine reads only the format it writes (`format::VERSION`, `format::reads_version`); after a
+format change, tile sets are prepared again ([stability](stability.md): no backward compatibility before 1.0). Any
+other version is refused with the one read named – `tile format version 9 is not supported (this engine reads 8)` –
+and so is an archive whose tiles are of another version.
 Formats before 8 (1: no buildings, 36-byte header; 2: 12-byte building vertices with normals; 3: a class byte instead
 of colours, no line labels; 4: 48-byte header, no line labels; 5: 52-byte header, no terrain; 6: no building colours
 from the data; 7: other fill classes) are refused.
 
 **Compression:** every tile is stored zlib-compressed (`format::compress`, level 6, `miniz_oxide`);
-`format::decompress` takes compressed or raw tiles (raw ones start with `BMT1` or `FGT1`, which is never a zlib header) and
+`format::decompress` takes compressed or raw tiles (raw ones start with `BMT1`, which is never a zlib header) and
 refuses more than 64 MiB of output (`MAX_TILE_LEN`), so a hostile tile cannot exhaust memory. The renderer's
 `tile_loaded` decompresses before parsing; hosts pass the bytes as fetched.
 
@@ -613,7 +611,7 @@ One file for a whole tile set, read with HTTP range requests from any static hos
 
 | Offset | Size | Field |
 |---|---|---|
-| 0 | 4 | magic `BMA1` (`FGA1` before 2026-12-12, still read) |
+| 0 | 4 | magic `BMA1` (`FGA1` before 2026-12-12, no longer read) |
 | 4 | 2 | archive version (`1`) |
 | 6 | 2 | tile format version |
 | 8 | 8 + 4 | root directory: offset, length |

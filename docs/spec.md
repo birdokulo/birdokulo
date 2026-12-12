@@ -268,10 +268,9 @@ The index file is read in place, without parsing: street, place and postcode key
 (`fst`), streets and houses in fixed-size records, strings once; a header with the magic `BIRDO` and a layout
 version; all of it checked once when opened, so that a damaged file is refused rather than read wrongly. **Layout 2**
 (0.2) adds the municipality key per street and the date of each source's data (`birdokulo index --date
-osm=2026-12-01`, once per source; a date it is not told it does not know). A version reads its own layout and the
-one before it ([stability](stability.md)): 0.2 reads layouts 2 and 1, so index files of 0.1 still work – without
-municipality key and dates. Germany in layout 2: 990.6 MB, 10 MB more than in layout 1; the same answers for 600 of
-600 random addresses (2026-12-12). It is
+osm=2026-12-01`, once per source; a date it is not told it does not know). A version reads only its own layout
+([stability](stability.md)): index files of 0.1 are built again. Germany in layout 2: 990.6 MB, 10 MB more than in
+layout 1; the same answers for 600 of 600 random addresses (2026-12-12). It is
 written beside its target and renamed. Typing errors are found with a Levenshtein automaton on the key maps, which
 visits only the keys that can match. Read into memory for now: a memory map needs `unsafe`, which the workspace
 forbids (OPEN). Planned: a spatial index (`rstar`) for reverse geocoding.
@@ -391,7 +390,9 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
 
 - Core, index building and server: **AGPL-3.0-or-later** – anyone, companies included, may run birdokulo themselves.
 - What is meant to be built into other people's apps – the client SDK and the plugins for web, mobile and desktop:
-  **MIT**, so companies can use it in commercial apps. Which crates exactly: OPEN (§ 11).
+  **MIT**, so companies can use it in commercial apps (decided 2026-12-12): `birdokulo-map`, `birdokulo-map-format`,
+  `birdokulo-map-ffi`, `birdokulo-map-wasm`, the Flutter package `birdokulo_sdk` and the TypeScript SDK
+  `@birdokulo/sdk`; their examples stay AGPL-3.0-or-later.
 
 ## 11. Open
 
@@ -404,7 +405,7 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
   a download job (Schleswig-Holstein) get into CI; whether release assets (2 GiB a file on GitHub) carry the index files
   or a download server of our own.
 - Combining ODbL and official licences in one index file (§ 7.3).
-- Crate layout, and which crates become MIT (parser and normalisation for offline apps?).
+- Whether parser and normalisation become MIT too, for offline apps.
 - Fraction house numbers (`12/1`) vs lists (`72/74`) – check against the data.
 - Target values (§ 9); index size for Berlin/Brandenburg, Germany, Europe, the planet.
 - Photon- and Nominatim-compatible parameters.

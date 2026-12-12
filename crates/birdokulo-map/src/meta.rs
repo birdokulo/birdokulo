@@ -17,10 +17,9 @@ pub struct TileSetMeta {
     /// West, south, east, north in degrees.
     pub bounds: Option<[f64; 4]>,
     /// When the data was taken: the OpenStreetMap extract's replication timestamp (ISO 8601, UTC), as the
-    /// preparation found it; none for tile sets prepared before 0.2 or from extracts without one.
+    /// preparation found it; none for extracts without one.
     pub data_date: Option<String>,
-    /// Ids of the sources the tile set holds ([`birdokulo_map_format::source`]), OpenStreetMap first; empty for
-    /// tile sets prepared before 0.2.
+    /// Ids of the sources the tile set holds ([`birdokulo_map_format::source`]), OpenStreetMap first.
     pub sources: Vec<String>,
 }
 
@@ -75,8 +74,6 @@ impl TileSetMeta {
             let Value::Array(list) = v else { return Err(bad("sources", "an array")) };
             for item in list {
                 match item {
-                    // Before 0.2: the attribution texts; they carry no id.
-                    Value::String(_) => {}
                     Value::Object(m) => match m.iter().find(|(k, _)| k == "id").map(|(_, v)| v) {
                         Some(Value::String(id)) => meta.sources.push(id.clone()),
                         _ => return Err(bad("sources[].id", "a string")),
@@ -118,7 +115,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_new_and_old_meta() {
+    fn reads_meta() {
         let new = r#"{"format": "birdokulo-map-tiles", "version": 8, "maxzoom": 14,
             "bounds": [5.86, 47.27, 15.04, 55.06], "data_date": "2026-12-09T21:14:02Z",
             "sources": [{"id": "osm", "licence": "ODbL-1.0"}, {"id": "terrain-bkg-dgm200"}], "zooms": [{"z": 0}]}"#;
@@ -128,14 +125,12 @@ mod tests {
         assert_eq!(m.data_date.as_deref(), Some("2026-12-09T21:14:02Z"));
         assert_eq!(m.sources, ["osm", "terrain-bkg-dgm200"]);
         assert_eq!(m.source_info()[1].1.map(|s| s.licence), Some("DL-DE-BY-2.0"));
-        let old = r#"{"version": 8, "sources": ["Terrain: © GeoBasis-DE / BKG (2026), dl-de/by-2-0"]}"#;
-        let m = TileSetMeta::from_json(old).unwrap();
-        assert!(m.sources.is_empty() && m.data_date.is_none());
         for (bad, msg) in [
             ("[]", "expected an object"),
             (r#"{"bounds": [1, 2, 0, 3]}"#, "bounds"),
             (r#"{"maxzoom": 1.5}"#, "maxzoom"),
             (r#"{"sources": [{"id": 1}]}"#, "sources[].id"),
+            (r#"{"sources": ["Terrain: © GeoBasis-DE / BKG"]}"#, "sources"),
             (r#"{"data_date": 5}"#, "data_date"),
         ] {
             assert!(TileSetMeta::from_json(bad).unwrap_err().contains(msg), "{bad}");

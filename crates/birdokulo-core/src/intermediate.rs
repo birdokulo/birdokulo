@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The intermediate format (spec § 7.2): UTF-8 CSV, header
 //! `source,street,housenumber,postcode,place,district,area,lon,lat`, one address per line, fields in double quotes
-//! where they hold a comma or a quote. Files of the first version, without `area`, are still read.
+//! where they hold a comma or a quote.
 
 use crate::index::Record;
 
 /// The header every file starts with.
 pub const HEADER: &str = "source,street,housenumber,postcode,place,district,area,lon,lat";
-
-/// The header of the first version, without the municipality key.
-const HEADER_1: &str = "source,street,housenumber,postcode,place,district,lon,lat";
 
 /// Why a file could not be read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -70,7 +67,7 @@ pub fn parse(text: &str) -> Result<Vec<Record>, FormatError> {
 /// Checks the first line, so that a reader can go line by line without holding a whole file.
 pub fn header(line: &str) -> Result<(), FormatError> {
     let line = line.trim_start_matches('\u{feff}').trim();
-    if line == HEADER || line == HEADER_1 { Ok(()) } else { Err(FormatError::Header) }
+    if line == HEADER { Ok(()) } else { Err(FormatError::Header) }
 }
 
 /// One line after the header; `number` counts from 1 and names the line in an error. An empty line is none.
@@ -78,11 +75,8 @@ pub fn record(number: usize, line: &str) -> Result<Option<Record>, FormatError> 
     if line.trim().is_empty() {
         return Ok(None);
     }
-    let mut f = fields(line);
+    let f = fields(line);
     let wrong = |what: &str| FormatError::Line(number, what.to_owned());
-    if f.len() == 8 {
-        f.insert(6, String::new());
-    }
     let [source, street, housenumber, postcode, place, district, area, lon, lat] =
         <[String; 9]>::try_from(f).map_err(|f| wrong(&format!("{} fields instead of 9", f.len())))?;
     let lon: f64 = lon.trim().parse().map_err(|_| wrong("lon is not a number"))?;
@@ -100,14 +94,16 @@ mod tests {
     #[test]
     fn lines_and_quotes() {
         let text = format!(
-            "{HEADER}\nbe,\"Weg, Alter\",1,12345,Ort,,13.1,52.1\n\nosm,\"Der \"\"Weg\"\"\",2a,,Ort,Teil,13,52\n"
+            "{HEADER}\nbe,\"Weg, Alter\",1,12345,Ort,,,13.1,52.1\n\nosm,\"Der \"\"Weg\"\"\",2a,,Ort,Teil,,13,52\n"
         );
         let records = parse(&text).unwrap();
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].street, "Weg, Alter");
         assert_eq!(records[1].street, "Der \"Weg\"");
         assert_eq!(parse("a,b\n"), Err(FormatError::Header));
-        assert!(matches!(parse(&format!("{HEADER}\nbe,x,1,,o,,abc,52\n")), Err(FormatError::Line(2, _))));
+        let first = "source,street,housenumber,postcode,place,district,lon,lat";
+        assert_eq!(parse(&format!("{first}\n")), Err(FormatError::Header), "the first version, without area");
+        assert!(matches!(parse(&format!("{HEADER}\nbe,x,1,,o,,,abc,52\n")), Err(FormatError::Line(2, _))));
         let mut records = records;
         records[1].area = "12063080".into();
         let written: String = records.iter().map(|r| line(r) + "\n").collect();

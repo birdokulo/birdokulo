@@ -13,7 +13,7 @@
 //!
 //! | Offset | Size | Header field |
 //! |---|---|---|
-//! | 0 | 4 | magic `BMA1` (`FGA1` before 2026-12-12, still read) |
+//! | 0 | 4 | magic `BMA1` |
 //! | 4 | 2 | archive version (`1`) |
 //! | 6 | 2 | tile format version |
 //! | 8 | 8 | root directory offset |
@@ -34,9 +34,6 @@ use std::collections::HashMap;
 use crate::{Error, TileId};
 
 pub const ARCHIVE_MAGIC: [u8; 4] = *b"BMA1";
-/// The magic of archives written before the rename (birdokulo, until 2026-12-12); still read, until the next tile
-/// format version.
-pub const OLD_ARCHIVE_MAGIC: [u8; 4] = *b"FGA1";
 pub const ARCHIVE_VERSION: u16 = 1;
 pub const ARCHIVE_HEADER_LEN: usize = 64;
 /// Tiles of this zoom and above are found through leaf directories.
@@ -90,7 +87,7 @@ impl Header {
         if bytes.len() < ARCHIVE_HEADER_LEN {
             return Err(Error::Truncated);
         }
-        if bytes[0..4] != ARCHIVE_MAGIC && bytes[0..4] != OLD_ARCHIVE_MAGIC {
+        if bytes[0..4] != ARCHIVE_MAGIC {
             return Err(Error::Magic);
         }
         let u16_at = |i: usize| u16::from_le_bytes([bytes[i], bytes[i + 1]]);
@@ -328,8 +325,8 @@ mod tests {
         }
         assert_eq!(l.order.len(), 4);
         // An archive of tiles this crate cannot read is refused up front.
-        let old = layout(&list, b"{}", crate::MIN_VERSION - 1);
-        assert!(matches!(Archive::from_start(&old.head), Err(Error::Version(v)) if v == crate::MIN_VERSION - 1));
+        let old = layout(&list, b"{}", crate::VERSION - 1);
+        assert!(matches!(Archive::from_start(&old.head), Err(Error::Version(v)) if v == crate::VERSION - 1));
         let mut a = Archive::from_start(&file).unwrap();
         assert_eq!(a.header.tiles, 5);
         let (mo, ml) = a.header.meta;
@@ -353,5 +350,8 @@ mod tests {
         // A directory that the root does not point to is refused.
         assert!(a.add_directory(3, &[0, 0, 0, 0]).is_err());
         assert!(Header::parse(b"FGT1").is_err());
+        let mut renamed = file.clone();
+        renamed[0..4].copy_from_slice(b"FGA1");
+        assert!(matches!(Header::parse(&renamed), Err(Error::Magic)), "the magic from before the rename");
     }
 }

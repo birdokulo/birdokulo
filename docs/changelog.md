@@ -27,7 +27,7 @@ Geocoder:
 - Less memory: under 1.7 GB for Germany after some thousand queries, instead of 2.1 GB – why it grows at all is
   explained in spec § 9.
 - The index file has layout 2, with the municipality key and the date of each source's data
-  (`birdokulo index --date osm=YYYY-MM-DD`). 0.2 reads index files of 0.1; **0.1 does not read those of 0.2.**
+  (`birdokulo index --date osm=YYYY-MM-DD`).
 - Both SDKs' `Geocoder` follow: `complete`, a point and a box, `searchStructured`, `health()`, `data()`, the new
   fields.
 
@@ -47,19 +47,24 @@ Map:
   (`dataDate`, `metaSources`). `birdokulo-map-prep build --lang de` labels with `name:de` where there is one.
 - Styles may extend styles of one's own (`addStyle`) and name a light and dark pair (`setAppearance`); cigno and
   korvo are one.
-- The tile format's version range is explicit: from the next format change on, the engine reads N and N-1; errors
-  name the range.
 - The TypeScript SDK runs under a strict Content Security Policy (`script-src 'self' 'wasm-unsafe-eval'`), with a
   test page checked in CI.
 
 Project:
 
 - `docs/operation.md`: listening for others behind a reverse proxy, a service unit, changing data, memory,
-  logs. `docs/stability.md`: what is public, the rules before 1.0, the release rhythm.
+  logs. `docs/stability.md`: what is public, the rules before 1.0 (no backward compatibility yet), the release
+  rhythm.
+- Licences decided: what other apps embed – the map crates and both SDKs – is MIT, everything else
+  AGPL-3.0-or-later.
 - The data workflow writes the date of each source's data into its index file and the release notes.
 
-Breaking:
+Breaking – data is built again for 0.2:
 
+- Only index layout 2 is read: index files of 0.1 (and `.falgis` files) are refused – run `birdokulo index` again.
+  The intermediate format needs its `area` column.
+- Only tile format 8 with the magic `BMT1`/`BMA1` is read: tile sets from before the rename (`FGT1`/`FGA1`) and
+  `meta.json` files with sources as texts are prepared again with `birdokulo-map-prep`.
 - Flutter: `MapView.onError` now gets a `MapError` for the map itself; tile errors moved to `onTileError`.
 - `MapEngine.create` (Flutter) throws `MapError` and refuses a native library of another ABI major or an older minor.
 
