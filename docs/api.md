@@ -47,3 +47,36 @@ The server logs no queries and connects nowhere. To serve others, put a reverse 
 
 Every result carries `attribution`: what the licences of its sources ask a client to show with it – for
 example `© OpenStreetMap contributors, ODbL 1.0`. Show it wherever the result is shown.
+
+## Shaped like Photon
+
+For clients of [Photon](https://github.com/komoot/photon), birdokulo answers two endpoints in Photon's form (0.2.1),
+so that switching is a change of the base URL. They are not part of `/api/v1` and not in the OpenAPI description;
+`/api` is that path alone (with or without a trailing slash) – `/api/v1/…` stays the API above.
+
+| Method | Path | Takes |
+|---|---|---|
+| GET | `/api?q=…` | `q`, `limit` (1 to 50, default 5), `lat`/`lon` (a focus), `bbox=minLon,minLat,maxLon,maxLat` |
+| GET | `/reverse?lat=…&lon=…` | `lat`, `lon`, `limit`, `radius` in **kilometres**, as Photon has it (default 1, at most 10) |
+
+Every other parameter – `lang`, `osm_tag`, `layer`, `zoom`, `location_bias_scale` … – is accepted and ignored. The
+answer is a GeoJSON `FeatureCollection`: per result a `Feature` with a `Point` (longitude, latitude) and these
+`properties`, each left out where empty:
+
+| Property | From |
+|---|---|
+| `type` | `house` for an address (also a block or an interpolated number) and a named place, `street`, `city` for a place, `district` for a district found by its name |
+| `name` | a named place's name; for `street` the street, for `city`/`district` the place or district |
+| `street`, `housenumber` | the address; a block as `7-9`, a list as `72, 74` |
+| `postcode`, `city`, `district` | the address's postcode, place and district |
+| `state` | the state's German name (`Nordrhein-Westfalen`), from the municipality key |
+| `country`, `countrycode` | `Deutschland`, `DE`, from the municipality key |
+| `osm_key`, `osm_value` | a named place's category (`tourism`, `attraction`); not for addresses and streets |
+| `quality`, `score`, `sources`, `attribution` | birdokulo's own, as in a search result – show `attribution` with the result |
+| `distance` | reverse only: metres from the point |
+
+What differs from Photon: no `osm_id`, `osm_type`, `extent`, `county` or `locality`; `osm_key`/`osm_value` only for
+named places; names in German whatever `lang` says; errors as birdokulo's `{"error": "…"}` with status 422 (or 400 for
+a missing parameter). **OPEN** – written from Photon's documentation and answers as known, not checked against a
+running Photon of the same version: its default `limit` and reverse `radius`, the exact `type` values for every kind of
+object, and the status and body of its errors.

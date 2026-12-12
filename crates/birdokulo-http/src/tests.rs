@@ -99,6 +99,43 @@ async fn reverse_through_the_api() {
 }
 
 #[tokio::test]
+async fn shaped_like_photon() {
+    let router = router(workspace(), true);
+    for uri in [
+        "/api?q=Musterstra%C3%9Fe%207-9%20Musterstadt&limit=2&lang=de",
+        "/api/?q=Musterstra%C3%9Fe%207-9%20Musterstadt",
+    ] {
+        let (status, body) = get(&router, uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(json["type"], "FeatureCollection");
+        let feature = &json["features"][0];
+        assert_eq!(feature["geometry"]["type"], "Point");
+        assert!(feature["geometry"]["coordinates"][0].as_f64().unwrap() > 13.0, "longitude first");
+        let p = &feature["properties"];
+        assert_eq!((p["type"].as_str(), p["street"].as_str()), (Some("house"), Some("Musterstraße")));
+        assert_eq!((p["housenumber"].as_str(), p["city"].as_str()), (Some("7-9"), Some("Musterstadt")));
+        assert_eq!(p["quality"], "block");
+        assert!(p["attribution"].as_array().is_some_and(|a| !a.is_empty()));
+    }
+    let (status, body) = get(&router, "/api?q=Musterstadt").await;
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((status, &json["features"][0]["properties"]["type"]), (StatusCode::OK, &serde_json::json!("city")));
+    let (status, body) = get(&router, "/reverse?lat=52.1001&lon=13.1001&limit=1&radius=0.5").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["features"].as_array().unwrap().len(), 1);
+    assert_eq!(json["features"][0]["properties"]["housenumber"], "1");
+    assert_eq!(json["features"][0]["properties"]["distance"], 0.0);
+    assert_eq!(get(&router, "/api?q=%20").await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    // Still the API under /api/v1, and the web app elsewhere.
+    assert_eq!(get(&router, "/api/v1/health").await.0, StatusCode::OK);
+    assert_eq!(get(&router, "/api/v1/nothing").await.0, StatusCode::NOT_FOUND);
+    // Without the web app too.
+    assert_eq!(get(&super::router(workspace(), false), "/api?q=Musterstadt").await.0, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn the_api_alone() {
     let router = router(workspace(), false);
     assert_eq!(get(&router, "/").await.0, StatusCode::NOT_FOUND);

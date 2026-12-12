@@ -505,7 +505,8 @@ async fn no_web() -> ApiError {
     ApiError(StatusCode::NOT_FOUND, "this server serves the API alone, under /api/v1".into())
 }
 
-/// The router: the API under `/api/v1`, and – with `web` – the web app around it.
+/// The router: the API under `/api/v1`, endpoints shaped like Photon's at `/api` and `/reverse`, and – with `web` –
+/// the web app around them.
 pub fn router(workspace: Workspace, web: bool) -> Router {
     let api = Router::new()
         .route("/openapi.json", get(openapi_json))
@@ -515,7 +516,13 @@ pub fn router(workspace: Workspace, web: bool) -> Router {
         .route("/health", get(health))
         .route("/data", get(data))
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "no such route of the API".into()) });
-    let router = Router::new().nest("/api/v1", api);
+    // Shaped like Photon's (docs/api.md): `/api` is this path alone – `/api/v1/…` is the API above.
+    let router = Router::new()
+        .nest("/api/v1", api)
+        .route("/api", get(photon::search))
+        .route("/api/", get(photon::search))
+        .route("/reverse", get(photon::reverse))
+        .route("/reverse/", get(photon::reverse));
     let router = if web { router.fallback(web_app) } else { router.fallback(no_web) };
     router.with_state(Arc::new(workspace))
 }
@@ -552,5 +559,6 @@ async fn stopped() {
     }
 }
 
+mod photon;
 #[cfg(test)]
 mod tests;

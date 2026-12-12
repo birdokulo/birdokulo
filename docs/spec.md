@@ -234,8 +234,9 @@ Under `/api/v1`, JSON, described in OpenAPI generated from the code (`api/openap
   addresses, and the addresses per state (how many official) – what the server covers. The first call after a start
   reads every address (0.8 s for Germany); later calls answer at once. **0.2.**
 - `GET /api/v1/reverse?lat=…&lon=…&limit=5&radius=1000` – reverse geocoding (§ 5.7). **0.2.1.**
-- Endpoints compatible with Photon (`/api`, GeoJSON) and Nominatim (`/search`, `/reverse`) – after v0.1; which
-  parameters exactly: OPEN.
+- Endpoints shaped like Photon's: `GET /api` and `GET /reverse`, GeoJSON with Photon's property names – what they
+  take and what differs: [API](api.md#shaped-like-photon). **0.2.1.** Nominatim's (`/search`, `/reverse`): OPEN – its
+  `/reverse` would clash with Photon's.
 
 A result:
 
@@ -467,7 +468,7 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
 - Whether parser and normalisation become MIT too, for offline apps.
 - Fraction house numbers (`12/1`) vs lists (`72/74`) – check against the data.
 - Target values (§ 9); index size for Berlin/Brandenburg, Germany, Europe, the planet.
-- Photon- and Nominatim-compatible parameters.
+- Nominatim-compatible endpoints; the details of Photon's form marked OPEN in [API](api.md#shaped-like-photon).
 - Ranking among namesakes in one place (road class?); closeness to a given point decides among equally good answers
   since 0.2 – whether it should also outweigh a small difference in score: OPEN.
 - Search as you type: a house number as it is typed (`2` on the way to `27`), and a start of two characters.
