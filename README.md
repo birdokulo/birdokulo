@@ -61,8 +61,6 @@ birdokulo – a bird's eye
 
 *birdokulo* is Esperanto: *birdo* (bird) and *okulo* (eye) – a bird's eye, the view from above that sees every street and every house. Say *bir-do-KU-lo*. On the command line it is `birdokulo`, with `birdo` – Esperanto for bird – as a short alias.
 
-> **OPEN:** the compound *birdokulo* is not yet confirmed by a dictionary (PIV) or a speaker of Esperanto. Do not publish this section until it is.
-
 ## Principles
 
 - **Everything included** – one edition, every feature free; no paid tiers, licence keys or unlocks.
