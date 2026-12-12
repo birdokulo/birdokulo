@@ -211,7 +211,9 @@ class _MapPageState extends State<MapPage> {
         body: Stack(children: [
           Positioned.fill(
               child: MapView(key: _map, http: _http, archivePath: archivePath, tilesUrl: tilesUrl, attribution: _attribution, onEngine: _engineReady,
-                  onError: (e) => setState(() => _error = e))),
+                  onTileError: (e) => setState(() => _error = e),
+                  // A permanent error: this GPU will not draw the map – an app would show something else here.
+                  onError: (e) => setState(() => _error = e.permanent ? 'no map on this GPU: ${e.message}' : 'the map stopped: ${e.message}'))),
           Positioned(right: 64 + safe.right, top: 12 + safe.top, child: ThemePicker(key: _themes, engine: () => _map.currentState?.engine,
               changed: _themeChanged)),
           Positioned(

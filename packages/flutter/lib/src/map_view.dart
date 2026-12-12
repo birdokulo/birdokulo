@@ -2,6 +2,7 @@
 // The map widget of the birdokulo map engine: draws with the engine (dart:ffi) on demand, fetches tiles from an
 // archive on disk or a tile server, and turns drag, scroll, pinch, twist and double tap into pan, zoom, rotation and
 // tilt. Buttons at the top right: 2D/3D, a compass that turns the map back to north, and one that looks straight down.
+// With `twoD` (or `set2d`) the map is flat with north up: no turning or tilting, and the buttons are left out.
 
 import 'dart:async';
 import 'dart:convert';
@@ -17,6 +18,9 @@ import 'package:flutter/services.dart';
 import 'engine.dart';
 
 /// The map: draws with the engine on demand, fetches tiles, handles drag, scroll, pinch and double tap.
+///
+/// When the GPU cannot draw the map, [onError] gets a [MapError] (at the start: no adapter, limits, device – show
+/// something else; later: the device was lost) and the widget shows only its background.
 class MapView extends StatefulWidget {
   final HttpClient http;
   /// The tile archive (`.bmap`) to read straight from disk; when null, tiles come from [tilesUrl].
@@ -25,10 +29,21 @@ class MapView extends StatefulWidget {
   final String tilesUrl;
   /// Set to what the drawn map needs named.
   final ValueNotifier<String>? attribution;
+  /// Set to the sources of what the drawn map shows, as data (id, licence, link, text).
+  final ValueNotifier<List<MapSource>>? sources;
   /// Called once the engine exists (to apply a theme, say).
   final VoidCallback? onEngine;
+  /// Called when the map cannot draw: the GPU will not (no adapter, limits, device) or no longer does (device lost).
+  final void Function(MapError)? onError;
   /// Called when the tiles cannot be read.
-  final void Function(String)? onError;
+  final void Function(String)? onTileError;
+  /// Called after a frame that shows another view, with the view revision: project your own things again
+  /// ([MapViewState.project]); [MapViewState.viewChanges] is the same as a stream.
+  final void Function(int revision)? onViewChange;
+  /// A flat map from the start: footprints, flat terrain, north up, no turning or tilting.
+  final bool twoD;
+  /// The zoom levels allowed (within 0 to 22; default 2 to 19).
+  final (double, double)? zoomRange;
 
   const MapView(
       {super.key,
@@ -36,8 +51,13 @@ class MapView extends StatefulWidget {
       this.archivePath,
       this.tilesUrl = 'http://127.0.0.1:18098',
       this.attribution,
+      this.sources,
       this.onEngine,
-      this.onError});
+      this.onError,
+      this.onTileError,
+      this.onViewChange,
+      this.twoD = false,
+      this.zoomRange});
 
   @override
   State<MapView> createState() => MapViewState();
@@ -64,6 +84,45 @@ class MapViewState extends State<MapView> {
   bool _footprints = false;
   /// Turns the camera smoothly to a pitch and bearing (reset, north).
   Timer? _turn;
+  /// Flat, north up, no turning or tilting (the engine's 2D).
+  bool _twoD = false;
+  /// The view revision of the last frame shown.
+  int _revision = -1;
+  /// The map cannot draw (reported once through onError).
+  bool _failed = false;
+  final StreamController<int> _viewChanges = StreamController<int>.broadcast();
+
+  /// The view revision after every frame that shows another view: project your own things again.
+  Stream<int> get viewChanges => _viewChanges.stream;
+
+  /// Points (lon, lat in degrees) to logical pixels in the widget, at the ground's height where known; null behind
+  /// the camera. As the last frame drew them.
+  List<Offset?> project(List<(double, double)> points) => [
+        for (final p in _engine?.project(points) ?? List<(double, double)?>.filled(points.length, null))
+          p == null ? null : Offset(p.$1, p.$2),
+      ];
+
+  /// Logical pixels in the widget to the ground under them (lon, lat); null above the horizon.
+  List<(double, double)?> unproject(List<Offset> points) =>
+      _engine?.unproject([for (final p in points) (p.dx, p.dy)]) ?? List.filled(points.length, null);
+
+  /// Shows the box (degrees) as large as it fits, `padding` logical pixels from the edges.
+  void fitBounds(double west, double south, double east, double north, {double padding = 0}) {
+    _engine?.fitBounds(west, south, east, north, padding: padding);
+    _schedule();
+  }
+
+  /// 2D: flat, north up, no turning or tilting; false: free, 3D.
+  void set2d(bool on) {
+    final engine = _engine;
+    if (engine == null) return;
+    _turn?.cancel();
+    setState(() {
+      _twoD = engine.set2d(on);
+      _footprints = _twoD;
+    });
+    _schedule();
+  }
 
   String get statsLine => _status;
   MapEngine? get engine => _engine;
@@ -74,6 +133,7 @@ class MapViewState extends State<MapView> {
   @override
   void dispose() {
     _turn?.cancel();
+    unawaited(_viewChanges.close());
     _archive?.then((a) => a.close(), onError: (_) {});
     _engine?.dispose();
     _image?.dispose();
@@ -146,11 +206,24 @@ class MapViewState extends State<MapView> {
   void _ensureEngine(Size size, double ratio) {
     final w = (size.width * ratio).round(), h = (size.height * ratio).round();
     if (w <= 0 || h <= 0) return;
+    if (_failed) return;
     if (_engine == null) {
-      _engine = MapEngine.create(w, h, ratio);
-      _status = _engine == null ? 'no GPU adapter' : _engine!.adapter;
+      try {
+        _engine = MapEngine.create(w, h, ratio);
+      } on MapError catch (e) {
+        _fail(e);
+        return;
+      }
+      final engine = _engine!;
+      _status = engine.adapter;
+      final range = widget.zoomRange;
+      if (range != null) engine.setZoomRange(range.$1, range.$2);
+      if (widget.twoD) {
+        _twoD = engine.set2d(true);
+        _footprints = _twoD;
+      }
       unawaited(_loadMeta());
-      if (_engine != null) widget.onEngine?.call();
+      widget.onEngine?.call();
     } else if (_engine!.width != w || _engine!.height != h || _ratio != ratio) {
       _engine!.resize(w, h, ratio);
     }
@@ -159,7 +232,16 @@ class MapViewState extends State<MapView> {
     _schedule();
   }
 
+  /// The map cannot draw: tell the host once, and draw no more.
+  void _fail(MapError e) {
+    if (_failed) return;
+    _failed = true;
+    if (mounted) setState(() => _status = '');
+    widget.onError?.call(e);
+  }
+
   void _schedule() {
+    if (_failed) return;
     if (_drawing) {
       _again = true;
       return;
@@ -181,6 +263,12 @@ class MapViewState extends State<MapView> {
     _drawing = true;
     final watch = Stopwatch()..start();
     final pixels = engine.render();
+    final error = engine.error;
+    if (error != null && error.kind != MapErrorKind.frame) {
+      _drawing = false;
+      _fail(error);
+      return;
+    }
     if (pixels != null) {
       final buffer = await ui.ImmutableBuffer.fromUint8List(pixels);
       final descriptor = ui.ImageDescriptor.raw(buffer,
@@ -207,6 +295,17 @@ class MapViewState extends State<MapView> {
         });
         final a = widget.attribution;
         if (a != null) a.value = engine.attributionNow;
+        final sources = widget.sources;
+        if (sources != null) {
+          final now = engine.sources;
+          if (now.map((s) => s.id).join(',') != sources.value.map((s) => s.id).join(',')) sources.value = now;
+        }
+        final revision = engine.viewRevision;
+        if (revision != _revision) {
+          _revision = revision;
+          widget.onViewChange?.call(revision);
+          _viewChanges.add(revision);
+        }
       }
       old?.dispose();
     }
@@ -220,19 +319,17 @@ class MapViewState extends State<MapView> {
     }
   }
 
-  /// Reads the tile set's meta.json and limits requests to its bounds, so no tile outside the data is fetched.
+  /// Hands the tile set's meta.json to the engine: requests stay within its bounds (no tile outside the data is
+  /// fetched), and its data date and sources become known ([MapEngine.dataDate], [MapEngine.metaSources]).
   Future<void> _loadMeta() async {
     final archive = widget.archivePath;
     if (archive != null) {
       _archive = TileArchive.open(archive);
       try {
-        final bounds = (await (await _archive!).meta())['bounds'];
-        if (bounds is List && bounds.length == 4) {
-          final b = bounds.map((v) => (v as num).toDouble()).toList();
-          _engine?.setBounds(b[0], b[1], b[2], b[3]);
-        }
+        final why = _engine?.setMeta(await (await _archive!).metaText());
+        if (why != null) widget.onTileError?.call('tile archive: $why');
       } on Object catch (e) {
-        widget.onError?.call('tile archive: $e');
+        widget.onTileError?.call('tile archive: $e');
       }
       _schedule();
       return;
@@ -241,12 +338,9 @@ class MapViewState extends State<MapView> {
       final response = await (await widget.http.getUrl(Uri.parse('${widget.tilesUrl}/meta.json'))).close();
       final body = await response.transform(utf8.decoder).join();
       if (response.statusCode != 200) return;
-      final bounds = (jsonDecode(body) as Map<String, dynamic>)['bounds'];
-      if (bounds is List && bounds.length == 4) {
-        final b = bounds.map((v) => (v as num).toDouble()).toList();
-        _engine?.setBounds(b[0], b[1], b[2], b[3]);
-        _schedule();
-      }
+      final why = _engine?.setMeta(body);
+      if (why != null) widget.onTileError?.call('tile server: $why');
+      _schedule();
     } on Object catch (_) {
       // Without meta.json the map still works; tiles outside the data simply come back as 404.
     }
@@ -337,11 +431,13 @@ class MapViewState extends State<MapView> {
             final d0 = (b0 - a0).distance, d = (b - a).distance;
             final mid = (a + b) / 2;
             if (d0 > 0 && d > 0) engine.zoomAround(log(d / d0) / ln2, mid.dx, mid.dy);
-            final turn = (b - a).direction - (b0 - a0).direction;
-            engine.rotateTilt(-turn * 180 / pi, 0);
-            final (dyA, dyB) = (a.dy - a0.dy, b.dy - b0.dy);
-            if (dyA.sign == dyB.sign && (d - d0).abs() < 2) engine.rotateTilt(0, -(dyA + dyB) * 0.25);
-          } else if (_turning) {
+            if (!_twoD) {
+              final turn = (b - a).direction - (b0 - a0).direction;
+              engine.rotateTilt(-turn * 180 / pi, 0);
+              final (dyA, dyB) = (a.dy - a0.dy, b.dy - b0.dy);
+              if (dyA.sign == dyB.sign && (d - d0).abs() < 2) engine.rotateTilt(0, -(dyA + dyB) * 0.25);
+            }
+          } else if (_turning && !_twoD) {
             _pointers[e.pointer] = e.localPosition;
             engine.rotateTilt(e.delta.dx * 0.3, -e.delta.dy * 0.3);
           } else {
@@ -363,7 +459,7 @@ class MapViewState extends State<MapView> {
         },
         onPointerPanZoomUpdate: (e) {
           _engine?.pan(e.panDelta.dx, e.panDelta.dy);
-          if (e.rotation != _lastRotation) {
+          if (e.rotation != _lastRotation && !_twoD) {
             _engine?.rotateTilt(-(e.rotation - _lastRotation) * 180 / pi, 0);
             _lastRotation = e.rotation;
           }
@@ -386,7 +482,7 @@ class MapViewState extends State<MapView> {
                   : RawImage(image: _image, fit: BoxFit.fill, filterQuality: FilterQuality.none),
             ),
             // Below the status bar and beside the camera on phones (the view's safe area).
-            Positioned(
+            if (!_twoD) Positioned(
               right: 12 + MediaQuery.paddingOf(context).right,
               top: 12 + MediaQuery.paddingOf(context).top,
               child: Column(children: [

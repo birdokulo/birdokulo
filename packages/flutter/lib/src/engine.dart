@@ -108,6 +108,51 @@ external double _mapSetTerrain(Pointer<Void> a0, double a1);
 @Native<Int32 Function(Pointer<Void>, Int32)>(symbol: 'birdokulo_map_set_footprints')
 external int _mapSetFootprints(Pointer<Void> a0, int a1);
 
+@Native<Uint32 Function()>(symbol: 'birdokulo_map_abi_version')
+external int _mapAbiVersion();
+
+@Native<Uint32 Function(Pointer<Void>)>(symbol: 'birdokulo_map_error')
+external int _mapError(Pointer<Void> a0);
+
+@Native<Pointer<Uint8> Function(Pointer<Void>)>(symbol: 'birdokulo_map_error_text')
+external Pointer<Uint8> _mapErrorText(Pointer<Void> a0);
+
+@Native<Uint64 Function(Pointer<Void>)>(symbol: 'birdokulo_map_view_revision')
+external int _mapViewRevision(Pointer<Void> a0);
+
+@Native<Pointer<Double> Function(Pointer<Void>, Size)>(symbol: 'birdokulo_map_points')
+external Pointer<Double> _mapPoints(Pointer<Void> a0, int a1);
+
+@Native<Size Function(Pointer<Void>, Pointer<Double>, Size, Pointer<Double>)>(symbol: 'birdokulo_map_project')
+external int _mapProject(Pointer<Void> a0, Pointer<Double> a1, int a2, Pointer<Double> a3);
+
+@Native<Size Function(Pointer<Void>, Pointer<Double>, Size, Pointer<Double>)>(symbol: 'birdokulo_map_unproject')
+external int _mapUnproject(Pointer<Void> a0, Pointer<Double> a1, int a2, Pointer<Double> a3);
+
+@Native<Double Function(Pointer<Void>, Double, Double, Double, Double, Double)>(symbol: 'birdokulo_map_fit_bounds')
+external double _mapFitBounds(Pointer<Void> a0, double a1, double a2, double a3, double a4, double a5);
+
+@Native<Void Function(Pointer<Void>, Double, Double)>(symbol: 'birdokulo_map_set_zoom_range')
+external void _mapSetZoomRange(Pointer<Void> a0, double a1, double a2);
+
+@Native<Int32 Function(Pointer<Void>, Int32)>(symbol: 'birdokulo_map_set_2d')
+external int _mapSet2d(Pointer<Void> a0, int a1);
+
+@Native<Pointer<Uint8> Function(Pointer<Void>)>(symbol: 'birdokulo_map_sources')
+external Pointer<Uint8> _mapSources(Pointer<Void> a0);
+
+@Native<Int32 Function(Pointer<Void>, Pointer<Uint8>, Size)>(symbol: 'birdokulo_map_set_meta')
+external int _mapSetMeta(Pointer<Void> a0, Pointer<Uint8> a1, int a2);
+
+@Native<Pointer<Uint8> Function(Pointer<Void>, Uint32)>(symbol: 'birdokulo_map_meta_text')
+external Pointer<Uint8> _mapMetaText(Pointer<Void> a0, int a1);
+
+@Native<Int32 Function(Pointer<Void>, Pointer<Uint8>, Size)>(symbol: 'birdokulo_map_add_style')
+external int _mapAddStyle(Pointer<Void> a0, Pointer<Uint8> a1, int a2);
+
+@Native<Int32 Function(Pointer<Void>, Int32)>(symbol: 'birdokulo_map_set_appearance')
+external int _mapSetAppearance(Pointer<Void> a0, int a1);
+
 @Native<Uint32 Function()>(symbol: 'birdokulo_archive_first_fetch')
 external int _archiveFirstFetch();
 
@@ -136,6 +181,63 @@ String _cString(Pointer<Uint8> p) {
   return utf8.decode(p.asTypedList(n));
 }
 
+/// Why the map cannot draw, as the engine says (codes as in the C ABI).
+enum MapErrorKind {
+  /// No GPU adapter.
+  noAdapter,
+  /// The GPU offers less than the engine needs; the message names the limit.
+  limits,
+  /// The GPU would not create a device.
+  device,
+  /// The device was lost while the map ran: the map draws nothing more; a new one may work.
+  deviceLost,
+  /// A frame could not be drawn or read back.
+  frame,
+}
+
+/// Why the map cannot draw. With [permanent] set (no adapter, limits, device) this GPU will not draw the map: show
+/// something else (a static image, a list) instead of trying again – docs/map.md, "When the GPU cannot draw".
+class MapError implements Exception {
+  final MapErrorKind kind;
+  /// 1 no adapter … 5 frame, as `birdokulo_map_error` returns it.
+  final int code;
+  final String message;
+
+  const MapError(this.kind, this.code, this.message);
+
+  bool get permanent => kind == MapErrorKind.noAdapter || kind == MapErrorKind.limits || kind == MapErrorKind.device;
+
+  static MapError? _of(int code, String message) =>
+      code >= 1 && code <= MapErrorKind.values.length ? MapError(MapErrorKind.values[code - 1], code, message) : null;
+
+  @override
+  String toString() => 'MapError(${kind.name}): $message';
+}
+
+/// A source of the map's data, for the attribution: a stable id (`osm`, `lod2-by` …), its licence (an SPDX id where
+/// there is one; empty where the terms are still to be checked), a link (OpenStreetMap: its copyright page; others:
+/// the licence text) and the text to show.
+class MapSource {
+  final String id;
+  final String licence;
+  final String url;
+  final String text;
+
+  const MapSource(this.id, this.licence, this.url, this.text);
+
+  static List<MapSource> _lines(String lines) => [
+        for (final line in lines.split('\n'))
+          if (line.isNotEmpty)
+            switch (line.split('\t')) {
+              [final id, final licence, final url, final text] => MapSource(id, licence, url, text),
+              final parts => MapSource(parts.first, '', '', ''),
+            },
+      ];
+
+  @override
+  String toString() => text.isEmpty ? id : text;
+}
+
 /// The engine: one map, drawn offscreen by the Rust core.
 class MapEngine {
 
@@ -145,10 +247,103 @@ class MapEngine {
 
   MapEngine._(this._map, this.width, this.height);
 
-  /// Null if there is no GPU.
-  static MapEngine? create(int width, int height, double pixelRatio, {int maxZoom = 14}) {
+  /// The C ABI version this binding is written for; [create] refuses a library of another major version or an
+  /// older minor one.
+  static const abiMajor = 1, abiMinor = 1;
+
+  /// The library's C ABI version as (major, minor).
+  static (int, int) get abiVersion {
+    final v = _mapAbiVersion();
+    return (v >> 16, v & 0xffff);
+  }
+
+  /// A map of `width` × `height` physical pixels. Throws a [MapError] if the GPU cannot draw it.
+  static MapEngine create(int width, int height, double pixelRatio, {int maxZoom = 14}) {
+    final (major, minor) = abiVersion;
+    if (major != abiMajor || minor < abiMinor) {
+      throw MapError(MapErrorKind.device, 3, 'the native library has C ABI $major.$minor, this package needs $abiMajor.$abiMinor');
+    }
     final p = _mapNew(width, height, pixelRatio, maxZoom);
-    return p.address == 0 ? null : MapEngine._(p, width, height);
+    if (p.address != 0) return MapEngine._(p, width, height);
+    final none = Pointer<Void>.fromAddress(0);
+    throw MapError._of(_mapError(none), _cString(_mapErrorText(none))) ??
+        const MapError(MapErrorKind.noAdapter, 1, 'no GPU adapter');
+  }
+
+  /// Why the map cannot draw any more (device lost, frame failed), or null.
+  MapError? get error => MapError._of(_mapError(_map), _cString(_mapErrorText(_map)));
+
+  /// Grows whenever the view changes (centre, zoom, pitch, bearing, size, the ground's height): project again.
+  int get viewRevision => _mapViewRevision(_map);
+
+  /// Points (lon, lat in degrees) to the screen (logical pixels), at the ground's height where the loaded tiles have
+  /// terrain; null for a point behind the camera.
+  List<(double, double)?> project(List<(double, double)> points) =>
+      _points(points, (inp, n, out) => _mapProject(_map, inp, n, out));
+
+  /// Screen points (logical pixels) to the ground under them (lon, lat); null above the horizon.
+  List<(double, double)?> unproject(List<(double, double)> points) =>
+      _points(points, (inp, n, out) => _mapUnproject(_map, inp, n, out));
+
+  List<(double, double)?> _points(List<(double, double)> points, int Function(Pointer<Double>, int, Pointer<Double>) f) {
+    if (points.isEmpty) return const [];
+    // The library's own buffer (no allocator needed here): the points go in and come back in place.
+    final buf = _mapPoints(_map, points.length);
+    final view = buf.asTypedList(points.length * 2);
+    for (var i = 0; i < points.length; i++) {
+      view[i * 2] = points[i].$1;
+      view[i * 2 + 1] = points[i].$2;
+    }
+    f(buf, points.length, buf);
+    return [
+      for (var i = 0; i < points.length; i++)
+        view[i * 2].isNaN || view[i * 2 + 1].isNaN ? null : (view[i * 2], view[i * 2 + 1]),
+    ];
+  }
+
+  /// Shows the box (degrees) as large as it fits, `padding` logical pixels from the edges, at the current pitch and
+  /// bearing; returns the zoom.
+  double fitBounds(double west, double south, double east, double north, {double padding = 0}) =>
+      _mapFitBounds(_map, west, south, east, north, padding);
+
+  /// The zoom levels allowed (within 0 to 22; default 2 to 19).
+  void setZoomRange(double min, double max) => _mapSetZoomRange(_map, min, max);
+  ({double min, double max}) get zoomRange => (min: _mapView(_map, 5), max: _mapView(_map, 6));
+
+  /// 2D: footprints, flat terrain, north up, turning and tilting locked; false: free, 3D. Returns the setting.
+  bool set2d(bool on) => _mapSet2d(_map, on ? 1 : 0) != 0;
+  bool get is2d => _mapView(_map, 7) != 0;
+
+  /// The sources of what the last frame showed, OpenStreetMap first.
+  List<MapSource> get sources => MapSource._lines(_cString(_mapSources(_map)));
+
+  /// Reads the tile set's meta.json: bounds (no tile outside is fetched), data date, sources. Returns null, or why
+  /// it is invalid.
+  String? setMeta(String json) =>
+      _withBytes(utf8.encode(json), (p, n) => _mapSetMeta(_map, p, n) == 0 ? null : _cString(_mapMetaText(_map, 2)));
+
+  /// When the tile set's data was taken (ISO 8601), if its meta.json says.
+  String? get dataDate {
+    final d = _cString(_mapMetaText(_map, 0));
+    return d.isEmpty ? null : d;
+  }
+
+  /// The sources the tile set's meta.json names.
+  List<MapSource> get metaSources => MapSource._lines(_cString(_mapMetaText(_map, 1)));
+
+  /// Adds a style of one's own (JSON with an `id`) for later styles to extend and [setTheme] to find. Returns null,
+  /// or why it is invalid.
+  String? addStyle(String json) =>
+      _withBytes(utf8.encode(json), (p, n) => _mapAddStyle(_map, p, n) == 0 ? null : _cString(_mapThemeError(_map)));
+
+  /// Light or dark appearance (the platform's brightness, say): switches to that member of the current theme's
+  /// pair. Returns whether the theme changed.
+  bool setAppearance(bool dark) => _mapSetAppearance(_map, dark ? 1 : 0) == 1;
+
+  /// Ids of the light and the dark member of the current theme's pair, or null.
+  (String, String)? get themePair {
+    final (light, dark) = (_cString(_mapThemeText(_map, 2)), _cString(_mapThemeText(_map, 3)));
+    return light.isEmpty ? null : (light, dark);
   }
 
   static String get attribution => _cString(_mapAttribution());
@@ -219,11 +414,11 @@ class MapEngine {
       if (line.contains('\t')) (line.split('\t')[0], line.split('\t')[1]),
   ];
 
-  /// Switches to a built-in theme; false if there is no such id.
+  /// Switches to a built-in theme or a style added with [addStyle]; false if there is no such id.
   bool setTheme(String id) => _withBytes(utf8.encode(id), terminate: true, (p, _) => _mapSetTheme(_map, p) == 0);
 
-  /// Loads a style (JSON, format in docs/map.md) and switches to it. Returns null, or why the
-  /// style is invalid (the map then keeps its theme).
+  /// Loads a style (JSON, format in docs/map.md; `extends` may name a style added before) and switches to it.
+  /// Returns null, or why the style is invalid (the map then keeps its theme).
   String? loadTheme(String json) =>
       _withBytes(utf8.encode(json), (p, n) => _mapLoadTheme(_map, p, n) == 0 ? null : _cString(_mapThemeError(_map)));
 
@@ -318,12 +513,14 @@ class TileArchive {
     return done;
   }
 
-  /// The archive's meta.json.
-  Future<Map<String, dynamic>> meta() async {
+  /// The archive's meta.json, as text (for [MapEngine.setMeta]).
+  Future<String> metaText() async {
     _archiveMeta(_index, _out);
-    final bytes = await _read(_out[0], _out[1]);
-    return jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+    return utf8.decode(await _read(_out[0], _out[1]));
   }
+
+  /// The archive's meta.json.
+  Future<Map<String, dynamic>> meta() async => jsonDecode(await metaText()) as Map<String, dynamic>;
 
   /// The tile's bytes, or null if the archive has none.
   Future<Uint8List?> tile(int z, int x, int y) async {
