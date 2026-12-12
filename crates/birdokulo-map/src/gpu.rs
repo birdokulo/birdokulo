@@ -54,6 +54,13 @@ pub struct GpuTile {
     pub terrain: Option<TerrainGrid>,
     relief: Option<Vec<u8>>,
     pub last_used: u64,
+    /// Distance along its line of every line vertex (tile units, `f32`): the second vertex stream of lines, for
+    /// dashes (`dash.rs`).
+    along: Option<wgpu::Buffer>,
+    /// Heights of the buildings per cell, for labels they hide (`occlusion.rs`).
+    pub roofs: Option<crate::occlusion::Roofs>,
+    /// Bytes the tile holds: its GPU buffers and the CPU copies of labels, terrain and roofs (an estimate).
+    pub bytes: u64,
 }
 
 /// One tile to draw: its matrix (tile units and metres to clip space, column-major), the part of it to draw (tile
@@ -349,17 +356,39 @@ impl Gpu {
                 attributes: &wgpu::vertex_attr_array![0 => Sint16x2, 1 => Uint16x2],
             },
         );
-        let line = pipeline(
-            "birdokulo-map line",
-            &map_layout,
-            "vs_line",
-            "fs_ground",
-            wgpu::VertexBufferLayout {
-                array_stride: LINE_VERTEX_LEN as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Sint16x2, 1 => Sint8x4],
+        // Lines read two streams: the tile's vertices and their distances along the line (for dashes).
+        let line = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("birdokulo-map line"),
+            layout: Some(&map_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_line"),
+                compilation_options: Default::default(),
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: LINE_VERTEX_LEN as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Sint16x2, 1 => Sint8x4],
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: 4,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![2 => Float32],
+                    }),
+                ],
             },
-        );
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(laid.clone()),
+            multisample: wgpu::MultisampleState { count: SAMPLE_COUNT, ..Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_ground"),
+                compilation_options: Default::default(),
+                targets: &target,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let building = pipeline(
             "birdokulo-map building",
             &map_layout,
@@ -524,13 +553,51 @@ impl Gpu {
             })
         };
         let n = |range: &std::ops::Range<usize>| (range.len() / view.index_len) as u32;
+        let along =
+            crate::dash::along(&bytes[view.line_vertices.clone()], &bytes[view.line_indices.clone()], view.index_len);
+        let roofs = crate::occlusion::Roofs::from_buildings(
+            &bytes[view.building_vertices.clone()],
+            &bytes[view.building_indices.clone()],
+            view.index_len,
+        );
         let edges = crate::edges::outline(
             &bytes[view.building_vertices.clone()],
             &bytes[view.building_indices.clone()],
             view.index_len,
             units_per_metre(view.id) as f32,
         );
+        let labels_bytes: usize = view.labels.iter().map(|l| std::mem::size_of_val(l) + l.name.len()).sum::<usize>()
+            + view
+                .line_labels
+                .iter()
+                .map(|l| std::mem::size_of_val(l) + l.name.len() + l.points.len() * 4)
+                .sum::<usize>();
+        let tile_bytes = [
+            &view.fill_vertices,
+            &view.fill_indices,
+            &view.line_vertices,
+            &view.line_indices,
+            &view.building_vertices,
+            &view.building_indices,
+        ]
+        .iter()
+        .map(|r| r.len() as u64)
+        .sum::<u64>()
+            + edges.len() as u64 * 4
+            + along.len() as u64 * 4
+            + labels_bytes as u64
+            + if view.terrain.is_some() { RELIEF_LEN + (TERRAIN_SIZE * TERRAIN_SIZE * 8) as u64 } else { 0 }
+            + roofs.as_ref().map_or(0, |r| r.bytes());
         GpuTile {
+            bytes: tile_bytes,
+            along: (!along.is_empty()).then(|| {
+                self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("line distances"),
+                    contents: &along.iter().flat_map(|d| d.to_le_bytes()).collect::<Vec<u8>>(),
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+            }),
+            roofs,
             edge_indices: (!edges.is_empty()).then(|| {
                 self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("edge indices"),
@@ -760,9 +827,12 @@ impl Gpu {
             for line_pass in 0..2u64 {
                 for (i, d) in draws.iter().enumerate() {
                     let Some(t) = tile(d.id) else { continue };
-                    let (Some(v), Some(ix)) = (&t.line_vertices, &t.line_indices) else { continue };
+                    let (Some(v), Some(ix), Some(along)) = (&t.line_vertices, &t.line_indices, &t.along) else {
+                        continue;
+                    };
                     pass.set_bind_group(1, &self.tile_group, &offsets(i, line_pass));
                     pass.set_vertex_buffer(0, v.slice(..));
+                    pass.set_vertex_buffer(1, along.slice(..));
                     pass.set_index_buffer(ix.slice(..), t.index_format);
                     pass.draw_indexed(0..t.line_count, 0, 0..1);
                     calls += 1;
@@ -815,6 +885,28 @@ impl Gpu {
             t.start_read();
         }
         calls
+    }
+
+    /// The format the map draws into.
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.format
+    }
+
+    /// Bytes of what the map holds whatever it shows (an estimate from the sizes): attachments, shadow map, glyph
+    /// atlas texture, uniform and text buffers, the ground mesh.
+    pub fn fixed_bytes(&self) -> u64 {
+        let (w, h) = (self.size.0 as u64, self.size.1 as u64);
+        let texel = self.format.block_copy_size(None).unwrap_or(4) as u64;
+        let side = SHADOW_SIZE.min(self.device.limits().max_texture_dimension_2d) as u64;
+        w * h * SAMPLE_COUNT as u64 * (texel + 4)
+            + side * side * 4
+            + (ATLAS_SIZE as u64).pow(2) * 4
+            + self.tile_capacity * (TILE_UNIFORM_STRIDE + RELIEF_STRIDE)
+            + self.text_capacity
+            + GLOBALS_LEN
+            + (crate::style::SLOTS * 48) as u64
+            + self.ground_vertices.size()
+            + self.ground_indices.size()
     }
 
     /// GPU milliseconds of the last frame whose timestamps came back.

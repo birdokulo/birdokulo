@@ -4,7 +4,8 @@
 //! (environment: `BIRDOKULO_PITCH`, `BIRDOKULO_BEARING`, `BIRDOKULO_THEME`, `BIRDOKULO_TERRAIN` exaggeration)
 //! (tiles read from disk here; the apps fetch them over HTTP). Prints frame times. `BIRDOKULO_PITCH` and
 //! `BIRDOKULO_BEARING` (degrees) tilt and turn the view; `BIRDOKULO_THEME` picks a built-in theme (`cigno`,
-//! `korvo`, `amtlich`) or names a style file (`*.json`).
+//! `korvo`, `amtlich`) or names a style file (`*.json`). `BIRDOKULO_OCCLUSION=0` draws labels hidden behind
+//! buildings and hills too.
 
 use std::fs;
 use std::path::PathBuf;
@@ -39,6 +40,9 @@ fn main() -> Result<(), String> {
         eprintln!("theme: {}", theme.name());
         map.set_theme(theme);
     }
+    if std::env::var("BIRDOKULO_OCCLUSION").as_deref() == Ok("0") {
+        map.set_label_occlusion(false);
+    }
     if args.get(8).is_some() {
         map.set_marker(Some((lon, lat)));
     }
@@ -65,6 +69,8 @@ fn main() -> Result<(), String> {
         times.push((target.frame_ms, map.stats().cpu_ms));
     }
     times.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (hidden, label_ms) = map.occlusion_stats();
+    eprintln!("labels hidden by buildings or hills: {hidden}; label placement {label_ms:.2} ms");
     let stats = map.stats();
     eprintln!(
         "{loaded} tiles loaded; frame (draw + read back) median {:.2} ms, CPU part {:.2} ms, GPU {}; {} tiles, \

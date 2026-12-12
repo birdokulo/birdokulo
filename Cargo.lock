@@ -235,6 +235,7 @@ version = "0.2.0"
 dependencies = [
  "birdokulo-map-format",
  "fontdue",
+ "miniz_oxide 0.9.1",
  "naga",
  "png",
  "pollster",
