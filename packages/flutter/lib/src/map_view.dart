@@ -44,6 +44,8 @@ class MapView extends StatefulWidget {
   final bool twoD;
   /// The zoom levels allowed (within 0 to 22; default 2 to 19).
   final (double, double)? zoomRange;
+  /// Let the map glide on after a one-finger drag is released (the engine's fling). Off by default.
+  final bool inertia;
 
   const MapView(
       {super.key,
@@ -57,7 +59,8 @@ class MapView extends StatefulWidget {
       this.onTileError,
       this.onViewChange,
       this.twoD = false,
-      this.zoomRange});
+      this.zoomRange,
+      this.inertia = false});
 
   @override
   State<MapView> createState() => MapViewState();
@@ -79,6 +82,8 @@ class MapViewState extends State<MapView> {
   double _lastRotation = 0;
   /// Pointers down (touch, mouse), for turning, tilting and pinching.
   final Map<int, Offset> _pointers = {};
+  /// The velocity of a one-finger drag, for [MapView.inertia].
+  VelocityTracker? _velocity;
   bool _turning = false;
   /// Buildings as flat footprints (2D) instead of bodies (3D).
   bool _footprints = false;
@@ -415,11 +420,26 @@ class MapViewState extends State<MapView> {
       return Listener(
         onPointerDown: (e) {
           _pointers[e.pointer] = e.localPosition;
+          _velocity = widget.inertia && _pointers.length == 1
+              ? (VelocityTracker.withKind(e.kind)..addPosition(e.timeStamp, e.localPosition))
+              : null;
           _turning = e.kind == PointerDeviceKind.mouse &&
               ((e.buttons & kSecondaryMouseButton) != 0 || HardwareKeyboard.instance.isControlPressed);
         },
-        onPointerUp: (e) => _pointers.remove(e.pointer),
-        onPointerCancel: (e) => _pointers.remove(e.pointer),
+        onPointerUp: (e) {
+          final tracker = _velocity;
+          if (tracker != null && _pointers.length == 1 && !_turning) {
+            final v = tracker.getVelocity().pixelsPerSecond;
+            _engine?.fling(v.dx, v.dy);
+            _schedule();
+          }
+          _velocity = null;
+          _pointers.remove(e.pointer);
+        },
+        onPointerCancel: (e) {
+          _velocity = null;
+          _pointers.remove(e.pointer);
+        },
         onPointerMove: (e) {
           final engine = _engine;
           if (engine == null || e.buttons == 0) return;
@@ -442,6 +462,7 @@ class MapViewState extends State<MapView> {
             engine.rotateTilt(e.delta.dx * 0.3, -e.delta.dy * 0.3);
           } else {
             _pointers[e.pointer] = e.localPosition;
+            _velocity?.addPosition(e.timeStamp, e.localPosition);
             engine.pan(e.delta.dx, e.delta.dy);
           }
           _schedule();
