@@ -8,11 +8,43 @@
 //!
 //! All functions must be called from one thread at a time for a given map. Pointers returned stay valid until the
 //! next call on the same map.
+//!
+//! The header is a public interface: [`ABI_MAJOR`] changes when a function changes or goes, [`ABI_MINOR`] when
+//! functions are added (`docs/map.md`, "Using the C ABI directly").
 #![allow(unsafe_code)] // The C ABI needs raw pointers; every use is checked and commented.
 
-use birdokulo_map::format::TileId;
+use std::cell::RefCell;
+use std::ffi::{CString, c_char};
+
+use birdokulo_map::format::{Source, TileId};
 use birdokulo_map::offscreen::{FORMAT, Offscreen, device};
-use birdokulo_map::{Map, Theme};
+use birdokulo_map::{Map, MapError};
+
+/// The ABI's major version: a host built for another major version must not use this library.
+pub const ABI_MAJOR: u32 = 1;
+/// The ABI's minor version: functions added since the first release (0.1: 1.0; 0.2: 1.1).
+pub const ABI_MINOR: u32 = 1;
+
+thread_local! {
+    /// Why the last `birdokulo_map_new` on this thread returned null: code and text.
+    static LAST_ERROR: RefCell<(u32, CString)> = RefCell::new((0, CString::default()));
+}
+
+/// A string for C: NUL bytes inside are dropped.
+fn c_string(text: &str) -> CString {
+    CString::new(text.replace('\0', "")).unwrap_or_default()
+}
+
+/// Sources as lines of `id TAB licence TAB url TAB text`.
+fn source_lines<'a>(sources: impl Iterator<Item = (&'a str, Option<&'a Source>)>) -> String {
+    sources
+        .map(|(id, s)| match s {
+            Some(s) => format!("{}\t{}\t{}\t{}", s.id, s.licence, s.url, s.text),
+            None => format!("{id}\t\t\t"),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 /// The opaque handle the host holds.
 #[derive(Debug)]
@@ -27,6 +59,10 @@ pub struct BirdokuloMap {
     theme_error: std::ffi::CString,
     /// Id or name of the current theme, as last asked for.
     theme_text: std::ffi::CString,
+    /// The last error text or source list asked for.
+    text: CString,
+    /// Why the last `birdokulo_map_set_meta` failed (empty after success).
+    meta_error: CString,
 }
 
 /// Turns the host's pointer back into the map. `None` for null.
@@ -37,10 +73,24 @@ unsafe fn get<'a>(map: *mut BirdokuloMap) -> Option<&'a mut BirdokuloMap> {
     unsafe { map.as_mut() }
 }
 
-/// Creates a map of `width` × `height` physical pixels. Returns null if no GPU adapter is available.
+/// The ABI version: `major << 16 | minor` ([`ABI_MAJOR`], [`ABI_MINOR`]).
+#[unsafe(no_mangle)]
+pub extern "C" fn birdokulo_map_abi_version() -> u32 {
+    (ABI_MAJOR << 16) | ABI_MINOR
+}
+
+/// Creates a map of `width` × `height` physical pixels. Returns null if the GPU cannot draw it:
+/// `birdokulo_map_error(NULL)` and `birdokulo_map_error_text(NULL)` say why.
 #[unsafe(no_mangle)]
 pub extern "C" fn birdokulo_map_new(width: u32, height: u32, pixel_ratio: f64, max_zoom: u8) -> *mut BirdokuloMap {
-    let Ok((dev, queue, adapter)) = device() else { return std::ptr::null_mut() };
+    let (dev, queue, adapter) = match device() {
+        Ok(d) => d,
+        Err(e) => {
+            LAST_ERROR.with(|last| *last.borrow_mut() = (e.code(), c_string(&e.to_string())));
+            return std::ptr::null_mut();
+        }
+    };
+    LAST_ERROR.with(|last| *last.borrow_mut() = (0, CString::default()));
     let map = Map::new(dev, queue, FORMAT, width, height, pixel_ratio, max_zoom);
     let target = Offscreen::new(map.device(), width, height);
     let adapter = std::ffi::CString::new(adapter.replace('\0', "")).unwrap_or_default();
@@ -55,7 +105,41 @@ pub extern "C" fn birdokulo_map_new(width: u32, height: u32, pixel_ratio: f64, m
         attribution,
         theme_error,
         theme_text: std::ffi::CString::default(),
+        text: CString::default(),
+        meta_error: CString::default(),
     }))
+}
+
+/// Why the map cannot draw: 0 nothing wrong, 1 no GPU adapter, 2 GPU limits too small, 3 no device, 4 device lost,
+/// 5 a frame failed. With `map` null: why the last `birdokulo_map_new` on this thread returned null. 1–3 mean this
+/// GPU will not draw the map (show something else); after 4 or 5 a new map may work.
+///
+/// # Safety
+/// `map` as for every function here (null allowed).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn birdokulo_map_error(map: *mut BirdokuloMap) -> u32 {
+    // SAFETY: see `get`.
+    match unsafe { get(map) } {
+        Some(m) => m.map.error().map_or(0, |e| e.code()),
+        None => LAST_ERROR.with(|last| last.borrow().0),
+    }
+}
+
+/// The error of `birdokulo_map_error` in words, NUL-terminated (empty without one); valid until the next call on
+/// the same map (with `map` null: on the same thread).
+///
+/// # Safety
+/// `map` as for every function here (null allowed).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn birdokulo_map_error_text(map: *mut BirdokuloMap) -> *const c_char {
+    // SAFETY: see `get`.
+    match unsafe { get(map) } {
+        Some(m) => {
+            m.text = c_string(&m.map.error().map(|e: MapError| e.to_string()).unwrap_or_default());
+            m.text.as_ptr()
+        }
+        None => LAST_ERROR.with(|last| last.borrow().1.as_ptr()),
+    }
 }
 
 /// Frees a map. Null is ignored.
@@ -121,7 +205,8 @@ pub unsafe extern "C" fn birdokulo_map_set_view(map: *mut BirdokuloMap, lon: f64
     }
 }
 
-/// Centre and zoom: `what` 0 = longitude, 1 = latitude, 2 = zoom, 3 = pitch, 4 = bearing (degrees).
+/// Centre and zoom: `what` 0 = longitude, 1 = latitude, 2 = zoom, 3 = pitch, 4 = bearing (degrees), 5 = lowest
+/// and 6 = highest zoom allowed, 7 = 1 in 2D.
 ///
 /// # Safety
 /// `map` as for every function here.
@@ -131,7 +216,182 @@ pub unsafe extern "C" fn birdokulo_map_view(map: *mut BirdokuloMap, what: u32) -
     let Some(m) = (unsafe { get(map) }) else { return f64::NAN };
     let (lon, lat, zoom) = m.map.view();
     let (pitch, bearing) = m.map.orientation();
-    [lon, lat, zoom, pitch, bearing].get(what as usize).copied().unwrap_or(f64::NAN)
+    let (min, max) = m.map.zoom_range();
+    let flat = f64::from(u8::from(m.map.is_2d()));
+    [lon, lat, zoom, pitch, bearing, min, max, flat].get(what as usize).copied().unwrap_or(f64::NAN)
+}
+
+/// A number that grows whenever the view changes (centre, zoom, pitch, bearing, size, the ground's height): project
+/// again what is drawn over the map.
+///
+/// # Safety
+/// `map` as for every function here.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn birdokulo_map_view_revision(map: *mut BirdokuloMap) -> u64 {
+    // SAFETY: see `get`.
+    unsafe { get(map) }.map_or(0, |m| m.map.view_revision())
+}
+
+/// Reads `n` points of two doubles at `input`, maps them with `f` and writes `n` points to `out` (which may be
+/// `input`). Returns `n`, or 0 for null pointers.
+///
+/// # Safety
+/// `input` and `out` point to `2 * n` doubles (readable, writable).
+unsafe fn map_points(input: *const f64, n: usize, out: *mut f64, f: impl FnOnce(&[f64]) -> Vec<f64>) -> usize {
+    if input.is_null() || out.is_null() || n == 0 {
+        return 0;
+    }
+    let Some(len) = n.checked_mul(2) else { return 0 };
+    // SAFETY: the caller guarantees `2 * n` readable doubles; copied before `out` (maybe the same memory) is written.
+    let points = unsafe { std::slice::from_raw_parts(input, len) }.to_vec();
+    let result = f(&points);
+    // SAFETY: the caller guarantees `2 * n` writable doubles at `out`; `result` has exactly `2 * n`.
+    unsafe { std::ptr::copy_nonoverlapping(result.as_ptr(), out, len) };
+    n
+}
+
+/// `n` points (`lon, lat` in degrees at `lon_lat`) to the screen (`x, y` in logical pixels at `out`, which may be
+/// `lon_lat`), each at the ground's height where a loaded tile has terrain; NaN behind the camera. Returns `n`.
+///
+/// # Safety
+/// `map` as for every function here; `lon_lat` and `out` point to `2 * n` doubles.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn birdokulo_map_project(
+    map: *mut BirdokuloMap,
+    lon_lat: *const f64,
+    n: usize,
+    out: *mut f64,
+) -> usize {
+    // SAFETY: see `get`.
+    let Some(m) = (unsafe { get(map) }) else { return 0 };
+    // SAFETY: passed on from the caller.
+    unsafe { map_points(lon_lat, n, out, |p| m.map.project(p)) }
+}
+
+/// `n` screen points (`x, y` in logical pixels at `xy`) to the ground under them (`lon, lat` at `out`, which may be
+/// `xy`); NaN above the horizon. Returns `n`.
+///
+/// # Safety
+/// `map` as for every function here; `xy` and `out` point to `2 * n` doubles.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn birdokulo_map_unproject(
+    map: *mut BirdokuloMap,
+    xy: *const f64,
+    n: usize,
+    out: *mut f64,
+) -> usize {
+    // SAFETY: see `get`.
+    let Some(m) = (unsafe { get(map) }) else { return 0 };
+    // SAFETY: passed on from the caller.
+    unsafe { map_points(xy, n, out, |p| m.map.unproject(p)) }
+}
+
+/// Shows the box (degrees) as large as it fits, `padding` logical pixels from the edges, at the current pitch and
+/// bearing. Returns the zoom chosen.
+///
+/// # Safety
+/// `map` as for every function here.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn birdokulo_map_fit_bounds(
+    map: *mut BirdokuloMap,
+    west: f64,
+    south: f64,
+    east: f64,
+    north: f64,
+    padding: f64,
+) -> f64 {
+    // SAFETY: see `get`.
+    unsafe { get(map) }.map_or(f64::NAN, |m| m.map.fit_bounds(west, south, east, north, padding))
+}
+
+/// The zoom levels the camera may take (within 0 to 22; default 2 to 19); `birdokulo_map_view` 5 and 6 give the
+/// range in effect.
+///
+/// # Safety
+/// `map` as for every function here.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn birdokulo_map_set_zoom_range(map: *mut BirdokuloMap, min: f64, max: f64) {
+    // SAFETY: see `get`.
+    if let Some(m) = unsafe { get(map) } {
+        m.map.set_zoom_range(min, max);
+    }
+}
+
+/// 2D (`on` = 1): footprints, flat terrain, straight down with north up, turning and tilting locked; 0: free again,
+/// buildings in 3D. Returns the setting in effect.
+///
+/// # Safety
+/// `map` as for every function here.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn birdokulo_map_set_2d(map: *mut BirdokuloMap, on: i32) -> i32 {
+    // SAFETY: see `get`.
+    unsafe { get(map) }.map_or(0, |m| {
+        m.map.set_2d(on != 0);
+        i32::from(m.map.is_2d())
+    })
+}
+
+/// The sources of what the last frame showed, NUL-terminated: one per line, `id TAB licence TAB url TAB text`,
+/// OpenStreetMap first; valid until the next call.
+///
+/// # Safety
+/// `map` as for every function here.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn birdokulo_map_sources(map: *mut BirdokuloMap) -> *const c_char {
+    // SAFETY: see `get`.
+    let Some(m) = (unsafe { get(map) }) else { return std::ptr::null() };
+    m.text = c_string(&source_lines(m.map.sources().into_iter().map(|s| (s.id, Some(s)))));
+    m.text.as_ptr()
+}
+
+/// Reads the tile set's `meta.json` (`len` bytes of UTF-8): limits tile requests to its bounds, keeps its data date
+/// and sources. Returns 0, or -1 (`birdokulo_map_meta_text(map, 2)` says why).
+///
+/// # Safety
+/// `map` as for every function here; `json` points to `len` readable bytes (it may be the staging buffer).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn birdokulo_map_set_meta(map: *mut BirdokuloMap, json: *const u8, len: usize) -> i32 {
+    // SAFETY: see `get`.
+    let Some(m) = (unsafe { get(map) }) else { return -1 };
+    // SAFETY: passed on from the caller.
+    let result = unsafe { utf8(json, len) }.and_then(|text| m.map.set_meta(&text).map(|_| ()));
+    m.meta_error = c_string(result.as_ref().err().map_or("", String::as_str));
+    if result.is_ok() { 0 } else { -1 }
+}
+
+/// What the last `birdokulo_map_set_meta` read: `what` 0 = the data's date (ISO 8601; empty if the tile set names
+/// none), 1 = its sources as lines like `birdokulo_map_sources`, 2 = why it failed. NUL-terminated, valid until the
+/// next call.
+///
+/// # Safety
+/// `map` as for every function here.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn birdokulo_map_meta_text(map: *mut BirdokuloMap, what: u32) -> *const c_char {
+    // SAFETY: see `get`.
+    let Some(m) = (unsafe { get(map) }) else { return std::ptr::null() };
+    if what == 2 {
+        return m.meta_error.as_ptr();
+    }
+    let text = match (m.map.meta(), what) {
+        (Some(meta), 0) => meta.data_date.clone().unwrap_or_default(),
+        (Some(meta), 1) => source_lines(meta.source_info().into_iter()),
+        _ => String::new(),
+    };
+    m.text = c_string(&text);
+    m.text.as_ptr()
+}
+
+/// `len` bytes at `bytes` as UTF-8 text.
+///
+/// # Safety
+/// `bytes` is null or points to `len` readable bytes.
+unsafe fn utf8(bytes: *const u8, len: usize) -> Result<String, String> {
+    if bytes.is_null() {
+        return Err("nothing given".to_owned());
+    }
+    // SAFETY: the caller guarantees `len` readable bytes at `bytes` for the duration of the call.
+    let slice = unsafe { std::slice::from_raw_parts(bytes, len) };
+    std::str::from_utf8(slice).map(str::to_owned).map_err(|e| format!("not UTF-8: {e}"))
 }
 
 /// Pitch (degrees from straight down, 0 to 60) and bearing (degrees clockwise from north).
@@ -487,7 +747,8 @@ pub extern "C" fn birdokulo_map_themes() -> *const std::ffi::c_char {
     .as_ptr()
 }
 
-/// Switches to the built-in theme `id` (NUL-terminated UTF-8). Returns 0, or -1 if there is no such theme.
+/// Switches to the theme `id` (NUL-terminated UTF-8): a built-in one or a style added with
+/// `birdokulo_map_add_style`. Returns 0, or -1 if there is no such theme.
 ///
 /// # Safety
 /// `map` as for every function here; `id` is null or a NUL-terminated string.
@@ -500,17 +761,15 @@ pub unsafe extern "C" fn birdokulo_map_set_theme(map: *mut BirdokuloMap, id: *co
     }
     // SAFETY: the caller passes a NUL-terminated string that stays valid during the call.
     let id = unsafe { std::ffi::CStr::from_ptr(id) };
-    match id.to_str().ok().and_then(Theme::builtin) {
-        Some(theme) => {
-            m.map.set_theme(theme);
-            0
-        }
-        None => -1,
+    match id.to_str() {
+        Ok(id) if m.map.set_theme_id(id) => 0,
+        _ => -1,
     }
 }
 
-/// Loads a style (JSON, `len` bytes of UTF-8; format in `docs/map.md`) and switches to it. Returns 0, or -1 if
-/// the style is invalid: then the map keeps its theme and `birdokulo_map_theme_error` says why.
+/// Loads a style (JSON, `len` bytes of UTF-8; format in `docs/map.md`; `extends` may name a built-in theme or a
+/// style added before) and switches to it. Returns 0, or -1 if the style is invalid: then the map keeps its theme
+/// and `birdokulo_map_theme_error` says why.
 ///
 /// `json` may point into the staging buffer (`birdokulo_map_staging`), so a host needs no allocator of its own.
 ///
@@ -520,23 +779,42 @@ pub unsafe extern "C" fn birdokulo_map_set_theme(map: *mut BirdokuloMap, id: *co
 pub unsafe extern "C" fn birdokulo_map_load_theme(map: *mut BirdokuloMap, json: *const u8, len: usize) -> i32 {
     // SAFETY: see `get`.
     let Some(m) = (unsafe { get(map) }) else { return -1 };
-    let result = if json.is_null() {
-        Err("no style given".to_owned())
-    } else {
-        // SAFETY: the caller guarantees `len` readable bytes at `json` for the duration of the call.
-        let bytes = unsafe { std::slice::from_raw_parts(json, len) };
-        std::str::from_utf8(bytes)
-            .map_err(|e| format!("not UTF-8: {e}"))
-            .and_then(|text| Theme::from_json(text).map_err(|e| e.to_string()))
-    };
-    match result {
-        Ok(theme) => {
-            m.map.set_theme(theme);
-            m.theme_error = std::ffi::CString::default();
-            0
-        }
+    // SAFETY: passed on from the caller.
+    let result = unsafe { utf8(json, len) }.and_then(|text| m.map.load_style(&text).map_err(|e| e.to_string()));
+    m.theme_error = c_string(result.as_ref().err().map_or("", String::as_str));
+    if result.is_ok() { 0 } else { -1 }
+}
+
+/// Adds a style of one's own (JSON with an `id`, not a built-in one) to the map's library without switching to it:
+/// later styles may `extend` it, `birdokulo_map_set_theme` and pairs find it by id. A style of the same id is
+/// replaced. Returns 0, or -1 (`birdokulo_map_theme_error` says why).
+///
+/// # Safety
+/// `map` as for every function here; `json` points to `len` readable bytes (it may be the staging buffer).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn birdokulo_map_add_style(map: *mut BirdokuloMap, json: *const u8, len: usize) -> i32 {
+    // SAFETY: see `get`.
+    let Some(m) = (unsafe { get(map) }) else { return -1 };
+    // SAFETY: passed on from the caller.
+    let result = unsafe { utf8(json, len) }.and_then(|text| m.map.add_style(&text).map_err(|e| e.to_string()));
+    m.theme_error = c_string(result.as_ref().err().map_or("", String::as_str));
+    if result.is_ok() { 0 } else { -1 }
+}
+
+/// Light (`dark` = 0) or dark (1) appearance: switches to that member of the current theme's pair. Returns 1 if the
+/// theme changed, 0 if not (no pair, or already that member), -1 if the pair names an unknown id
+/// (`birdokulo_map_theme_error` says which).
+///
+/// # Safety
+/// `map` as for every function here.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn birdokulo_map_set_appearance(map: *mut BirdokuloMap, dark: i32) -> i32 {
+    // SAFETY: see `get`.
+    let Some(m) = (unsafe { get(map) }) else { return -1 };
+    match m.map.set_appearance(dark != 0) {
+        Ok(changed) => i32::from(changed),
         Err(e) => {
-            m.theme_error = std::ffi::CString::new(e.replace('\0', "")).unwrap_or_default();
+            m.theme_error = c_string(&e.to_string());
             -1
         }
     }
@@ -591,7 +869,8 @@ pub unsafe extern "C" fn birdokulo_map_theme_json(id: *const std::ffi::c_char) -
         .map_or(std::ptr::null(), |k| all[k].as_ptr())
 }
 
-/// The current theme's `what`: 0 = id, 1 = display name; NUL-terminated, valid until the next call.
+/// The current theme's `what`: 0 = id, 1 = display name, 2 = the id of its pair's light and 3 of its dark member
+/// (empty without a pair); NUL-terminated, valid until the next call.
 ///
 /// # Safety
 /// `map` as for every function here.
@@ -600,7 +879,14 @@ pub unsafe extern "C" fn birdokulo_map_theme_text(map: *mut BirdokuloMap, what: 
     // SAFETY: see `get`.
     let Some(m) = (unsafe { get(map) }) else { return std::ptr::null() };
     let theme = m.map.theme();
-    let text = if what == 0 { theme.id() } else { theme.name() };
+    let pair = theme.pair();
+    let text = match what {
+        0 => theme.id(),
+        1 => theme.name(),
+        2 => pair.map_or("", |p| p.0),
+        3 => pair.map_or("", |p| p.1),
+        _ => "",
+    };
     m.theme_text = std::ffi::CString::new(text.replace('\0', "")).unwrap_or_default();
     m.theme_text.as_ptr()
 }
@@ -625,6 +911,78 @@ mod tests {
             assert!(birdokulo_map_theme_json(c"nope".as_ptr()).is_null());
             let json = std::ffi::CStr::from_ptr(birdokulo_map_theme_json(c"amtlich".as_ptr()));
             assert_eq!(json.to_str().unwrap(), birdokulo_map::Theme::builtin_json("amtlich").unwrap());
+        }
+    }
+
+    #[test]
+    fn abi_and_null_maps() {
+        assert_eq!(birdokulo_map_abi_version(), 0x0001_0001);
+        let null = std::ptr::null_mut();
+        let mut out = [0.0; 2];
+        // SAFETY: null maps and null pointers are allowed and ignored.
+        unsafe {
+            assert_eq!(birdokulo_map_project(null, [13.4, 52.5].as_ptr(), 1, out.as_mut_ptr()), 0);
+            assert_eq!(birdokulo_map_view_revision(null), 0);
+            assert!(birdokulo_map_sources(null).is_null());
+            assert_eq!(birdokulo_map_set_meta(null, b"{}".as_ptr(), 2), -1);
+            assert_eq!(birdokulo_map_add_style(null, b"{}".as_ptr(), 2), -1);
+            assert!(birdokulo_map_view(null, 5).is_nan());
+        }
+    }
+
+    /// The new functions on a real map (skipped without a GPU adapter, which `birdokulo_map_error` then names).
+    #[test]
+    fn a_map_through_the_abi() {
+        let m = birdokulo_map_new(800, 600, 2.0, 14);
+        let text = |p: *const c_char| {
+            // SAFETY: the library returns NUL-terminated strings, valid until the next call.
+            unsafe { std::ffi::CStr::from_ptr(p) }.to_str().unwrap().to_owned()
+        };
+        if m.is_null() {
+            // SAFETY: null asks for the last creation error.
+            let (code, why) = unsafe { (birdokulo_map_error(m), text(birdokulo_map_error_text(m))) };
+            assert!((1..=3).contains(&code), "{code}");
+            eprintln!("skipped: {why}");
+            return;
+        }
+        // SAFETY: `m` is a live map, used by this thread only; the buffers have the sizes passed.
+        unsafe {
+            assert_eq!(birdokulo_map_error(m), 0);
+            assert_eq!(text(birdokulo_map_error_text(m)), "");
+            birdokulo_map_set_view(m, 13.4, 52.52, 15.0);
+            let r = birdokulo_map_view_revision(m);
+            let mut points = [13.4, 52.52, 13.401, 52.521];
+            assert_eq!(birdokulo_map_project(m, points.as_ptr(), 2, points.as_mut_ptr()), 2);
+            assert!((points[0] - 200.0).abs() < 1e-6 && (points[1] - 150.0).abs() < 1e-6, "{points:?}");
+            assert_eq!(birdokulo_map_unproject(m, points.as_ptr(), 2, points.as_mut_ptr()), 2);
+            assert!((points[2] - 13.401).abs() < 1e-9);
+            let zoom = birdokulo_map_fit_bounds(m, 13.3, 52.4, 13.5, 52.6, 10.0);
+            assert!(zoom > 9.0 && zoom < 13.0 && birdokulo_map_view_revision(m) > r);
+            birdokulo_map_set_zoom_range(m, 4.0, 12.0);
+            assert_eq!((birdokulo_map_view(m, 5), birdokulo_map_view(m, 6)), (4.0, 12.0));
+            assert_eq!(birdokulo_map_set_2d(m, 1), 1);
+            assert_eq!(birdokulo_map_view(m, 7), 1.0);
+            assert_eq!(
+                text(birdokulo_map_sources(m)),
+                "osm\tODbL-1.0\thttps://www.openstreetmap.org/copyright\t© OpenStreetMap contributors"
+            );
+            let meta = br#"{"bounds": [13, 52, 14, 53], "data_date": "2026-12-01T00:00:00Z", "sources": [{"id": "osm"}, {"id": "new"}]}"#;
+            assert_eq!(birdokulo_map_set_meta(m, meta.as_ptr(), meta.len()), 0);
+            assert_eq!(text(birdokulo_map_meta_text(m, 0)), "2026-12-01T00:00:00Z");
+            assert!(text(birdokulo_map_meta_text(m, 1)).ends_with("\nnew\t\t\t"));
+            assert_eq!(birdokulo_map_set_meta(m, b"[".as_ptr(), 1), -1);
+            assert!(text(birdokulo_map_meta_text(m, 2)).contains("syntax"));
+            let style = br#"{"birdokulo_style": 1, "id": "mine", "extends": "korvo"}"#;
+            assert_eq!(birdokulo_map_add_style(m, style.as_ptr(), style.len()), 0);
+            let child = br#"{"birdokulo_style": 1, "extends": "mine"}"#;
+            assert_eq!(birdokulo_map_load_theme(m, child.as_ptr(), child.len()), 0);
+            assert_eq!(birdokulo_map_set_theme(m, c"mine".as_ptr()), 0);
+            assert_eq!(birdokulo_map_set_theme(m, c"cigno".as_ptr()), 0);
+            assert_eq!(text(birdokulo_map_theme_text(m, 3)), "korvo");
+            assert_eq!(birdokulo_map_set_appearance(m, 1), 1);
+            assert_eq!(text(birdokulo_map_theme_text(m, 0)), "korvo");
+            assert!(!birdokulo_map_render(m).is_null());
+            birdokulo_map_free(m);
         }
     }
 }
