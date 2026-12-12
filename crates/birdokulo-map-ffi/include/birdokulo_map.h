@@ -33,6 +33,8 @@ void birdokulo_map_set_view(BirdokuloMap *map, double lon, double lat, double zo
 // 0 lon, 1 lat, 2 zoom, 3 pitch, 4 bearing, 5 lowest and 6 highest zoom allowed, 7 1 in 2D
 double birdokulo_map_view(BirdokuloMap *map, uint32_t what);
 uint64_t birdokulo_map_view_revision(BirdokuloMap *map); // grows with every change of the view: project again
+// 2 × n doubles the library owns (for hosts without an allocator), valid until the next call: input and output below
+double *birdokulo_map_points(BirdokuloMap *map, size_t n);
 // n points lon, lat → x, y (out may be the input); NaN behind the camera; at the ground's height where known
 size_t birdokulo_map_project(BirdokuloMap *map, const double *lon_lat, size_t n, double *out);
 size_t birdokulo_map_unproject(BirdokuloMap *map, const double *xy, size_t n, double *out); // NaN above the horizon

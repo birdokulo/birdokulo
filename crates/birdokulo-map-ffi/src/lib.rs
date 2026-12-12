@@ -63,6 +63,8 @@ pub struct BirdokuloMap {
     text: CString,
     /// Why the last `birdokulo_map_set_meta` failed (empty after success).
     meta_error: CString,
+    /// A buffer of points for `birdokulo_map_project`/`_unproject` (`birdokulo_map_points`).
+    points: Vec<f64>,
 }
 
 /// Turns the host's pointer back into the map. `None` for null.
@@ -107,6 +109,7 @@ pub extern "C" fn birdokulo_map_new(width: u32, height: u32, pixel_ratio: f64, m
         theme_text: std::ffi::CString::default(),
         text: CString::default(),
         meta_error: CString::default(),
+        points: Vec::new(),
     }))
 }
 
@@ -248,6 +251,22 @@ unsafe fn map_points(input: *const f64, n: usize, out: *mut f64, f: impl FnOnce(
     // SAFETY: the caller guarantees `2 * n` writable doubles at `out`; `result` has exactly `2 * n`.
     unsafe { std::ptr::copy_nonoverlapping(result.as_ptr(), out, len) };
     n
+}
+
+/// A buffer of `2 * n` doubles the library owns (zeroed), for hosts without an allocator: write points into it and
+/// pass it to `birdokulo_map_project` or `_unproject` as input and output. Valid until the next call of this function
+/// on the same map.
+///
+/// # Safety
+/// `map` as for every function here.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn birdokulo_map_points(map: *mut BirdokuloMap, n: usize) -> *mut f64 {
+    // SAFETY: see `get`.
+    let Some(m) = (unsafe { get(map) }) else { return std::ptr::null_mut() };
+    let Some(len) = n.checked_mul(2) else { return std::ptr::null_mut() };
+    m.points.clear();
+    m.points.resize(len, 0.0);
+    m.points.as_mut_ptr()
 }
 
 /// `n` points (`lon, lat` in degrees at `lon_lat`) to the screen (`x, y` in logical pixels at `out`, which may be
@@ -951,8 +970,11 @@ mod tests {
             assert_eq!(text(birdokulo_map_error_text(m)), "");
             birdokulo_map_set_view(m, 13.4, 52.52, 15.0);
             let r = birdokulo_map_view_revision(m);
-            let mut points = [13.4, 52.52, 13.401, 52.521];
-            assert_eq!(birdokulo_map_project(m, points.as_ptr(), 2, points.as_mut_ptr()), 2);
+            let buf = birdokulo_map_points(m, 2);
+            std::slice::from_raw_parts_mut(buf, 4).copy_from_slice(&[13.4, 52.52, 13.401, 52.521]);
+            assert_eq!(birdokulo_map_project(m, buf, 2, buf), 2);
+            let mut points = [0.0; 4];
+            points.copy_from_slice(std::slice::from_raw_parts(buf, 4));
             assert!((points[0] - 200.0).abs() < 1e-6 && (points[1] - 150.0).abs() < 1e-6, "{points:?}");
             assert_eq!(birdokulo_map_unproject(m, points.as_ptr(), 2, points.as_mut_ptr()), 2);
             assert!((points[2] - 13.401).abs() < 1e-9);
