@@ -16,6 +16,27 @@ The full description in OpenAPI is [`api/openapi.json`](https://github.com/birdo
 | Method | Path | What |
 |---|---|---|
 | GET | `/api/v1/search?q=…&limit=5` | forward geocoding of free text: the best results first ([spec § 6](spec.md#6-api)) |
+| GET | `/api/v1/search/structured?street=…&housenumber=…&postcode=…&place=…` | the same with fields instead of free text; a street or a place is needed |
+| GET | `/api/v1/health` | `{"status":"ok"}` once the data is loaded – for a proxy or service manager ([operation](operation.md)) |
+| GET | `/api/v1/data` | version, files, each source with the date of its data, attribution and addresses, and the addresses per state |
+| GET | `/api/v1/openapi.json` | this description |
+
+Both searches take:
+
+| Parameter | What |
+|---|---|
+| `limit` | how many results at most, 1 to 50 (default 5) |
+| `lat`, `lon` | a point: among equally good answers the closer comes first – for streets of the same name |
+| `bbox` | `west,south,east,north` in degrees: only answers inside |
+| `complete=true` | free text only: search as you type – the last word may be unfinished ([spec § 5.5](spec.md#55-search-as-you-type)) |
+
+A result names the address, its coordinate (WGS 84), its `quality` – what a client should check –, a `score`, its
+`sources`, and where known the `municipality_key` (in Germany the *Amtlicher Gemeindeschlüssel*), the `state`
+(ISO 3166-2, `DE-BE`) and the `country` (`DE`). Every field is always there, `null` where empty; new fields may come,
+none goes ([stability](stability.md)).
+
+The server logs no queries and connects nowhere. To serve others, put a reverse proxy with TLS in front
+([operation](operation.md)).
 
 Every result carries `attribution`: what the licences of its sources ask a client to show with it – for
 example `© OpenStreetMap contributors, ODbL 1.0`. Show it wherever the result is shown.

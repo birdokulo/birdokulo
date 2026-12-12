@@ -19,8 +19,9 @@ Order of work:
 
 1. **v0.1:** Berlin and Brandenburg – forward geocoding of addresses, official data and OpenStreetMap.
 2. **Germany:** the other 14 states, soon after v0.1.
-3. **Everything a geocoder needs:** search as you type, reverse geocoding, places of interest, endpoints compatible
-   with Photon and Nominatim, an index for any country from OpenStreetMap alone.
+3. **Everything a geocoder needs:** search as you type (0.2, § 5.5), structured search (0.2), reverse geocoding,
+   places of interest, endpoints compatible with Photon and Nominatim, an index for any country from OpenStreetMap
+   alone.
 4. Later and each on its own: a GIS – a base map with layers, 3D buildings, an SDK with its own map engine (§ 12) –
    and official data of other EU countries.
 
@@ -130,7 +131,9 @@ Results are ranked by quality – `street` and `place` as one step, ordered by s
 name scores 0.85, above a street without a house number (0.75), so "Potsdam" is the city before a street called
 Potsdam in a village; with one typing error a place scores 0.70 (added 2026-12-11; OPEN: an OSM place node or the
 municipality's official centre instead of the mean of its addresses) –, then by how much of the query was used, then by typing errors, then by the size of the
-place (addresses in it) – without a place, the street in the city comes before its namesake in a village. Namesakes
+place (addresses in it) – without a place, the street in the city comes before its namesake in a village. With a
+**focus** (`lat`/`lon`, 0.2) the closer of two equally good answers comes before the bigger place: for namesake
+streets, the one near the user. A **box** (`bbox`) keeps only answers whose coordinate lies inside. Namesakes
 within one place (Berlin has several Wilhelmstraßen) stay in label order: how many houses a street has says nothing
 about which one is meant (OPEN: an importance, e.g. from the road class). A score between 0 and 1 is shown, but the
 quality is what a client should check.
@@ -140,13 +143,43 @@ Within a given place, a part of a street's name from a word on finds the street 
 
 Every result carries the **attribution** its sources' licences ask for (§ 7.3); clients show it with the result.
 
+### 5.5 Search as you type
+
+With `complete=true` (0.2) the last word of a query may be unfinished, as in a search box that asks with every key:
+
+- the **start of a street** – `Bismarcks`, `Auf der ` (a space does not end a name; a comma does) – finds the streets
+  whose key starts like it, counted as one typing error, so a finished name stays first;
+- the **start of a place** after the street – `Bismarckstraße 27, Kö` – narrows down to the places that start like it;
+  a place of exactly that name ("Düssel", a village) does not hide the longer ones (Düsseldorf); alone it gives place
+  answers;
+- after a house number, **digits** (1–4) are the start of a postcode: `Bismarckstraße 27, 506`.
+
+A start completes only from three characters of its key, and only in the natural readings (§ 5.2). Bounds keep it
+fast: at most 50 street keys, 1000 streets, 200 place keys after a street and 20 alone – "Sch" after a street may stop
+before the place meant; one more letter finds it. A complete query gives the same answer with and without
+`complete` (100 of 100 addresses, 2026-12-12).
+
+Measured 2026-12-12 (Germany, 22.3 million addresses; every start from three characters of 100 random addresses
+"street number, place", 2665 queries, one after another on an Apple Silicon laptop that was building at the same
+time): median 3.6 ms, 95 % under 14 ms, the slowest 73 ms ("Hauptstraße 17, T": thousands of Hauptstraßen, § 9);
+2 of 2665 without an answer (a place start of two characters, and "Sch" beyond 200 place keys). **Target:** 95 % under
+20 ms, every query under 100 ms on such a machine.
+
 ## 6. API
 
 Under `/api/v1`, JSON, described in OpenAPI generated from the code (`api/openapi.json`).
 
-- `GET /api/v1/search?q=…&limit=5` – forward geocoding of free text. **v0.1.**
-- `GET /api/v1/search/structured?street=…&housenumber=…&postcode=…&place=…` – OPEN.
-- `GET /api/v1/reverse?lat=…&lon=…` – after v0.1.
+- `GET /api/v1/search?q=…&limit=5` – forward geocoding of free text. **v0.1.** Since 0.2 also `complete=true`
+  (§ 5.5), `lat`/`lon` (a focus) and `bbox=west,south,east,north` (§ 5.4).
+- `GET /api/v1/search/structured?street=…&housenumber=…&postcode=…&place=…` – fields instead of free text: one
+  reading, no splitting; a street or a place is needed, the postcode is five digits; `limit`, `lat`/`lon` and `bbox`
+  as above. **0.2.**
+- `GET /api/v1/health` – `{"status":"ok"}`: the server listens only once its data is loaded, so any answer means ready.
+  **0.2.**
+- `GET /api/v1/data` – the version, the files, each source with the date of its data, its attribution and its
+  addresses, and the addresses per state (how many official) – what the server covers. The first call after a start
+  reads every address (0.8 s for Germany); later calls answer at once. **0.2.**
+- `GET /api/v1/reverse?lat=…&lon=…` – after 0.2.
 - Endpoints compatible with Photon (`/api`, GeoJSON) and Nominatim (`/search`, `/reverse`) – after v0.1; which
   parameters exactly: OPEN.
 
@@ -165,9 +198,19 @@ A result:
   "lon": 13.2,
   "quality": "block",
   "score": 0.98,
-  "sources": ["official"]
+  "sources": ["be", "osm"],
+  "attribution": ["Geoportal Berlin / Adressen Berlin, dl-de/zero-2.0", "© OpenStreetMap contributors, ODbL 1.0"],
+  "municipality_key": "11000000",
+  "state": "DE-BE",
+  "country": "DE"
 }
 ```
+
+`municipality_key` is the municipality's official key – in Germany the *Amtlicher Gemeindeschlüssel* (8 digits) –
+where the found addresses share one; `state` (ISO 3166-2) and `country` (ISO 3166-1) follow from it: the first two
+digits are the state's key (*Länderschlüssel*, 01 Schleswig-Holstein to 16 Thüringen). Where the data has no key
+(0.2 % of the addresses of Germany, 2026-12-12 – OpenStreetMap addresses, mostly across the border, § 9), all three are `null` – nothing is
+guessed. Every field is always there, `null` where empty.
 
 ## 7. Data
 
@@ -223,7 +266,12 @@ answers median 12 ms instead of 8 ms.
 
 The index file is read in place, without parsing: street, place and postcode keys in finite-state transducers
 (`fst`), streets and houses in fixed-size records, strings once; a header with the magic `BIRDO` and a layout
-version; all of it checked once when opened, so that a damaged file is refused rather than read wrongly. It is
+version; all of it checked once when opened, so that a damaged file is refused rather than read wrongly. **Layout 2**
+(0.2) adds the municipality key per street and the date of each source's data (`birdokulo index --date
+osm=2026-12-01`, once per source; a date it is not told it does not know). A version reads its own layout and the
+one before it ([stability](stability.md)): 0.2 reads layouts 2 and 1, so index files of 0.1 still work – without
+municipality key and dates. Germany in layout 2: 990.6 MB, 10 MB more than in layout 1; the same answers for 600 of
+600 random addresses (2026-12-12). It is
 written beside its target and renamed. Typing errors are found with a Levenshtein automaton on the key maps, which
 visits only the keys that can match. Read into memory for now: a memory map needs `unsafe`, which the workspace
 forbids (OPEN). Planned: a spatial index (`rstar`) for reverse geocoding.
@@ -323,6 +371,21 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
   found everywhere ("Hauptstraße 1"). The index file is read whole into memory; mapping it (§ 11) would leave that
   to the page cache.
 - No connection anywhere except what the operator configures; no telemetry.
+- **Logs:** the server logs nothing about a query – no query text, no coordinate, no header, no client address; only
+  its start line. If access logs ever come, they hold route, status and duration only. A test keeps logging crates out
+  of `birdokulo-http` until then.
+- **Memory, explained** (2026-12-12; Germany, layout 2, 600 random addresses "street number, place", eight at a
+  time): the server starts at 0.95 GB – the index file, read whole – and grows with the first queries, then stays.
+  Two causes, measured: (1) each thread keeps the last typing-error automata, and one for two errors takes megabytes:
+  with 32 per thread the server reached 2.1 GB after 1,200 queries, with 8 per thread 1.6 GB at the same answer times; (2) a query that
+  looks at many streets ("Hauptstraße 1" without a place) allocates for a moment, and the allocator keeps that memory
+  for the next one – with one thread and a cache of one automaton it still grew by 0.5 GB. More threads than
+  processors only add caches. So `serve` uses as many threads as processors, **at most 4** (`--threads` to change),
+  and a thread keeps 8 automata. **Bound:** under 1.7 GB for Germany with 4 threads (measured 1.63 GB after 1,200
+  queries and 2,665 typed starts) – inside the 4 GB minimum with the system and room to grow.
+- Answer times on the same machine and data (while it was building other code): one query after another median
+  7.4 ms, 95 % under 10.6 ms, the slowest 20 ms; search as you type § 5.5.
+- How to run it – listen address, reverse proxy, service manager, changing data: [operation](operation.md).
 
 ## 10. Licences of birdokulo
 
@@ -334,7 +397,7 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
 
 - Official house coordinates of the other states ([sources](sources.md): open in 15 of 16, mostly without postcodes; Bayern only for a fee); the quality field (A/B/C) of HK-DE.
 - Memory-mapping the index file (needs `unsafe` in `birdokulo-store`): not needed for 4 GB as of 2026-12-11; again when
-  the server grows. First: why the server holds 1.8 GB for a 935 MB index file.
+  the server grows. Why it grows beyond the file: § 9 (2026-12-12).
 - CI build (workflow *Data*, 2026-12-11, not yet run): one job per source keeps each small; the largest is
   OpenStreetMap Germany – 5 GB extract, about 2 GB intermediate format, 1 GB index file. Whether a hosted runner's memory
   and disk suffice is checked on the first run (OPEN); how sources that need an account (Brandenburg via GEOBROKER) or
@@ -345,8 +408,9 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
 - Fraction house numbers (`12/1`) vs lists (`72/74`) – check against the data.
 - Target values (§ 9); index size for Berlin/Brandenburg, Germany, Europe, the planet.
 - Photon- and Nominatim-compatible parameters.
-- Ranking among namesakes in one place (road class?) and closeness to a given point.
-- Why the server grows from 0.9 GB after start to about 2 GB after some hundred queries (Germany, 2026-12-11).
+- Ranking among namesakes in one place (road class?); closeness to a given point decides among equally good answers
+  since 0.2 – whether it should also outweigh a small difference in score: OPEN.
+- Search as you type: a house number as it is typed (`2` on the way to `27`), and a start of two characters.
 
 ## 12. Later: a GIS
 

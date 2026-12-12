@@ -62,6 +62,12 @@ The workflow *Data* (`.github/workflows/data.yml`, once a month and by hand) bui
 source with the birdokulo of the same commit and puts them, with `SHA256SUMS`, into a **draft** release; a maintainer
 publishes it once the sources to ship are decided. A state whose job fails is left out and named in the notes.
 
+Each index file carries the **date of its data**, shown by a server at `/api/v1/data` and in the release notes: for
+OpenStreetMap the day Geofabrik wrote the extract (its `Last-Modified`); for an official source the day CI fetched
+it – the states do not say in a machine-readable way how old a delivery is, so that is the date birdokulo can vouch
+for (the delivery's own date often stands in its file name, see the table). Building yourself, give it with
+`birdokulo index --date <source>=YYYY-MM-DD`; without, the file has no date.
+
 `scripts/fetch-official.py <state> <directory>` (Python standard library) gets a state's file and prints the one to
 give `--hk`; with `--zip <file>` it unpacks a download you already have. Its addresses, 2026-12-11:
 
@@ -163,4 +169,4 @@ covered by OpenStreetMap.
 
 The states update their files every few weeks to months; OpenStreetMap changes daily. A new birdokulo release brings new
 index files for the shipped sources. For sources you get yourself, repeat the steps and swap the index file: stop the
-server, replace the file, start it again (under a second).
+server, replace the file, start it again (under a second) – [operation](operation.md#changing-the-data).

@@ -68,11 +68,16 @@ jobs:
           chmod +x bin/birdokulo
           file=$(python3 -I scripts/fetch-official.py "$STATE" "data/$STATE")
           bin/birdokulo build --hk "$file" --out "$STATE.csv"
-          bin/birdokulo index --data "$STATE.csv" --out "$STATE.birdokulo"
+          # The states do not say how old a delivery is: the date is the day it was fetched (docs/data.md).
+          fetched=$(date -u +%Y-%m-%d)
+          bin/birdokulo index --data "$STATE.csv" --out "$STATE.birdokulo" --date "$STATE=$fetched"
+          echo "$fetched (fetched)" > "$STATE.date"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: index-${{ matrix.state }}
-          path: ${{ matrix.state }}.birdokulo
+          path: |
+            ${{ matrix.state }}.birdokulo
+            ${{ matrix.state }}.date
           retention-days: 7
 
   # Germany's extract is 5 GB, its intermediate file 2 GB: the runner's preinstalled toolchains make room.
@@ -96,16 +101,22 @@ jobs:
           curl -fsSL --retry 5 -A "birdokulo (https://github.com/birdokulo/birdokulo)" -o germany-latest.osm.pbf "$base"
           curl -fsSL --retry 5 -A "birdokulo (https://github.com/birdokulo/birdokulo)" -o germany-latest.osm.pbf.md5 "$base.md5"
           md5sum -c germany-latest.osm.pbf.md5
+          # The extract's date: when Geofabrik wrote it (docs/data.md).
+          modified=$(curl -fsSI --retry 5 -A "birdokulo (https://github.com/birdokulo/birdokulo)" "$base" | tr -d '\r' | sed -n 's/^[Ll]ast-[Mm]odified: //p')
+          echo "OSM_DATE=$(date -u -d "$modified" +%Y-%m-%d)" >> "$GITHUB_ENV"
       - name: Build, index
         run: |
           chmod +x bin/birdokulo
           /usr/bin/time -v bin/birdokulo build --osm germany-latest.osm.pbf --out osm-de.csv 2> >(tee build.log >&2)
           rm germany-latest.osm.pbf
-          /usr/bin/time -v bin/birdokulo index --data osm-de.csv --out osm-de.birdokulo
+          /usr/bin/time -v bin/birdokulo index --data osm-de.csv --out osm-de.birdokulo --date "osm=$OSM_DATE"
+          echo "$OSM_DATE (extract)" > osm-de.date
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: index-osm-de
-          path: osm-de.birdokulo
+          path: |
+            osm-de.birdokulo
+            osm-de.date
           retention-days: 7
 
   # A state that failed is left out; the release notes say which.
@@ -134,5 +145,8 @@ jobs:
           {
             echo "Index files built from the sources as of $(date -u +%Y-%m-%d) (docs/data.md)."
             echo "Not built this time:${missing:- none}."
+            echo
+            echo "The date of each file's data (also at /api/v1/data of a server that loads it):"
+            for f in ./*.date; do echo "- ${f#./}: $(cat "$f")" | sed 's/\.date:/.birdokulo:/'; done
           } > NOTES.md
           gh release create "$tag" --draft --title "Data $tag" --notes-file NOTES.md ./*.birdokulo SHA256SUMS
