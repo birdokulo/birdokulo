@@ -20,10 +20,12 @@ use birdokulo_map::format::{Source, TileId};
 use birdokulo_map::offscreen::{FORMAT, Offscreen, device};
 use birdokulo_map::{Map, MapError};
 
+mod layers;
+
 /// The ABI's major version: a host built for another major version must not use this library.
 pub const ABI_MAJOR: u32 = 1;
-/// The ABI's minor version: functions added since the first release (0.1: 1.0; 0.2: 1.1).
-pub const ABI_MINOR: u32 = 1;
+/// The ABI's minor version: functions added since the first release (0.1: 1.0; 0.2: 1.1; 0.2.1: 1.2).
+pub const ABI_MINOR: u32 = 2;
 
 thread_local! {
     /// Why the last `birdokulo_map_new` on this thread returned null: code and text.
@@ -65,6 +67,8 @@ pub struct BirdokuloMap {
     meta_error: CString,
     /// A buffer of points for `birdokulo_map_project`/`_unproject` (`birdokulo_map_points`).
     points: Vec<f64>,
+    /// What the host layer functions hand out (`layers`).
+    layers: layers::Buffers,
 }
 
 /// Turns the host's pointer back into the map. `None` for null.
@@ -110,6 +114,7 @@ pub extern "C" fn birdokulo_map_new(width: u32, height: u32, pixel_ratio: f64, m
         text: CString::default(),
         meta_error: CString::default(),
         points: Vec::new(),
+        layers: layers::Buffers::default(),
     }))
 }
 
@@ -935,7 +940,7 @@ mod tests {
 
     #[test]
     fn abi_and_null_maps() {
-        assert_eq!(birdokulo_map_abi_version(), 0x0001_0001);
+        assert_eq!(birdokulo_map_abi_version(), 0x0001_0002);
         let null = std::ptr::null_mut();
         let mut out = [0.0; 2];
         // SAFETY: null maps and null pointers are allowed and ignored.

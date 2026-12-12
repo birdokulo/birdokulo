@@ -121,8 +121,18 @@ struct Placer<'a> {
     pad: f32,
 }
 
+/// A label of the host's layers ([`crate::layers`]): two places to try (right of its point, then left), whether
+/// it is placed before the map's labels (`over`: they make room) or after them; `placed` says which place it got.
+#[derive(Clone, Debug)]
+pub struct HostBox {
+    pub over: bool,
+    pub options: [[f32; 4]; 2],
+    pub placed: Option<usize>,
+}
+
 /// Places the labels of the drawn tiles and the marker in the theme's looks; returns the quads and the number of
 /// labels.
+#[allow(clippy::too_many_arguments)]
 pub fn place(
     camera: &Camera,
     theme: &Theme,
@@ -131,6 +141,7 @@ pub fn place(
     marker: Option<(f64, f64)>,
     mask: u32,
     max_labels: usize,
+    host: &mut [HostBox],
 ) -> (Vec<TextVertex>, u32) {
     let r = camera.pixel_ratio as f32;
     let (w, h) = (camera.width as f32, camera.height as f32);
@@ -179,6 +190,9 @@ pub fn place(
         text::quad(&mut p.out, rect, g, color, halo);
         p.grid.insert(rect);
     }
+    for b in host.iter_mut().filter(|b| b.over) {
+        p.host(b);
+    }
     let mut count = 0u32;
     for (_, c) in candidates {
         if count as usize >= max_labels {
@@ -189,7 +203,24 @@ pub fn place(
             Candidate::Line(id, l, terrain) => p.line(id, l, terrain),
         };
     }
+    for b in host.iter_mut().filter(|b| !b.over) {
+        p.host(b);
+    }
     (p.out, count)
+}
+
+impl Placer<'_> {
+    /// A host label at the first of its places that is on the screen and free.
+    fn host(&mut self, b: &mut HostBox) {
+        let (w, h) = (self.camera.width as f32, self.camera.height as f32);
+        b.placed = b
+            .options
+            .iter()
+            .position(|r| r[0] >= 0.0 && r[1] >= 0.0 && r[2] <= w && r[3] <= h && !self.grid.hits(r, self.pad));
+        if let Some(i) = b.placed {
+            self.grid.insert(b.options[i]);
+        }
+    }
 }
 
 impl<'a> Placer<'a> {

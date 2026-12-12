@@ -11,6 +11,8 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
+part 'layers.dart';
+
 typedef _VoidC = Void Function(Pointer<Void>);
 typedef _VoidD = void Function(Pointer<Void>);
 
@@ -249,7 +251,7 @@ class MapEngine {
 
   /// The C ABI version this binding is written for; [create] refuses a library of another major version or an
   /// older minor one.
-  static const abiMajor = 1, abiMinor = 1;
+  static const abiMajor = 1, abiMinor = 2;
 
   /// The library's C ABI version as (major, minor).
   static (int, int) get abiVersion {

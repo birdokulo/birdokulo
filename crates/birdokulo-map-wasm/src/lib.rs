@@ -9,6 +9,8 @@ use birdokulo_map::{Map, MapError, Theme};
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
+mod layers;
+
 /// A JavaScript `Error` named `BirdokuloMapError` with `kind` (`no-adapter`, `limits`, `device`, `device-lost`,
 /// `frame`), `code` (as in the C ABI) and `permanent` (this GPU will not draw the map: show something else).
 fn js_error(e: &MapError) -> JsValue {

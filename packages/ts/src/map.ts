@@ -12,6 +12,21 @@
 import init, { WebMap } from "./pkg/birdokulo_map_wasm.js";
 import { MapError, type Source } from "./errors.js";
 import { archiveSource, serverSource, type TileSource } from "./sources.js";
+import {
+  type FeatureId,
+  type Hit,
+  ids,
+  imageRgba,
+  type LayerColor,
+  type LayerKind,
+  layerKinds,
+  type LayerStyle,
+  type RasterSource,
+  rasterTile,
+  rgba,
+  type Shape,
+  shapes,
+} from "./layers.js";
 
 export interface MapOptions {
   /** A tile server: `meta.json` and `z/x/y.bmt` below this URL (default `/tiles`). Not used with `archive`. */
@@ -274,6 +289,194 @@ export class BirdokuloMap extends EventTarget {
     return Array.from(this.#map.theme());
   }
 
+  // Host layers (docs/map.md, "Host layers"): the host's points, lines, polygons and raster tiles. Coordinates are
+  // `[lon, lat, …]` in degrees; ids numbers or bigints; tokens pick colours and symbols per feature.
+
+  readonly #rasters = new Map<number, RasterSource>();
+
+  /** A new layer of points, lines or polygons; returns its id. Raster layers: `addRasterLayer`. */
+  addLayer(kind: Exclude<LayerKind, "raster">, style?: LayerStyle): number {
+    const layer = this.#map.layer_add(layerKinds.indexOf(kind));
+    if (style) this.#map.layer_set_style(layer, JSON.stringify(style));
+    return layer;
+  }
+
+  /**
+   * A layer of XYZ tiles the page fetches (a URL template or a function giving an image); levels `minLevel` to
+   * `maxLevel`, stretched above it. Images may come from other origins only with CORS.
+   */
+  addRasterLayer(source: RasterSource, options: { minLevel?: number; maxLevel?: number; style?: LayerStyle } = {}): number {
+    const layer = this.#map.raster_add(options.minLevel ?? 0, options.maxLevel ?? 19);
+    this.#rasters.set(layer, source);
+    if (options.style) this.#map.layer_set_style(layer, JSON.stringify(options.style));
+    this.redraw();
+    return layer;
+  }
+
+  removeLayer(layer: number): boolean {
+    this.#rasters.delete(layer);
+    const removed = this.#map.layer_remove(layer);
+    this.redraw();
+    return removed;
+  }
+
+  /** The layers' ids in drawing order (first drawn first). */
+  layers(): number[] {
+    return Array.from(this.#map.layer_ids());
+  }
+
+  /** Moves a layer to `position` in the drawing order (0: drawn first). */
+  setLayerOrder(layer: number, position: number): boolean {
+    const moved = this.#map.layer_set_order(layer, position);
+    this.redraw();
+    return moved;
+  }
+
+  /** How many features a layer holds. */
+  layerSize(layer: number): number {
+    return this.#map.layer_len(layer);
+  }
+
+  /** Sets points; features with these ids are replaced. Throws why the input does not fit. */
+  setPoints(layer: number, idList: ArrayLike<FeatureId>, lonLat: ArrayLike<number>, tokens?: ArrayLike<number>): void {
+    this.#map.layer_set_points(layer, ids(idList), Float64Array.from(lonLat), Uint32Array.from(tokens ?? []));
+    this.redraw();
+  }
+
+  /** Sets lines: line `i` has the points `offsets[i]` to `offsets[i + 1]` (`n + 1` offsets from 0). */
+  setLines(layer: number, idList: ArrayLike<FeatureId>, offsets: ArrayLike<number>, lonLat: ArrayLike<number>,
+    tokens?: ArrayLike<number>): void {
+    this.#map.layer_set_lines(layer, ids(idList), Uint32Array.from(offsets), Float64Array.from(lonLat),
+      Uint32Array.from(tokens ?? []));
+    this.redraw();
+  }
+
+  /**
+   * Sets polygons: polygon `i` has the rings `polygonOffsets[i]` to `[i + 1]`, ring `r` the points `ringOffsets[r]`
+   * to `[r + 1]`; the first ring is the outline, the others are holes.
+   */
+  setPolygons(layer: number, idList: ArrayLike<FeatureId>, polygonOffsets: ArrayLike<number>,
+    ringOffsets: ArrayLike<number>, lonLat: ArrayLike<number>, tokens?: ArrayLike<number>): void {
+    this.#map.layer_set_polygons(layer, ids(idList), Uint32Array.from(polygonOffsets), Uint32Array.from(ringOffsets),
+      Float64Array.from(lonLat), Uint32Array.from(tokens ?? []));
+    this.redraw();
+  }
+
+  /** Removes features by id; returns how many went. */
+  removeFeatures(layer: number, idList: ArrayLike<FeatureId>): number {
+    const n = this.#map.layer_remove_features(layer, ids(idList));
+    this.redraw();
+    return n;
+  }
+
+  /** Removes every feature and label of a layer. */
+  clearLayer(layer: number): void {
+    this.#map.layer_clear(layer);
+    this.redraw();
+  }
+
+  /** Changes a layer's look (keys left out keep their value); throws why the style is refused. */
+  setLayerStyle(layer: number, style: LayerStyle): void {
+    this.#map.layer_set_style(layer, JSON.stringify(style));
+    this.redraw();
+  }
+
+  /** The token → colour table (CSS colours or `0xRRGGBBAA` numbers). */
+  setLayerColors(layer: number, colors: (LayerColor | number)[]): void {
+    this.#map.layer_set_colors(layer, Uint32Array.from(colors, (c) => (typeof c === "number" ? c : rgba(c))));
+    this.redraw();
+  }
+
+  /** The selected features (replaces the selection; empty clears it). */
+  select(layer: number, idList: ArrayLike<FeatureId>): void {
+    this.#map.layer_select(layer, ids(idList));
+    this.redraw();
+  }
+
+  setLayerVisible(layer: number, visible: boolean): void {
+    this.#map.layer_set_visible(layer, visible);
+    this.redraw();
+  }
+
+  /** Labels of points (an empty text removes one); they make room for or give way to the map's labels by style. */
+  setLabels(layer: number, idList: ArrayLike<FeatureId>, texts: string[]): void {
+    this.#map.layer_set_labels(layer, ids(idList), texts);
+    this.redraw();
+  }
+
+  /** Moves one point (one the user drags, say: best in a small layer of its own); false if there is no such id. */
+  movePoint(layer: number, id: FeatureId, lon: number, lat: number): boolean {
+    const moved = this.#map.layer_move_point(layer, BigInt(id), lon, lat);
+    this.redraw();
+    return moved;
+  }
+
+  /** The zoom at which a cluster splits. */
+  clusterExpansionZoom(layer: number, cluster: FeatureId): number | undefined {
+    return this.#map.cluster_expansion_zoom(layer, BigInt(cluster));
+  }
+
+  /** Ids of up to `limit` points of a cluster. */
+  clusterLeaves(layer: number, cluster: FeatureId, limit = 100): BigUint64Array {
+    return BigUint64Array.from(this.#map.cluster_leaves(layer, BigInt(cluster), limit));
+  }
+
+  /** An image symbol (`ratio`: image pixels per CSS pixel); the same id replaces. */
+  async addImageSymbol(id: number, image: ImageBitmap | ImageData | Blob, ratio = window.devicePixelRatio || 1):
+    Promise<void> {
+    const { rgba: pixels, width, height } = await imageRgba(image);
+    this.#map.symbol_add_image(id, pixels, width, height, ratio);
+    this.redraw();
+  }
+
+  /** A shape symbol, `size` CSS pixels across; a transparent fill takes each feature's colour. */
+  addShapeSymbol(id: number, shape: Shape, size: number,
+    options: { fill?: LayerColor; stroke?: LayerColor; strokeWidth?: number } = {}): void {
+    this.#map.symbol_add_shape(id, shapes.indexOf(shape), size, rgba(options.fill ?? "#0000"),
+      rgba(options.stroke ?? "#fff"), options.strokeWidth ?? 1);
+    this.redraw();
+  }
+
+  removeSymbol(id: number): boolean {
+    const removed = this.#map.symbol_remove(id);
+    this.redraw();
+    return removed;
+  }
+
+  /** Features of the host's layers at `x, y` (CSS pixels from the map's top left) within `radius`, topmost first. */
+  pick(x: number, y: number, radius = 4, maxLeaves = 0): Hit[] {
+    return this.#map.pick(x, y, radius, maxLeaves) as Hit[];
+  }
+
+  /** Metres per CSS pixel at the centre of the view (across the screen), for a scale bar. */
+  metresPerPixel(): number {
+    return this.#map.metres_per_pixel();
+  }
+
+  #fetchRasters(): void {
+    const wanted = this.#map.raster_requests();
+    for (let i = 0; i < wanted.length; i += 4) {
+      const [layer, z, x, y] = [wanted[i], wanted[i + 1], wanted[i + 2], wanted[i + 3]];
+      const source = this.#rasters.get(layer);
+      const missing = () => {
+        if (!this.#destroyed && this.#rasters.has(layer)) this.#map.raster_missing(layer, z, x, y);
+      };
+      if (!source) {
+        missing();
+        continue;
+      }
+      rasterTile(source, z, x, y)
+        .then((image) => (image ? imageRgba(image) : null))
+        .then((tile) => {
+          if (this.#destroyed || !this.#rasters.has(layer)) return;
+          if (tile) this.#map.raster_loaded(layer, z, x, y, tile.rgba, tile.width, tile.height);
+          else missing();
+        })
+        .catch(missing)
+        .finally(() => this.redraw());
+    }
+  }
+
   /** Resolves once no tile is loading and the last frame is drawn. */
   idle(): Promise<void> {
     return new Promise((resolve) => {
@@ -338,6 +541,7 @@ export class BirdokuloMap extends EventTarget {
     if (this.#destroyed || this.#failed) return;
     const map = this.#map;
     this.#fetchTiles();
+    this.#fetchRasters();
     if (map.needs_redraw()) {
       const start = performance.now();
       try {
