@@ -98,7 +98,7 @@ impl Header {
         let u64_at = |i: usize| u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap_or_default());
         let version = u16_at(4);
         if version != ARCHIVE_VERSION {
-            return Err(Error::Version(version));
+            return Err(Error::ArchiveVersion(version));
         }
         Ok(Header {
             tile_version: u16_at(6),
@@ -174,9 +174,13 @@ impl Archive {
     }
 
     /// From the first bytes of the file, if they hold the root directory (else: fetch `header.root` and use
-    /// [`Archive::new`]).
+    /// [`Archive::new`]). For clients: an archive of tiles in a format they cannot read is refused here, before a
+    /// single tile is fetched.
     pub fn from_start(bytes: &[u8]) -> Result<Archive, Error> {
         let header = Header::parse(bytes)?;
+        if !crate::reads_version(header.tile_version) {
+            return Err(Error::Version(header.tile_version));
+        }
         let (offset, len) = (header.root.0 as usize, header.root.1 as usize);
         let root = bytes.get(offset..offset.saturating_add(len)).ok_or(Error::Truncated)?;
         Archive::new(header, root)
@@ -317,12 +321,15 @@ mod tests {
         ];
         let hash = |b: &[u8]| b.iter().fold(0u128, |h, x| h.wrapping_mul(131).wrapping_add(*x as u128));
         let list: Vec<(TileId, u32, u128)> = tiles.iter().map(|(id, b)| (*id, b.len() as u32, hash(b))).collect();
-        let l = layout(&list, b"{}", 4);
+        let l = layout(&list, b"{}", crate::VERSION);
         let mut file = l.head.clone();
         for i in &l.order {
             file.extend(&tiles[*i].1);
         }
         assert_eq!(l.order.len(), 4);
+        // An archive of tiles this crate cannot read is refused up front.
+        let old = layout(&list, b"{}", crate::MIN_VERSION - 1);
+        assert!(matches!(Archive::from_start(&old.head), Err(Error::Version(v)) if v == crate::MIN_VERSION - 1));
         let mut a = Archive::from_start(&file).unwrap();
         assert_eq!(a.header.tiles, 5);
         let (mo, ml) = a.header.meta;

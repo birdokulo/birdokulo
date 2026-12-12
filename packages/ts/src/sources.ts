@@ -10,6 +10,10 @@ export interface TileMeta {
   maxzoom?: number;
   /** West, south, east, north in degrees. */
   bounds?: number[];
+  /** When the data was taken (ISO 8601; the OpenStreetMap extract's timestamp), from tile sets of 0.2 on. */
+  data_date?: string | null;
+  /** The sources the tile set holds (objects with an `id`, from 0.2 on; texts before). */
+  sources?: unknown[];
 }
 
 export interface TileSource {

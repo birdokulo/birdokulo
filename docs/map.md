@@ -25,11 +25,13 @@ Status: prototype, 2026-12. Measurements are from one machine (Apple M1 Max, mac
 | `packages/flutter/example` | its example: a macOS app with search and a theme menu | AGPL-3.0-or-later |
 | `packages/ts` | TypeScript SDK `@birdokulo/sdk`: the map class, tile sources, the WASM core | MIT |
 | `packages/ts/examples/solid` | its example with SolidJS: the map with search and a theme menu | AGPL-3.0-or-later |
+| `packages/ts/examples/csp` | a page under a strict Content Security Policy, checked in CI | AGPL-3.0-or-later |
 
 **Licences:** what other apps embed (format, engine, ffi, wasm, the Flutter package, the TypeScript SDK) is MIT; the
 preparation, the server and the examples are AGPL-3.0-or-later – the split is **to be confirmed (OPEN)** with the
 licence decision of birdokulo. Map data © OpenStreetMap contributors, ODbL 1.0 – every client must show the
-attribution (`birdokulo_map::ATTRIBUTION`, grown by the sources of what is drawn: `attribution()`).
+attribution (`birdokulo_map::ATTRIBUTION`, grown by the sources of what is drawn: `attribution()`; as data with
+licence and link: `sources()`, see "Attribution and meta.json").
 
 **Native library of the Flutter package:** the package's build hook (`packages/flutter/hook/build.dart`) bundles it as
 the code asset `package:birdokulo_sdk/birdokulo_map_ffi` (`engine.dart` binds it with `@Native`). Inside the repository
@@ -211,7 +213,7 @@ UI only. Everything lives in this repository, like the geocoder (until 2026-12-1
 ### Why a plain C ABI for Flutter
 
 flutter_rust_bridge would generate bindings and async plumbing, but adds a code generator, a Dart package and a
-runtime to keep in step with both toolchains. The API here is small (about 20 functions, numbers in and out, one
+runtime to keep in step with both toolchains. The API here is small (about 50 functions, numbers in and out, one
 byte buffer each way), so a hand-written C ABI (`crates/birdokulo-map-ffi/include/birdokulo_map.h`) plus `dart:ffi` is less to
 maintain, needs no Dart packages and serves any other native host (Swift, Kotlin, C) as well. The library owns the
 staging buffer for tile bytes, so Dart needs no allocator.
@@ -219,6 +221,127 @@ staging buffer for tile bytes, so Dart needs no allocator.
 The Flutter demo renders offscreen and copies RGBA pixels into a `ui.Image` (engine 1–2 ms, the copy into Flutter
 6–11 ms per frame). A zero-copy path – a shared Metal texture (IOSurface) registered as a Flutter `Texture` – is the
 next step (OPEN); it needs a few lines of platform code per OS.
+
+## Using the C ABI directly
+
+Any native host – Swift, Kotlin, C, C++, a game engine – can use the engine without the Flutter package: the release
+carries the built library and its header as assets of their own, at stable addresses:
+
+```
+https://github.com/birdokulo/birdokulo/releases/download/v<version>/birdokulo_map_ffi-<platform>.<ext>
+https://github.com/birdokulo/birdokulo/releases/download/v<version>/birdokulo_map.h
+https://github.com/birdokulo/birdokulo/releases/download/v<version>/SHA256SUMS
+https://github.com/birdokulo/birdokulo/releases/download/v<version>/birdokulo_map_ffi.sha256.json
+```
+
+Platforms: `macos-arm64`, `ios-arm64`, `ios-sim-arm64` (`.dylib`), `android-arm64`, `linux-x64`, `linux-arm64`
+(`.so`), `windows-x64` (`.dll`). `SHA256SUMS` (for `sha256sum -c`) covers every asset; the JSON holds the
+libraries' hashes per platform as the Flutter package's build hook reads them. Pin a version and check the hash; the
+asset names stay as they are. (A `staticlib` builds from the source, `cargo build -p birdokulo-map-ffi`; it is not a
+release asset.)
+
+**The header is the interface:** `crates/birdokulo-map-ffi/include/birdokulo_map.h` declares every exported
+function (CI checks that it compiles as C99 and matches the library's symbols). Everything is numbers, UTF-8 strings
+and byte buffers; strings the library returns stay valid until the next call of the same function on the same map;
+the library owns its buffers (tile bytes, points), so a host needs no allocator. One map is used from one thread.
+
+**ABI version:** `birdokulo_map_abi_version()` returns `major << 16 | minor` – today **1.1** (`BIRDOKULO_MAP_ABI_MAJOR`,
+`_MINOR` in the header). A minor version only adds functions; a major version changes or removes one. Check it
+before the first call: the same major and at least the minor the host was written for. The ABI version is separate
+from the release version (0.2.0 ships ABI 1.1).
+
+**Errors are values:** `birdokulo_map_new` returns NULL when the GPU cannot draw; `birdokulo_map_error(NULL)` then
+gives the code and `birdokulo_map_error_text(NULL)` the message (per thread). On a running map
+`birdokulo_map_error(map)` reports a lost device or a failed frame. Codes: 0 none, 1 no adapter, 2 limits (the
+adapter offers less than the engine needs; the message names the limit), 3 device, 4 device lost, 5 frame. 1–3 are
+permanent for this GPU (see "When the GPU cannot draw").
+
+New in ABI 1.1 (0.2): `birdokulo_map_abi_version`, `_error`, `_error_text`, `_view_revision`, `_points`,
+`_project`, `_unproject`, `_fit_bounds`, `_set_zoom_range`, `_set_2d`, `_sources`, `_set_meta`, `_meta_text`,
+`_add_style`, `_set_appearance`; `birdokulo_map_view` 5/6 (zoom range) and 7 (2D); `birdokulo_map_theme_text` 2/3
+(the pair).
+
+## View: projection, fit, zoom range, 2D
+
+- **Projection:** `Map::project(&[lon, lat, …])` → `[x, y, …]` in logical pixels from the top left, at the ground's
+  height where the loaded tiles have terrain (times the exaggeration), NaN for a point behind the camera;
+  `Map::unproject` the way back onto the ground (NaN above the horizon). Many points per call, so a host can place a
+  few hundred markers, a route or a popup of its own without a round trip per point. C ABI
+  `birdokulo_map_project(map, lon_lat, n, out)` (`out` may be the input; `birdokulo_map_points(map, n)` lends a
+  buffer), wasm `project(Float64Array)`, TypeScript `map.project([...])`, Flutter `engine.project([(lon, lat)])` and
+  `MapViewState.project` (Offsets).
+- **When to project again:** `Map::view_revision()` grows with every change of the view – centre, zoom, pitch,
+  bearing, size, 2D, terrain, and the ground's height under the centre as terrain tiles arrive. TypeScript: the
+  `viewchange` event (and `onViewChange`) after a frame that shows another view; Flutter: `onViewChange` and the
+  `viewChanges` stream of `MapViewState`.
+- **Fit a box:** `Map::fit_bounds(west, south, east, north, padding)` centres the box and picks the largest zoom at
+  which its corners lie inside the view less `padding` – at the current pitch and bearing, so a tilted, turned map
+  fits too; returns the zoom (within the zoom range).
+- **Zoom range:** `Map::set_zoom_range(min, max)` within 0 to 22 (default 2 to 19, as before 0.2); the camera never
+  leaves it. Above 19 the z14 tiles are overzoomed further – not measured (OPEN).
+- **2D:** `Map::set_2d(true)` – footprints, flat terrain, straight down with north up, `set_orientation` ignored;
+  `false` frees the camera and restores 3D. The SDKs leave out the turning and tilting gestures and (Flutter) the
+  compass buttons in 2D. Hosts that only want flat buildings keep `set_footprints`.
+
+## When the GPU cannot draw
+
+The engine needs WebGPU or WebGL 2 in a browser and Metal, Vulkan, DX12 or GL natively, with at least the limits of
+WebGL 2 (`required_limits`). Where that is missing it does not fall back to something slower; it says why, as a
+value:
+
+| Kind | Code | Meaning | What a host should do |
+|---|---|---|---|
+| `no-adapter` | 1 | no GPU adapter (or WebGPU and WebGL 2 both unavailable) | show something else |
+| `limits` | 2 | the adapter offers less than needed; the message names the limit | show something else |
+| `device` | 3 | the adapter would not create a device | show something else |
+| `device-lost` | 4 | the device was lost while the map ran (driver reset, GPU process crash) | create the map again, or show something else |
+| `frame` | 5 | a frame could not be drawn or read back | nothing: the next frame tries again |
+
+Rust `MapError` (`code()`, `kind()`, `is_permanent()`), C ABI codes (above), wasm a JavaScript `Error` named
+`BirdokuloMapError` with `kind`, `code`, `permanent`; TypeScript `MapError` (`create` throws it; the `error` event
+and `onError` for a lost device); Flutter `MapError` (`MapEngine.create` throws it; `MapView.onError` for both,
+instead of a status line – tile errors go to `onTileError`).
+
+**Fallback:** a permanent error means this device will not draw the map. Show what fits the app: a static image of
+the area (rendered elsewhere, for instance with `examples/snapshot.rs`), a list of the places, or a link to another
+map. The engine has no raster mode of its own (OPEN, see below).
+
+## Attribution and meta.json
+
+Every source has a stable id, a licence (SPDX id where there is one) and a link (`format::SOURCE_INFO`,
+`format::OPENSTREETMAP`):
+
+| Id | Licence | Source |
+|---|---|---|
+| `osm` | `ODbL-1.0` | © OpenStreetMap contributors – always |
+| `lod2-<state>` (`by`, `bw`, `be`, `bb`, `hb`, `hh`, `he`, `mv`, `ni`, `nw`, `rp`, `sl`, `sn`, `st`, `sh`, `th`) | `CC-BY-4.0`, `DL-DE-BY-2.0` or `DL-DE-ZERO-2.0` per state (Hessen: empty, OPEN) | the state's LoD2 buildings |
+| `terrain-bkg-dgm200` | `DL-DE-BY-2.0` | © GeoBasis-DE / BKG, DGM200 |
+
+`Map::sources()` lists what the last frame showed, OpenStreetMap first – C ABI `birdokulo_map_sources(map)` (lines
+`id\tlicence\turl\ttext`), wasm `sources()` (objects), TypeScript `map.sources()` (`Source[]`), Flutter
+`engine.sources` and `MapView.sources` (`MapSource`). Show each `text`, linked to its `url`. The text form
+(`attribution()`) stays.
+
+`birdokulo-map-prep build` writes, since 0.2, `"data_date"` – the OSM extract's replication timestamp from its
+header, ISO 8601 in UTC, `null` if the extract has none – and `"sources"` as objects `{id, licence, url, text}`
+(before: texts, still read and ignored). The engine reads them with `set_meta`: `TileSetMeta::data_date`,
+C ABI `birdokulo_map_meta_text(map, 0|1)` (date; source lines), wasm `data_date()`, `meta_sources()`, TypeScript
+`dataDate()`, `metaSources()`, Flutter `dataDate`, `metaSources`.
+
+## Content Security Policy (web)
+
+The TypeScript SDK runs under a strict policy without inline scripts or styles and without `unsafe-eval`. It needs:
+
+```
+script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' <tile server>
+```
+
+`'wasm-unsafe-eval'` lets the browser compile the WebAssembly core (without it: `CompileError … violates the following
+Content Security policy directive`, checked 2026-12-12); `connect-src` covers fetching the core (it lies beside
+the package's JavaScript) and the tiles or archive. Nothing else: no workers, no inline styles (the canvas is sized
+through the CSSOM, which a policy does not restrict), no fonts or images from elsewhere. `packages/ts/examples/csp`
+serves a page with `default-src 'none'` plus the above and reports whether anything was blocked; CI opens it in
+headless Chrome.
 
 ## Tile format (`.bmt`, version 8)
 
@@ -230,7 +353,7 @@ All numbers little-endian; every section starts on a 4-byte boundary.
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 4 | magic `BMT1` (`FGT1` before 2026-12-12, still read until the next version) |
-| 4 | 2 | version (`6`) |
+| 4 | 2 | version (`8`) |
 | 6 | 1 | z |
 | 7 | 1 | bytes per index: 2 (`u16`, when all three vertex counts are ≤ 65 536) or 4 (`u32`) |
 | 8 | 4 | x |
@@ -239,10 +362,17 @@ All numbers little-endian; every section starts on a 4-byte boundary.
 | 20 | 4 × 9 | counts: fill vertices, fill indices, line vertices, line indices, building vertices, building indices, labels, line labels, terrain samples per side (0 or 17) |
 | 56 | … | the sections in that order, each padded to 4 |
 
-Other versions are refused (1: no buildings, 36-byte header; 2: 12-byte building vertices with normals; 3: a class
-byte instead of colours, no line labels; 4: 48-byte header, no line labels, label bytes 6–7 unused; 5: 52-byte
-header, no terrain); clients put the version from `meta.json` into tile URLs (`?v=6`), so a browser cache never
-hands them tiles of an older format.
+Clients put the version from `meta.json` into tile URLs (`?v=8`), so a browser cache never hands them tiles of an
+older format.
+
+**Format versions (rule since 0.2):** an engine reads the format it writes, N, and the one before, N−1
+(`format::MIN_VERSION`, `format::reads_version`), so tile sets on a server and apps in the field need not change on
+the same day. The rule starts with the next format change: this engine reads 8 only, since format 7 numbered the fill
+classes differently and cannot be drawn correctly. Anything outside the range is refused with the range named –
+`tile format version 9 is not supported (this engine reads 8)` – and so is an archive whose tiles are outside it.
+Formats before 8 (1: no buildings, 36-byte header; 2: 12-byte building vertices with normals; 3: a class byte instead
+of colours, no line labels; 4: 48-byte header, no line labels; 5: 52-byte header, no terrain; 6: no building colours
+from the data; 7: other fill classes) are refused.
 
 **Compression:** every tile is stored zlib-compressed (`format::compress`, level 6, `miniz_oxide`);
 `format::decompress` takes compressed or raw tiles (raw ones start with `BMT1` or `FGT1`, which is never a zlib header) and
@@ -295,8 +425,10 @@ refuses more than 64 MiB of output (`MAX_TILE_LEN`), so a hostile tile cannot ex
   suburb, hamlet, station, point of interest, house number, water name, area name; line labels 59 street name,
   60 waterway name). Classes are drawn in their numeric order within each kind.
 - `meta.json` next to the tiles: format, version, tile URL template, min/max zoom, bounds (degrees, from all line
-  points – the country border alone covers only part of a state's extract), attribution, tile count, size and per-zoom statistics. Clients read `maxzoom` and `bounds` (tiles
-  outside the bounds are never requested).
+  points – the country border alone covers only part of a state's extract), attribution, the data's date and
+  sources (since 0.2, see "Attribution and meta.json"), the label language, tile count, size and per-zoom statistics.
+  The engine reads it (`Map::set_meta`; C ABI `birdokulo_map_set_meta`, wasm `set_meta` – both SDKs pass it on):
+  `bounds` (tiles outside are never requested), `data_date`, `sources`; the host reads `maxzoom` to create the map.
 
 `TileView::parse` validates the header, every count against the length, every index against its vertex count and
 every class, so a broken or hostile tile is refused, not drawn.
@@ -355,6 +487,11 @@ Three parallel passes over the PBF (osmpbf `BlobReader` + rayon): relations (mul
 the top down, every feature is simplified, clipped by recursive halving (Liang–Barsky for lines,
 Sutherland–Hodgman for rings), quantised, triangulated or extruded and written. The output directory must be empty
 or hold an earlier build (`meta.json`).
+
+**Label language (`--lang de`):** labels take `name:<lang>` where a feature has it and `name` (the local name)
+where not – places, streets, waters, areas, points of interest alike. Without `--lang`, `name`. `meta.json` names
+the language (`"lang"`). One tile set has one language; a map in two languages is two tile sets (switching per
+label at runtime: OPEN).
 
 `birdokulo-map-prep serve` is a small std-only HTTP server for these files (only `meta.json` and `digits/digits/digits.bmt`
 are served, CORS `*`, keep-alive). Any static web server works too.
@@ -491,6 +628,7 @@ tiles. Identical tiles are stored once (128-bit hash, both entries point to the 
 first 128 KiB (`FIRST_FETCH`: header and root), then per tile at most one leaf directory and the tile itself.
 `format::archive::Archive` does the lookups and no I/O; wasm (`ArchiveIndex`) and the C ABI (`birdokulo_archive_*`)
 expose it, so the web demo (`?archive=<url>`) and later the Flutter plugin only fetch byte ranges.
+An archive whose tile format the engine does not read is refused when it is opened, with the range named.
 `birdokulo-map-prep serve --archive file.bmap` serves the tiles from an archive and the archive itself as
 `/archive.bmap` with range requests.
 
@@ -498,7 +636,7 @@ expose it, so the web demo (`?archive=<url>`) and later the Flutter plugin only 
 
 - wgpu 30; MSAA 4×; premultiplied alpha; non-sRGB target (colours are written as given); depth buffer
   (`Depth32Float`, also on WebGL 2).
-- **Camera:** centre, zoom, pitch (0–60°) and bearing; perspective with the camera 1.5 viewport heights above the
+- **Camera:** centre, zoom (within a range the host sets, see "View: projection, fit, zoom range, 2D"), pitch (0–60°) and bearing; perspective with the camera 1.5 viewport heights above the
   centre (vertical field of view 36.9°, as in other web maps). Each tile has a matrix from its own units (x, y in
   `0..4096`, height in metres) straight to clip space, computed in `f64` relative to the camera, so precision holds
   at z18; metres become pixels with the Mercator scale at the tile's latitude.
@@ -565,7 +703,8 @@ Three themes are built in (`crates/birdokulo-map/themes/`, embedded with `includ
 the default), **korvo** (`korvo`) and **amtlich**.
 Switching costs one table upload: no tile is fetched again.
 
-**Easy customisation:** a style may `extend` a built-in theme and change only what it names. Groups change many
+**Easy customisation:** a style may `extend` a built-in theme – or a style of one's own added before (since 0.2) –
+and change only what it names. Groups change many
 classes at once; groups apply in the order written, then single classes. Example – the light theme with blue
 motorways, no forest and dark label halos:
 
@@ -589,7 +728,8 @@ motorways, no forest and dark label halos:
 |---|---|
 | `birdokulo_style` | `1` (required) |
 | `id`, `name`, `description` | strings (default id `custom`, name = id) |
-| `extends` | id of a built-in theme; without it the style must give `background` and a `color` for every class |
+| `extends` | id of a built-in theme or of a style added before (`add_style`; chains up to 4 deep, not itself); without it the style must give `background` and a `color` for every class |
+| `pair` | `{ "light": id, "dark": id }` – the light and the dark member of a family (both required; not inherited through `extends`). `set_appearance(dark)` switches to the member for the platform's appearance. cigno and korvo are a pair. |
 | `background` | colour |
 | `marker` | `{ "color", "halo" }` |
 | `buildings` | `{ "data_colours": 0…1, "edges": 0…1, "edge_color", "shadows": 0…1, "windows": 0…1, "window_color" }` – `data_colours`: mix of the colour mapped in the data (`building:colour`, tile format v7) into the theme's building colours (0 = theme colours only, the default); `edges`: strength of the outlines in `edge_color` (default 0, black); `shadows`: darkness of building shadows (default 0); `windows`: share of lit windows in `window_color` (default 0, `#ffd98c`) |
@@ -628,6 +768,16 @@ TypeScript SDK stay thin wrappers, and the demos only draw the switcher. wasm: `
 `load_theme(json)` (throws the reason), `theme()` → `[id, name, "#rrggbb", "dark"|"light"]`. Snapshot:
 `BIRDOKULO_THEME=<id or file.json>`. Demos: a theme menu (web: plus a local style file, `?theme=<id>`; Flutter: plus
 pasted JSON, `BIRDOKULO_THEME=<id or path>`); their own controls follow the theme's background.
+
+**Styles of one's own, and light and dark (since 0.2):** `Map::add_style(json)` adds a style with an `id` to the
+map's library (at most 64; the same id replaces, a built-in id is refused) without switching to it; later styles may
+`extend` it and `set_theme_id(id)` switches to it. A style names its light and dark member with `pair`;
+`Map::set_appearance(dark)` switches to the member that fits (a member without a pair of its own keeps its family's),
+so an app follows the system's appearance with one call. C ABI: `birdokulo_map_add_style(map, json, len)` (error:
+`birdokulo_map_theme_error`), `birdokulo_map_set_appearance(map, dark)` (1 changed, 0 not, −1 unknown id),
+`birdokulo_map_theme_text(map, 2|3)` (the pair's light and dark id); `birdokulo_map_set_theme` and `_load_theme` know
+the added styles. wasm `add_style`, `set_appearance`, `theme()` with the pair; TypeScript `addStyle`,
+`setAppearance`; Flutter `addStyle`, `setAppearance`, `themePair`.
 
 **The palettes, and why:**
 
@@ -910,12 +1060,15 @@ GPU 6.7 ms. Web demo checked in WebGPU and WebGL 2 (the Claude desktop app's bro
   parent next to a fine child still shows a step on steep slopes.
 - **Seams** between tiles at high zoom for some water areas (visible on the Spree at z15).
 - **Styles, next steps:** dashed lines (boundaries, rail in official maps), symbol colours, per-class opacity of
-  buildings that also stops their depth writes, a style of one's own extending another one of one's own (today
-  `extends` names a built-in theme only), loading a style from a URL in the web demo (deliberately not: only files
+  buildings that also stops their depth writes, loading a style from a URL in the web demo (deliberately not: only files
   read locally), a file picker in the Flutter demo (the sandboxed app takes pasted JSON). The amtlich palette is
   not checked against the official symbol catalogues (OPEN).
-- **Flutter:** zero-copy texture; iOS and Android builds (the C ABI and `staticlib` are ready, not tried);
-  Windows/Linux.
+- **Flutter:** zero-copy texture; Windows/Linux builds of the example (the native libraries are built in CI, the
+  example is not run there).
+- **Raster fallback:** none in the engine (see "When the GPU cannot draw"); whether to offer prepared raster tiles
+  for devices without a usable GPU is OPEN.
+- **CSP check in a browser:** `examples/csp/check.sh` runs in CI with headless Chrome and SwiftShader (OPEN until
+  its first run there; locally checked in a Chromium-based browser, WebGPU and WebGL 2).
 - **Memory of the preparation** (19.2 GB peak RSS for Germany with all LoD2 and terrain, 35 min; 6.8 GB with OSM buildings
   only – fits a 16 GB runner, not an 8 GB one) and incremental updates (OSM diffs).
 - **Licence** of the engine (MIT) to be confirmed.

@@ -4,8 +4,13 @@
 // something changed. Everything the map does is the engine's; this is the glue to the browser.
 //
 // Input: drag to pan; wheel or pinch to zoom; right-drag or Ctrl-drag to turn (sideways) and tilt (up and down); two
-// fingers turn by twisting and tilt by moving up or down together; double click zooms in (with Shift out).
+// fingers turn by twisting and tilt by moving up or down together; double click zooms in (with Shift out). In 2D
+// (`set2d`) turning and tilting are left out.
+//
+// Events (the class is an EventTarget): `viewchange` after a frame that shows another view (project your own things
+// again), `error` (a CustomEvent whose `detail` is a MapError) when the map cannot draw any more.
 import init, { WebMap } from "./pkg/birdokulo_map_wasm.js";
+import { MapError, type Source } from "./errors.js";
 import { archiveSource, serverSource, type TileSource } from "./sources.js";
 
 export interface MapOptions {
@@ -24,8 +29,16 @@ export interface MapOptions {
   labels?: number;
   /** Terrain exaggeration: 0 flat, 1 true heights (the default). */
   terrain?: number;
+  /** A flat map from the start: footprints, flat terrain, north up, no turning or tilting. */
+  twoD?: boolean;
+  /** The zoom levels allowed, `[min, max]` (within 0 to 22; default 2 to 19). */
+  zoomRange?: [number, number];
   /** Called after every drawn frame, with what a page may want to show. */
   onChange?: (state: MapState) => void;
+  /** Called after a frame that shows another view (the same as the `viewchange` event). */
+  onViewChange?: (revision: number) => void;
+  /** Called once when the map cannot draw any more – its GPU device was lost (the same as the `error` event). */
+  onError?: (error: MapError) => void;
 }
 
 export interface MapState {
@@ -46,13 +59,22 @@ let ready: Promise<unknown> | undefined;
 /** Loads the engine (WASM) once per page. */
 const load = () => (ready ??= init());
 
-export class BirdokuloMap {
+/**
+ * A map in an element. Creating it throws a {@link MapError} when the GPU cannot draw it: with `permanent` set (no
+ * adapter, limits too small, no device) a page should show something else instead – docs/map.md, "When the GPU
+ * cannot draw".
+ */
+export class BirdokuloMap extends EventTarget {
   readonly #host: HTMLElement;
   readonly #canvas: HTMLCanvasElement;
   readonly #map: WebMap;
   readonly #source: TileSource;
   readonly #version: number;
   readonly #onChange?: (state: MapState) => void;
+  readonly #onViewChange?: (revision: number) => void;
+  readonly #onError?: (error: MapError) => void;
+  #revision = -1;
+  #failed = false;
   readonly #observer: ResizeObserver;
   readonly #frameTimes: number[] = [];
   #frameRequested = false;
@@ -66,19 +88,25 @@ export class BirdokuloMap {
   readonly #listeners: [string, EventListener][] = [];
 
   private constructor(host: HTMLElement, canvas: HTMLCanvasElement, map: WebMap, source: TileSource, version: number,
-    onChange?: (state: MapState) => void) {
+    options: MapOptions) {
+    super();
     this.#host = host;
     this.#canvas = canvas;
     this.#map = map;
     this.#source = source;
     this.#version = version;
-    this.#onChange = onChange;
+    this.#onChange = options.onChange;
+    this.#onViewChange = options.onViewChange;
+    this.#onError = options.onError;
     this.#observer = new ResizeObserver(() => this.#resize());
     this.#observer.observe(host);
     this.#listen();
   }
 
-  /** Puts a map into `host` (which should have a size of its own). Throws if the browser offers no GPU. */
+  /**
+   * Puts a map into `host` (which should have a size of its own). Throws a {@link MapError} if the GPU cannot draw it
+   * (other errors – the tile set's `meta.json` not found, say – as they are).
+   */
   static async create(host: HTMLElement, options: MapOptions = {}): Promise<BirdokuloMap> {
     await load();
     const source = options.archive ? archiveSource(options.archive) : serverSource(options.tiles ?? "/tiles");
@@ -96,14 +124,17 @@ export class BirdokuloMap {
       map = await WebMap.create(canvas, ratio, meta.maxzoom ?? 14, options.forceWebgl ?? false);
     } catch (e) {
       canvas.remove();
-      throw e;
+      throw MapError.from(e);
     }
-    if (Array.isArray(meta.bounds)) map.set_bounds(meta.bounds[0], meta.bounds[1], meta.bounds[2], meta.bounds[3]);
+    // The engine reads meta.json itself: bounds, the data's date, its sources.
+    map.set_meta(JSON.stringify(meta));
+    if (options.zoomRange) map.set_zoom_range(options.zoomRange[0], options.zoomRange[1]);
     if (options.view) map.set_view(options.view.lon, options.view.lat, options.view.zoom ?? 15);
     map.set_orientation(options.pitch ?? 0, options.bearing ?? 0);
     if (options.labels !== undefined) map.set_label_mask(options.labels);
     if (options.terrain !== undefined) map.set_terrain(options.terrain);
-    const m = new BirdokuloMap(host, canvas, map, source, meta.version ?? 0, options.onChange);
+    if (options.twoD) map.set_2d(true);
+    const m = new BirdokuloMap(host, canvas, map, source, meta.version ?? 0, options);
     m.redraw();
     return m;
   }
@@ -131,6 +162,69 @@ export class BirdokuloMap {
     return Array.from(this.#map.view());
   }
 
+  /**
+   * Points `[lon, lat, lon, lat, …]` (degrees) to `[x, y, …]` in CSS pixels from the map's top left, at the ground's
+   * height where the loaded tiles have terrain; NaN for a point behind the camera. As the last frame drew them:
+   * project again on `viewchange`.
+   */
+  project(lonLat: ArrayLike<number>): Float64Array {
+    return this.#map.project(Float64Array.from(lonLat));
+  }
+
+  /** Points `[x, y, …]` (CSS pixels) to the ground under them, `[lon, lat, …]`; NaN above the horizon. */
+  unproject(xy: ArrayLike<number>): Float64Array {
+    return this.#map.unproject(Float64Array.from(xy));
+  }
+
+  /** Grows with every change of the view (centre, zoom, pitch, bearing, size, the ground's height). */
+  viewRevision(): number {
+    return this.#map.view_revision();
+  }
+
+  /** Shows the box (degrees) as large as it fits, `padding` CSS pixels from the edges, at the current pitch and bearing; returns the zoom. */
+  fitBounds(west: number, south: number, east: number, north: number, padding = 0): number {
+    const zoom = this.#map.fit_bounds(west, south, east, north, padding);
+    this.redraw();
+    return zoom;
+  }
+
+  /** The zoom levels allowed (within 0 to 22; default 2 to 19); returns `[min, max]` in effect. */
+  setZoomRange(min: number, max: number): [number, number] {
+    const [a, b] = this.#map.set_zoom_range(min, max);
+    this.redraw();
+    return [a, b];
+  }
+
+  zoomRange(): [number, number] {
+    const [a, b] = this.#map.zoom_range();
+    return [a, b];
+  }
+
+  /** 2D: footprints, flat terrain, north up, no turning or tilting (the gestures are left out); `false`: free, 3D. */
+  set2d(on: boolean): void {
+    this.#map.set_2d(on);
+    this.redraw();
+  }
+
+  is2d(): boolean {
+    return this.#map.is_2d();
+  }
+
+  /** The sources of what the last frame showed, OpenStreetMap first – show them with their licence and link. */
+  sources(): Source[] {
+    return this.#map.sources() as Source[];
+  }
+
+  /** When the tile set's data was taken (ISO 8601), if its `meta.json` says. */
+  dataDate(): string | undefined {
+    return this.#map.data_date();
+  }
+
+  /** The sources the tile set's `meta.json` names. */
+  metaSources(): Source[] {
+    return this.#map.meta_sources() as Source[];
+  }
+
   /** Tilt (0 looks straight down) and turn (0 is north up), in degrees. */
   setOrientation(pitch: number, bearing: number): void {
     this.#map.set_orientation(pitch, bearing);
@@ -148,19 +242,34 @@ export class BirdokuloMap {
     return this.#map.footprints();
   }
 
-  /** Switches to a built-in theme by id. */
+  /** Switches to a built-in theme or a style added with `addStyle`, by id. */
   setTheme(id: string): void {
     this.#map.set_theme(id);
     this.redraw();
   }
 
-  /** Loads a style of one's own (JSON); throws why it is invalid. */
+  /** Loads a style of one's own (JSON; `extends` may name a style added before); throws why it is invalid. */
   loadTheme(json: string): void {
     this.#map.load_theme(json);
     this.redraw();
   }
 
-  /** The current theme: `[id, name, background, "dark" | "light"]`. */
+  /** Adds a style of one's own (with an `id`) for later styles to extend and `setTheme` to find; returns its id. */
+  addStyle(json: string): string {
+    return this.#map.add_style(json);
+  }
+
+  /**
+   * Light or dark appearance (`matchMedia("(prefers-color-scheme: dark)")`, say): switches to that member of the
+   * current theme's pair. Returns whether the theme changed.
+   */
+  setAppearance(dark: boolean): boolean {
+    const changed = this.#map.set_appearance(dark);
+    if (changed) this.redraw();
+    return changed;
+  }
+
+  /** The current theme: `[id, name, background, "dark" | "light", pair's light id, pair's dark id]`. */
   theme(): string[] {
     return Array.from(this.#map.theme());
   }
@@ -216,9 +325,17 @@ export class BirdokuloMap {
     }
   }
 
+  /** The map cannot draw any more: tell the page once. */
+  #fail(error: MapError): void {
+    if (this.#failed) return;
+    this.#failed = true;
+    this.#onError?.(error);
+    this.dispatchEvent(new CustomEvent("error", { detail: error }));
+  }
+
   #frame(): void {
     this.#frameRequested = false;
-    if (this.#destroyed) return;
+    if (this.#destroyed || this.#failed) return;
     const map = this.#map;
     this.#fetchTiles();
     if (map.needs_redraw()) {
@@ -243,10 +360,27 @@ export class BirdokuloMap {
           footprints: map.footprints(),
           attribution: this.#attribution,
         });
-      } catch {
+        const revision = map.view_revision();
+        if (revision !== this.#revision) {
+          this.#revision = revision;
+          this.#onViewChange?.(revision);
+          this.dispatchEvent(new Event("viewchange"));
+        }
+      } catch (e) {
+        const error = MapError.from(e);
+        if (error instanceof MapError && error.kind !== "frame") {
+          this.#fail(error);
+          return;
+        }
         this.redraw();
         return;
       }
+    }
+    // A device lost between frames shows only here.
+    const lost = MapError.from(map.error());
+    if (lost instanceof MapError) {
+      this.#fail(lost);
+      return;
     }
     if (map.needs_redraw()) this.redraw();
     else if (!map.loading()) {
@@ -293,7 +427,8 @@ export class BirdokuloMap {
       const before = this.#pointers.get(e.pointerId);
       if (!before) return;
       const now = this.#local(e);
-      if (this.#pointers.size === 1 && this.#turning) {
+      const flat = map.is_2d();
+      if (this.#pointers.size === 1 && this.#turning && !flat) {
         map.rotate_tilt((now.x - before.x) * 0.3, -(now.y - before.y) * 0.3);
       } else if (this.#pointers.size === 1) {
         map.pan(now.x - before.x, now.y - before.y);
@@ -304,10 +439,10 @@ export class BirdokuloMap {
         const distance = Math.hypot(a.x - b.x, a.y - b.y);
         const angle = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
         if (this.#pinch > 0) map.zoom_around(Math.log2(distance / this.#pinch), (a.x + b.x) / 2, (a.y + b.y) / 2);
-        if (this.#twist !== undefined) map.rotate_tilt(-(((angle - this.#twist + 540) % 360) - 180), 0);
+        if (this.#twist !== undefined && !flat) map.rotate_tilt(-(((angle - this.#twist + 540) % 360) - 180), 0);
         // Both fingers moving up or down together: tilt.
         const [dyA, dyB] = [a.y - a0.y, b.y - b0.y];
-        if (Math.sign(dyA) === Math.sign(dyB) && Math.abs(distance - this.#pinch) < 2) {
+        if (!flat && Math.sign(dyA) === Math.sign(dyB) && Math.abs(distance - this.#pinch) < 2) {
           map.rotate_tilt(0, -(dyA + dyB) * 0.25);
         }
         this.#pinch = distance;

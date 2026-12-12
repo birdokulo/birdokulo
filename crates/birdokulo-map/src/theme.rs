@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Themes: the whole look of the map as data (JSON, format in `docs/map.md`, "Styles and themes"). A theme names
 //! for every feature class its colour, casing, widths by zoom, visibility and zoom range, for labels their size,
-//! colour, halo and capitals, plus the background and the marker. A theme may `extend` a built-in one and change
-//! only some entries – single classes, or whole groups (all roads, all labels, …).
+//! colour, halo and capitals, plus the background and the marker. A theme may `extend` a built-in one or a style
+//! added before ([`Library`]) and change only some entries – single classes, or whole groups (all roads, all labels,
+//! …). A theme may name a light and a dark member of its pair (`pair`); [`Map::set_appearance`] switches between them.
 //!
 //! Styles are untrusted input: [`Theme::from_json`] never panics and reports the first problem with its place
 //! (`classes.motorway.width[2]: zooms must increase`). Built in: `cigno`, `korvo`, `amtlich`.
@@ -199,6 +200,8 @@ pub struct Theme {
     /// How strongly slopes facing away from the light (north-west) darken the ground: 0 = not at all.
     hillshade: f32,
     looks: Vec<Look>,
+    /// The ids of the light and the dark member of this theme's pair (not inherited through `extends`).
+    pair: Option<(String, String)>,
 }
 
 impl Default for Theme {
@@ -352,7 +355,8 @@ fn apply(looks: &mut [Look], classes: &[Class], kind: Kind, entry: &Value, path:
 impl Theme {
     /// A built-in theme by id (`cigno`, `korvo`, `amtlich`).
     pub fn builtin(id: &str) -> Option<Theme> {
-        Self::builtin_json(id).map(|json| Self::parse(json, 0).expect("the built-in themes are valid (tested)"))
+        Self::builtin_json(id)
+            .map(|json| Self::parse(json, 0, &Library::default()).expect("the built-in themes are valid (tested)"))
     }
 
     /// The JSON of a built-in theme – a starting point for one's own.
@@ -365,12 +369,13 @@ impl Theme {
         BUILTIN.iter().map(|(id, _, _)| *id)
     }
 
-    /// Reads a style (untrusted): checks syntax, every key and value, and the result as a whole.
+    /// Reads a style (untrusted): checks syntax, every key and value, and the result as a whole. `extends` may name
+    /// a built-in theme only; [`Library::parse`] also resolves styles added before.
     pub fn from_json(text: &str) -> Result<Theme, StyleError> {
-        Self::parse(text, 0)
+        Self::parse(text, 0, &Library::default())
     }
 
-    fn parse(text: &str, depth: usize) -> Result<Theme, StyleError> {
+    fn parse(text: &str, depth: usize, library: &Library) -> Result<Theme, StyleError> {
         if text.len() > MAX_LEN {
             return err("", format!("style longer than {} KiB", MAX_LEN / 1024));
         }
@@ -387,6 +392,7 @@ impl Theme {
                 "name",
                 "description",
                 "extends",
+                "pair",
                 "background",
                 "marker",
                 "buildings",
@@ -413,12 +419,12 @@ impl Theme {
         let mut theme = match get("extends") {
             Some(v) => {
                 let id = string(v, "extends")?;
-                let json = Self::builtin_json(id).map_or_else(
+                let json = library.json(id).map_or_else(
                     || {
                         err(
                             "extends",
                             format!(
-                                "\"{id}\" is not a built-in theme ({})",
+                                "\"{id}\" is neither a built-in theme ({}) nor a style added before",
                                 Self::builtin_ids().collect::<Vec<_>>().join(", ")
                             ),
                         )
@@ -429,7 +435,9 @@ impl Theme {
                     return err("extends", "too many levels");
                 }
                 set = [true; SLOTS];
-                Self::parse(json, depth + 1)?
+                let mut base = Self::parse(json, depth + 1, library)?;
+                base.pair = None;
+                base
             }
             None => Theme {
                 id: String::new(),
@@ -445,6 +453,7 @@ impl Theme {
                 window_color: [1.0, 0.851, 0.549, 1.0],
                 hillshade: 0.5,
                 looks: vec![Look::default(); SLOTS],
+                pair: None,
             },
         };
         let has_base = get("extends").is_some();
@@ -461,6 +470,25 @@ impl Theme {
         }
         if let Some(v) = get("$schema") {
             string(v, "$schema")?;
+        }
+        if let Some(v) = get("pair") {
+            let (mut light, mut dark) = (None, None);
+            for (key, v) in object(v, "pair")? {
+                let p = join("pair", key);
+                let id = string(v, &p)?;
+                if id.is_empty() {
+                    return err(&p, "empty id");
+                }
+                match key.as_str() {
+                    "light" => light = Some(id.to_owned()),
+                    "dark" => dark = Some(id.to_owned()),
+                    _ => return err(&p, "unknown property (allowed: light, dark)"),
+                }
+            }
+            match (light, dark) {
+                (Some(l), Some(d)) => theme.pair = Some((l, d)),
+                _ => return err("pair", "needs both light and dark"),
+            }
         }
         match get("background") {
             Some(v) => theme.background = color(v, "background")?,
@@ -550,6 +578,11 @@ impl Theme {
         &self.id
     }
 
+    /// The ids of the light and the dark member of this theme's pair, if it names one.
+    pub fn pair(&self) -> Option<(&str, &str)> {
+        self.pair.as_ref().map(|(l, d)| (l.as_str(), d.as_str()))
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -612,6 +645,67 @@ impl Theme {
     }
 }
 
+/// Styles of one's own, by id, that later styles may `extend` and a map may switch to by id (besides the built-in
+/// themes). Each is checked when it is added; it may extend a built-in theme or a style added before it.
+#[derive(Clone, Debug, Default)]
+pub struct Library {
+    styles: Vec<(String, String)>,
+}
+
+/// The most styles a library keeps (styles are untrusted; each may be 256 KiB).
+pub const MAX_STYLES: usize = 64;
+
+impl Library {
+    /// Checks a style and keeps it under its `id` (required, not a built-in id); a style of the same id is
+    /// replaced. Returns the theme.
+    /// A style cannot extend itself; a cycle through several styles (possible by replacing one) ends at the depth
+    /// limit when a theme is resolved.
+    pub fn add(&mut self, json: &str) -> Result<Theme, StyleError> {
+        let theme = self.parse(json)?;
+        let id = theme.id().to_owned();
+        let members = match json::parse(json) {
+            Ok(Value::Object(m)) => m,
+            _ => Vec::new(),
+        };
+        let explicit = members.iter().any(|(k, _)| k == "id");
+        if members.iter().any(|(k, v)| k == "extends" && *v == Value::String(id.clone())) {
+            return err("extends", "a style cannot extend itself");
+        }
+        if !explicit {
+            return err("id", "missing (a style added to the library needs an id)");
+        }
+        if Theme::builtin_json(&id).is_some() {
+            return err("id", format!("\"{id}\" is a built-in theme"));
+        }
+        let full = self.styles.len() >= MAX_STYLES;
+        match self.styles.iter_mut().find(|(i, _)| *i == id) {
+            Some(entry) => entry.1 = json.to_owned(),
+            None if full => return err("", format!("more than {MAX_STYLES} styles")),
+            None => self.styles.push((id, json.to_owned())),
+        }
+        Ok(theme)
+    }
+
+    /// Reads a style (untrusted) whose `extends` may name a built-in theme or a style of this library.
+    pub fn parse(&self, json: &str) -> Result<Theme, StyleError> {
+        Theme::parse(json, 0, self)
+    }
+
+    /// A built-in theme or a style of this library, by id.
+    pub fn theme(&self, id: &str) -> Option<Theme> {
+        Theme::builtin(id).or_else(|| self.json(id).and_then(|json| self.parse(json).ok()))
+    }
+
+    /// Ids of the styles added (not the built-in ones), in the order they were added.
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.styles.iter().map(|(id, _)| id.as_str())
+    }
+
+    fn json(&self, id: &str) -> Option<&str> {
+        Theme::builtin_json(id).or_else(|| self.styles.iter().find(|(i, _)| i == id).map(|(_, j)| j.as_str()))
+    }
+}
+
 fn to_u8(c: [f32; 4]) -> [u8; 4] {
     c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
@@ -625,6 +719,56 @@ impl Map {
 
     pub fn theme(&self) -> &Theme {
         &self.theme
+    }
+
+    /// The styles of one's own this map knows (for `extends` and [`Map::set_theme_id`]).
+    pub fn styles(&self) -> &Library {
+        &self.styles
+    }
+
+    /// Adds a style of one's own to the map's library (it needs an `id`), without switching to it. Returns its id.
+    pub fn add_style(&mut self, json: &str) -> Result<String, StyleError> {
+        self.styles.add(json).map(|t| t.id().to_owned())
+    }
+
+    /// Reads a style (its `extends` may name a style added before) and switches to it.
+    pub fn load_style(&mut self, json: &str) -> Result<(), StyleError> {
+        let theme = self.styles.parse(json)?;
+        self.set_theme(theme);
+        Ok(())
+    }
+
+    /// Switches to a built-in theme or a style added before, by id; false if there is none.
+    pub fn set_theme_id(&mut self, id: &str) -> bool {
+        match self.styles.theme(id) {
+            Some(theme) => {
+                self.set_theme(theme);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Light or dark appearance (the system's, say): switches to that member of the current theme's pair. Returns
+    /// whether the theme changed (false: no pair, or already that member); an error if the pair names an id that
+    /// is neither built in nor added.
+    pub fn set_appearance(&mut self, dark: bool) -> Result<bool, StyleError> {
+        let Some((light, dark_id)) = self.theme.pair() else { return Ok(false) };
+        let id = if dark { dark_id } else { light }.to_owned();
+        if id == self.theme.id() {
+            return Ok(false);
+        }
+        let pair = self.theme.pair.clone();
+        let mut theme = self.styles.theme(&id).ok_or_else(|| StyleError {
+            path: "pair".to_owned(),
+            message: format!("\"{id}\" is neither a built-in theme nor a style added before"),
+        })?;
+        // The member keeps the pair, even if it names none itself: switching back works.
+        if theme.pair.is_none() {
+            theme.pair = pair;
+        }
+        self.set_theme(theme);
+        Ok(true)
     }
 }
 
@@ -711,7 +855,7 @@ mod tests {
             (r#"{"birdokulo_style": 2}"#, "birdokulo_style: version"),
             (&format!(r#"{{{base}, "colour": 1}}"#), "colour: unknown property"),
             (&format!(r#"{{{base}, "extends": "x"}}"#), "JSON syntax error"), // duplicate key
-            (r#"{"birdokulo_style": 1, "extends": "none"}"#, "extends: \"none\" is not a built-in theme"),
+            (r#"{"birdokulo_style": 1, "extends": "none"}"#, "extends: \"none\" is neither a built-in theme"),
             (&format!(r#"{{{base}, "background": "red"}}"#), "background: \"red\" is not a colour"),
             (&format!(r##"{{{base}, "background": "#12345"}}"##), "is not a colour"),
             (&format!(r#"{{{base}, "classes": {{"motorways": {{}}}}}}"#), "classes.motorways: unknown class"),
@@ -825,5 +969,56 @@ mod tests {
         )
         .unwrap();
         assert_eq!(t2.look(Class::Hamlet).color, parse_color("#444").unwrap());
+    }
+
+    #[test]
+    fn styles_extend_styles_of_ones_own() {
+        let mut lib = Library::default();
+        let base = r##"{"birdokulo_style": 1, "id": "blue", "extends": "cigno",
+                        "classes": {"motorway": {"color": "#0000ff"}}}"##;
+        assert_eq!(lib.add(base).unwrap().id(), "blue");
+        let child = r##"{"birdokulo_style": 1, "id": "blue-dark", "extends": "blue", "background": "#000000"}"##;
+        let t = lib.add(child).unwrap();
+        assert_eq!(t.look(Class::Motorway).color, parse_color("#0000ff").unwrap());
+        assert!(t.is_dark());
+        assert_eq!(lib.ids().collect::<Vec<_>>(), ["blue", "blue-dark"]);
+        // Without the library, only built-in themes can be extended.
+        assert!(Theme::from_json(child).unwrap_err().to_string().contains("neither a built-in theme"));
+        // Ids: required, not a built-in one; the same id replaces.
+        let no_id = r#"{"birdokulo_style": 1, "extends": "blue"}"#;
+        assert_eq!(lib.add(no_id).unwrap_err().path, "id");
+        assert!(lib.parse(no_id).is_ok());
+        let builtin = r#"{"birdokulo_style": 1, "id": "korvo", "extends": "cigno"}"#;
+        assert!(lib.add(builtin).unwrap_err().message.contains("built-in"));
+        lib.add(r##"{"birdokulo_style": 1, "id": "blue", "extends": "korvo"}"##).unwrap();
+        assert_eq!(lib.ids().count(), 2);
+        assert!(lib.theme("blue").unwrap().is_dark());
+        // A style cannot extend itself, not even a former version of itself.
+        lib.add(r#"{"birdokulo_style": 1, "id": "loop", "extends": "cigno"}"#).unwrap();
+        let e = lib.add(r#"{"birdokulo_style": 1, "id": "loop", "extends": "loop"}"#).unwrap_err();
+        assert_eq!(e.path, "extends");
+        assert!(lib.theme("loop").is_some());
+    }
+
+    #[test]
+    fn pairs() {
+        let (light, dark) = (Theme::builtin("cigno").unwrap(), Theme::builtin("korvo").unwrap());
+        assert_eq!(light.pair(), Some(("cigno", "korvo")));
+        assert_eq!(dark.pair(), Some(("cigno", "korvo")));
+        assert_eq!(Theme::builtin("amtlich").unwrap().pair(), None);
+        // Not inherited: a style extending cigno has no pair unless it names one.
+        let own = Theme::from_json(r#"{"birdokulo_style": 1, "extends": "cigno"}"#).unwrap();
+        assert_eq!(own.pair(), None);
+        let paired =
+            Theme::from_json(r#"{"birdokulo_style": 1, "extends": "cigno", "pair": {"light": "a", "dark": "b"}}"#);
+        assert_eq!(paired.unwrap().pair(), Some(("a", "b")));
+        for (bad, msg) in [
+            (r#""pair": {"light": "a"}"#, "pair: needs both"),
+            (r#""pair": {"light": "a", "dark": ""}"#, "pair.dark: empty id"),
+            (r#""pair": {"light": "a", "dusk": "b"}"#, "pair.dusk: unknown property"),
+        ] {
+            let e = Theme::from_json(&format!(r#"{{"birdokulo_style": 1, "extends": "cigno", {bad}}}"#)).unwrap_err();
+            assert!(e.to_string().starts_with(msg), "{e}");
+        }
     }
 }

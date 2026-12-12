@@ -2,8 +2,9 @@
 // The map as a Solid component: @birdokulo/sdk draws it and handles input; this adds the buttons (2D/3D, north up,
 // look straight down) and the line of measurements, and takes the first view from the address:
 // `?lon=&lat=&zoom=&pitch=&bearing=`, `?labels=` (label layers), `?terrain=` (exaggeration), `?gl` (WebGL 2),
-// `?archive=<url>` (one archive read with range requests instead of the tile server under /tiles).
-import { BirdokuloMap } from "@birdokulo/sdk";
+// `?archive=<url>` (one archive read with range requests instead of the tile server under /tiles), `?2d` (a flat map
+// with north up, no turning or tilting).
+import { BirdokuloMap, MapError } from "@birdokulo/sdk";
 import { createSignal, onCleanup, onMount } from "solid-js";
 
 export interface MapHandle {
@@ -40,6 +41,8 @@ export default function MapView(props: { ref?: (h: MapHandle) => void; onAttribu
         bearing: num("bearing"),
         labels: num("labels"),
         terrain: num("terrain"),
+        twoD: params.has("2d"),
+        onError: (e) => setStats(`the map stopped: ${e.message}`),
         onChange: (s) => {
           setStats(s.stats);
           setPitch(s.pitch);
@@ -52,7 +55,8 @@ export default function MapView(props: { ref?: (h: MapHandle) => void; onAttribu
         },
       });
     } catch (e) {
-      setStats(`no GPU: ${e}`);
+      // A permanent MapError (no adapter, limits, device): an app would show something else here.
+      setStats(e instanceof MapError ? `no map on this GPU (${e.kind}): ${e.message}` : `no map: ${e}`);
       return;
     }
     const m = map;

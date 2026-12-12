@@ -4,13 +4,14 @@
 
 use std::time::Instant;
 
-use crate::Map;
+use crate::{Map, MapError};
 
 /// Format of offscreen frames.
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-/// A device and queue on the best adapter, without a surface.
-pub fn device() -> Result<(wgpu::Device, wgpu::Queue, String), String> {
+/// A device and queue on the best adapter, without a surface, and the adapter's name and backend. The error says
+/// why there is none ([`MapError::NoAdapter`], [`MapError::Limits`], [`MapError::Device`]).
+pub fn device() -> Result<(wgpu::Device, wgpu::Queue, String), MapError> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
@@ -18,15 +19,9 @@ pub fn device() -> Result<(wgpu::Device, wgpu::Queue, String), String> {
         compatible_surface: None,
         ..Default::default()
     }))
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| MapError::NoAdapter(e.to_string()))?;
     let name = format!("{} ({:?})", adapter.get_info().name, adapter.get_info().backend);
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("birdokulo-map"),
-        required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
-        required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
-        ..Default::default()
-    }))
-    .map_err(|e| e.to_string())?;
+    let (device, queue) = pollster::block_on(crate::request_device(&adapter))?;
     Ok((device, queue, name))
 }
 
@@ -78,8 +73,20 @@ impl Offscreen {
         (self.width, self.height)
     }
 
-    /// Draws the map and reads the frame into [`Offscreen::pixels`].
-    pub fn render(&mut self, map: &mut Map) -> Result<(), String> {
+    /// Draws the map and reads the frame into [`Offscreen::pixels`]. A failed readback is also recorded on the map
+    /// ([`Map::error`]).
+    pub fn render(&mut self, map: &mut Map) -> Result<(), MapError> {
+        if let Some(e) = map.error() {
+            return Err(e);
+        }
+        let result = self.draw(map);
+        if let Err(e) = &result {
+            map.report(MapError::Frame(e.clone()));
+        }
+        result.map_err(MapError::Frame)
+    }
+
+    fn draw(&mut self, map: &mut Map) -> Result<(), String> {
         let started = Instant::now();
         let view = self.texture.create_view(&wgpu::TextureViewDescriptor::default());
         map.render(&view);

@@ -23,8 +23,22 @@ pub const MAGIC: [u8; 4] = *b"BMT1";
 /// The magic of tiles written before the rename (birdokulo, until 2026-12-12); still read, until the next format
 /// version.
 pub const OLD_MAGIC: [u8; 4] = *b"FGT1";
-/// The format version; a client refuses others.
+/// The format version the preparation writes.
 pub const VERSION: u16 = 8;
+/// The oldest format version a client reads. The rule (`docs/map.md`, "Format versions"): a client reads the current
+/// format and the one before it (N-1), so tiles prepared before a format change keep working for one release. Format 8
+/// is the first under this rule; format 7 numbered the fill classes differently and is not read.
+pub const MIN_VERSION: u16 = 8;
+
+/// Whether a client of this crate reads tiles of format `version` ([`MIN_VERSION`] to [`VERSION`]).
+pub fn reads_version(version: u16) -> bool {
+    (MIN_VERSION..=VERSION).contains(&version)
+}
+
+/// The format versions this crate reads, as text for messages: `8` or `8–9`.
+pub fn supported_versions() -> String {
+    if MIN_VERSION == VERSION { VERSION.to_string() } else { format!("{MIN_VERSION}–{VERSION}") }
+}
 /// Tile-local units across a tile.
 pub const EXTENT: i32 = 4096;
 /// Size of the header in bytes.
@@ -333,6 +347,150 @@ pub const SOURCES: [(u32, &str); 17] = [
     (1 << 15, "3D buildings: © GDI-Th, CC BY 4.0"),
     (SOURCE_TERRAIN, "Terrain: © GeoBasis-DE / BKG (2026), dl-de/by-2-0"),
 ];
+/// A source the map's data comes from, as data for a host's attribution: an id that stays the same across releases,
+/// the licence (an SPDX identifier where SPDX has one; empty where the terms are still to be checked – OPEN), a link
+/// (OpenStreetMap: its copyright page, as it asks; the others: the licence text) and the text to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Source {
+    /// The bit in a tile's `flags` (0 for OpenStreetMap, which every tile needs named).
+    pub bit: u32,
+    pub id: &'static str,
+    pub licence: &'static str,
+    pub url: &'static str,
+    pub text: &'static str,
+}
+
+/// OpenStreetMap: every tile holds its data.
+pub const OPENSTREETMAP: Source = Source {
+    bit: 0,
+    id: "osm",
+    licence: "ODbL-1.0",
+    url: "https://www.openstreetmap.org/copyright",
+    text: "© OpenStreetMap contributors",
+};
+
+/// [`SOURCES`] as data, in the same order. Hessen's licence is not named in its attribution text (OPEN).
+pub const SOURCE_INFO: [Source; 17] = [
+    Source {
+        bit: SOURCE_LOD2_BY,
+        id: "lod2-by",
+        licence: "CC-BY-4.0",
+        url: "https://creativecommons.org/licenses/by/4.0/",
+        text: SOURCES[0].1,
+    },
+    Source {
+        bit: 1 << 1,
+        id: "lod2-bw",
+        licence: "DL-DE-BY-2.0",
+        url: "https://www.govdata.de/dl-de/by-2-0",
+        text: SOURCES[1].1,
+    },
+    Source {
+        bit: 1 << 2,
+        id: "lod2-be",
+        licence: "DL-DE-ZERO-2.0",
+        url: "https://www.govdata.de/dl-de/zero-2-0",
+        text: SOURCES[2].1,
+    },
+    Source {
+        bit: 1 << 3,
+        id: "lod2-bb",
+        licence: "DL-DE-BY-2.0",
+        url: "https://www.govdata.de/dl-de/by-2-0",
+        text: SOURCES[3].1,
+    },
+    Source {
+        bit: 1 << 4,
+        id: "lod2-hb",
+        licence: "CC-BY-4.0",
+        url: "https://creativecommons.org/licenses/by/4.0/",
+        text: SOURCES[4].1,
+    },
+    Source {
+        bit: 1 << 5,
+        id: "lod2-hh",
+        licence: "DL-DE-BY-2.0",
+        url: "https://www.govdata.de/dl-de/by-2-0",
+        text: SOURCES[5].1,
+    },
+    Source { bit: 1 << 6, id: "lod2-he", licence: "", url: "", text: SOURCES[6].1 },
+    Source {
+        bit: 1 << 7,
+        id: "lod2-mv",
+        licence: "CC-BY-4.0",
+        url: "https://creativecommons.org/licenses/by/4.0/",
+        text: SOURCES[7].1,
+    },
+    Source {
+        bit: 1 << 8,
+        id: "lod2-ni",
+        licence: "CC-BY-4.0",
+        url: "https://creativecommons.org/licenses/by/4.0/",
+        text: SOURCES[8].1,
+    },
+    Source {
+        bit: 1 << 9,
+        id: "lod2-nw",
+        licence: "DL-DE-ZERO-2.0",
+        url: "https://www.govdata.de/dl-de/zero-2-0",
+        text: SOURCES[9].1,
+    },
+    Source {
+        bit: 1 << 10,
+        id: "lod2-rp",
+        licence: "DL-DE-BY-2.0",
+        url: "https://www.govdata.de/dl-de/by-2-0",
+        text: SOURCES[10].1,
+    },
+    Source {
+        bit: 1 << 11,
+        id: "lod2-sl",
+        licence: "DL-DE-BY-2.0",
+        url: "https://www.govdata.de/dl-de/by-2-0",
+        text: SOURCES[11].1,
+    },
+    Source {
+        bit: 1 << 12,
+        id: "lod2-sn",
+        licence: "DL-DE-BY-2.0",
+        url: "https://www.govdata.de/dl-de/by-2-0",
+        text: SOURCES[12].1,
+    },
+    Source {
+        bit: 1 << 13,
+        id: "lod2-st",
+        licence: "DL-DE-BY-2.0",
+        url: "https://www.govdata.de/dl-de/by-2-0",
+        text: SOURCES[13].1,
+    },
+    Source {
+        bit: 1 << 14,
+        id: "lod2-sh",
+        licence: "CC-BY-4.0",
+        url: "https://creativecommons.org/licenses/by/4.0/",
+        text: SOURCES[14].1,
+    },
+    Source {
+        bit: 1 << 15,
+        id: "lod2-th",
+        licence: "CC-BY-4.0",
+        url: "https://creativecommons.org/licenses/by/4.0/",
+        text: SOURCES[15].1,
+    },
+    Source {
+        bit: SOURCE_TERRAIN,
+        id: "terrain-bkg-dgm200",
+        licence: "DL-DE-BY-2.0",
+        url: "https://www.govdata.de/dl-de/by-2-0",
+        text: SOURCES[16].1,
+    },
+];
+
+/// A source by its id ([`OPENSTREETMAP`] or one of [`SOURCE_INFO`]).
+pub fn source(id: &str) -> Option<&'static Source> {
+    std::iter::once(&OPENSTREETMAP).chain(SOURCE_INFO.iter()).find(|s| s.id == id)
+}
+
 /// The terrain grid comes from the BKG's DGM200 (a client names it whenever it draws the tile).
 pub const SOURCE_TERRAIN: u32 = 1 << 16;
 /// LoD2 building models of Bayern.
@@ -690,7 +848,10 @@ fn push_indices(out: &mut Vec<u8>, indices: &[u32], len: usize) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     Magic,
+    /// A tile format version outside [`MIN_VERSION`]..=[`VERSION`].
     Version(u16),
+    /// An archive version other than [`archive::ARCHIVE_VERSION`].
+    ArchiveVersion(u16),
     Truncated,
     Index,
     IndexLen(u8),
@@ -734,7 +895,12 @@ impl fmt::Display for Error {
         match self {
             Error::Magic => write!(f, "not a birdokulo map tile"),
             Error::Compressed => write!(f, "compressed tile does not inflate"),
-            Error::Version(v) => write!(f, "tile format version {v} is not supported (expected {VERSION})"),
+            Error::Version(v) => {
+                write!(f, "tile format version {v} is not supported (this engine reads {})", supported_versions())
+            }
+            Error::ArchiveVersion(v) => {
+                write!(f, "archive version {v} is not supported (this engine reads {})", archive::ARCHIVE_VERSION)
+            }
             Error::Truncated => write!(f, "tile is truncated"),
             Error::Index => write!(f, "tile has an index out of range"),
             Error::IndexLen(n) => write!(f, "tile has indices of {n} bytes"),
@@ -802,7 +968,7 @@ impl TileView {
             return Err(Error::Magic);
         }
         let version = u16_at(bytes, 4);
-        if version != VERSION {
+        if !reads_version(version) {
             return Err(Error::Version(version));
         }
         let id = TileId::new(bytes[6], u32_at(bytes, 8), u32_at(bytes, 12));
@@ -1164,5 +1330,37 @@ mod tests {
         let (lon, lat) = world_to_lon_lat(x, y);
         assert!((lon - 13.4).abs() < 1e-9 && (lat - 52.52).abs() < 1e-9);
         assert_eq!(lon_lat_to_world(0.0, 0.0), (0.5, 0.5));
+    }
+
+    #[test]
+    fn versions_outside_the_range_are_named() {
+        let mut bytes = Tile::default().encode(TileId::new(3, 1, 2));
+        for (v, ok) in [(MIN_VERSION - 1, false), (MIN_VERSION, true), (VERSION, true), (VERSION + 1, false)] {
+            bytes[4..6].copy_from_slice(&v.to_le_bytes());
+            let parsed = TileView::parse(&bytes);
+            assert_eq!(parsed.is_ok(), ok, "version {v}");
+            if let Err(e) = parsed {
+                assert_eq!(e, Error::Version(v));
+                assert!(e.to_string().contains(&format!("this engine reads {}", supported_versions())), "{e}");
+            }
+        }
+    }
+
+    #[test]
+    fn sources_as_data() {
+        assert_eq!(SOURCE_INFO.len(), SOURCES.len());
+        let mut ids = std::collections::HashSet::new();
+        for (info, (bit, text)) in SOURCE_INFO.iter().zip(SOURCES) {
+            assert_eq!((info.bit, info.text), (bit, text));
+            assert!(ids.insert(info.id), "{} twice", info.id);
+            assert!(!info.id.contains(['\t', '\n']) && !info.text.contains(['\t', '\n']));
+            assert_eq!(info.licence.is_empty(), info.url.is_empty(), "{}", info.id);
+        }
+        for (state, bit) in LOD2_STATES.iter().zip(0..) {
+            assert_eq!(source(&format!("lod2-{state}")).map(|s| s.bit), Some(1 << bit));
+        }
+        assert_eq!(source("osm"), Some(&OPENSTREETMAP));
+        assert_eq!(source("terrain-bkg-dgm200").map(|s| s.bit), Some(SOURCE_TERRAIN));
+        assert!(source("nope").is_none());
     }
 }

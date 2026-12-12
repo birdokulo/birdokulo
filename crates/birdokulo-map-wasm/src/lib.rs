@@ -4,10 +4,38 @@
 
 #![cfg(target_arch = "wasm32")]
 
-use birdokulo_map::format::TileId;
-use birdokulo_map::{Map, Theme};
+use birdokulo_map::format::{Source, TileId};
+use birdokulo_map::{Map, MapError, Theme};
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
+
+/// A JavaScript `Error` named `BirdokuloMapError` with `kind` (`no-adapter`, `limits`, `device`, `device-lost`,
+/// `frame`), `code` (as in the C ABI) and `permanent` (this GPU will not draw the map: show something else).
+fn js_error(e: &MapError) -> JsValue {
+    let error = js_sys::Error::new(&e.to_string());
+    error.set_name("BirdokuloMapError");
+    let set = |key: &str, value: JsValue| {
+        let _ = js_sys::Reflect::set(&error, &JsValue::from_str(key), &value);
+    };
+    set("kind", JsValue::from_str(e.kind()));
+    set("code", JsValue::from(e.code()));
+    set("permanent", JsValue::from_bool(e.is_permanent()));
+    error.into()
+}
+
+/// Sources as an array of `{id, licence, url, text}` (an id this engine does not know: only `id`, the rest empty).
+fn js_sources<'a>(sources: impl Iterator<Item = (&'a str, Option<&'a Source>)>) -> js_sys::Array {
+    sources
+        .map(|(id, s)| {
+            let o = js_sys::Object::new();
+            let (licence, url, text) = s.map_or(("", "", ""), |s| (s.licence, s.url, s.text));
+            for (k, v) in [("id", id), ("licence", licence), ("url", url), ("text", text)] {
+                let _ = js_sys::Reflect::set(&o, &JsValue::from_str(k), &JsValue::from_str(v));
+            }
+            JsValue::from(o)
+        })
+        .collect()
+}
 
 /// The map in a canvas.
 #[wasm_bindgen]
@@ -22,7 +50,8 @@ pub struct WebMap {
 #[wasm_bindgen]
 impl WebMap {
     /// Sets up the GPU for `canvas` (its `width`/`height` are the physical size).
-    /// `force_webgl` skips WebGPU (to compare, or where it misbehaves).
+    /// `force_webgl` skips WebGPU (to compare, or where it misbehaves). Throws a `BirdokuloMapError` (see
+    /// `js_error`) when the GPU cannot draw the map.
     pub async fn create(
         canvas: HtmlCanvasElement,
         pixel_ratio: f64,
@@ -36,7 +65,7 @@ impl WebMap {
         let instance = wgpu::util::new_instance_with_webgpu_detection(desc).await;
         let surface = instance
             .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
-            .map_err(|e| JsValue::from_str(&format!("surface: {e}")))?;
+            .map_err(|e| js_error(&MapError::NoAdapter(format!("no surface for the canvas: {e}"))))?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
@@ -44,22 +73,14 @@ impl WebMap {
                 ..Default::default()
             })
             .await
-            .map_err(|e| JsValue::from_str(&format!("no GPU adapter: {e}")))?;
+            .map_err(|e| js_error(&MapError::NoAdapter(e.to_string())))?;
         let info = adapter.get_info();
         let backend = format!(
             "{:?}{}",
             info.backend,
             if info.name.is_empty() { String::new() } else { format!(" ({})", info.name) }
         );
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("birdokulo-map"),
-                required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
-                required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| JsValue::from_str(&format!("device: {e}")))?;
+        let (device, queue) = birdokulo_map::request_device(&adapter).await.map_err(|e| js_error(&e))?;
         let caps = surface.get_capabilities(&adapter);
         // The style's colours are sRGB values: draw into a non-sRGB format so they come out as written.
         let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).unwrap_or(caps.formats[0]);
@@ -102,6 +123,74 @@ impl WebMap {
 
     pub fn set_view(&mut self, lon: f64, lat: f64, zoom: f64) {
         self.map.set_view(lon, lat, zoom);
+    }
+
+    /// Why the map cannot draw (any more): a `BirdokuloMapError` (device lost, frame failed), or `undefined`.
+    pub fn error(&self) -> JsValue {
+        self.map.error().map_or(JsValue::UNDEFINED, |e| js_error(&e))
+    }
+
+    /// Grows whenever the view changes (centre, zoom, pitch, bearing, size, the ground's height): project again.
+    pub fn view_revision(&self) -> f64 {
+        self.map.view_revision() as f64
+    }
+
+    /// `[lon, lat, …]` (degrees) to `[x, y, …]` (CSS pixels from the canvas's top left), at the ground's height where
+    /// known; NaN behind the camera.
+    pub fn project(&self, lon_lat: &[f64]) -> Vec<f64> {
+        self.map.project(lon_lat)
+    }
+
+    /// `[x, y, …]` (CSS pixels) to `[lon, lat, …]` on the ground; NaN above the horizon.
+    pub fn unproject(&self, xy: &[f64]) -> Vec<f64> {
+        self.map.unproject(xy)
+    }
+
+    /// Shows the box as large as it fits, `padding` CSS pixels from the edges, at the current pitch and bearing.
+    /// Returns the zoom chosen.
+    pub fn fit_bounds(&mut self, west: f64, south: f64, east: f64, north: f64, padding: f64) -> f64 {
+        self.map.fit_bounds(west, south, east, north, padding)
+    }
+
+    /// The zoom levels the camera may take (within 0 to 22; default 2 to 19). Returns `[min, max]` in effect.
+    pub fn set_zoom_range(&mut self, min: f64, max: f64) -> Vec<f64> {
+        let (min, max) = self.map.set_zoom_range(min, max);
+        vec![min, max]
+    }
+
+    /// `[min, max]`.
+    pub fn zoom_range(&self) -> Vec<f64> {
+        let (min, max) = self.map.zoom_range();
+        vec![min, max]
+    }
+
+    /// 2D: footprints, flat terrain, straight down with north up, turning and tilting locked; `false`: free, 3D.
+    pub fn set_2d(&mut self, on: bool) {
+        self.map.set_2d(on);
+    }
+
+    pub fn is_2d(&self) -> bool {
+        self.map.is_2d()
+    }
+
+    /// The sources of what the last frame showed: `[{id, licence, url, text}, …]`, OpenStreetMap first.
+    pub fn sources(&self) -> js_sys::Array {
+        js_sources(self.map.sources().into_iter().map(|s| (s.id, Some(s))))
+    }
+
+    /// Reads the tile set's `meta.json` (text): bounds, data date, sources. Throws why it is invalid.
+    pub fn set_meta(&mut self, json: &str) -> Result<(), JsValue> {
+        self.map.set_meta(json).map(|_| ()).map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// The data's date from `meta.json` (ISO 8601), or `undefined`.
+    pub fn data_date(&self) -> Option<String> {
+        self.map.meta().and_then(|m| m.data_date.clone())
+    }
+
+    /// The sources `meta.json` names: `[{id, licence, url, text}, …]`.
+    pub fn meta_sources(&self) -> js_sys::Array {
+        js_sources(self.map.meta().map(|m| m.source_info()).unwrap_or_default().into_iter())
     }
 
     /// `[lon, lat, zoom, pitch, bearing]` (degrees).
@@ -192,22 +281,31 @@ impl WebMap {
         Theme::builtin_json(id).map(str::to_owned)
     }
 
-    /// Switches to a built-in theme; throws for an unknown id.
+    /// Switches to a built-in theme or a style added with `add_style`; throws for an unknown id.
     pub fn set_theme(&mut self, id: &str) -> Result<(), JsValue> {
-        let theme = Theme::builtin(id).ok_or_else(|| JsValue::from_str(&format!("no built-in theme \"{id}\"")))?;
-        self.map.set_theme(theme);
-        Ok(())
+        if self.map.set_theme_id(id) { Ok(()) } else { Err(JsValue::from_str(&format!("no theme \"{id}\""))) }
     }
 
-    /// Loads a style (JSON; format in `docs/map.md`) and switches to it. Throws with the reason if it is invalid;
-    /// the map then keeps its theme.
+    /// Loads a style (JSON; format in `docs/map.md`; `extends` may name a style added before) and switches to it.
+    /// Throws with the reason if it is invalid; the map then keeps its theme.
     pub fn load_theme(&mut self, json: &str) -> Result<(), JsValue> {
-        let theme = Theme::from_json(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        self.map.set_theme(theme);
-        Ok(())
+        self.map.load_style(json).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
-    /// The current theme: `[id, name, background "#rrggbb", "dark" | "light"]`.
+    /// Adds a style of one's own (with an `id`) for later styles to extend and `set_theme` to find, without
+    /// switching to it. Returns its id; throws why it is invalid.
+    pub fn add_style(&mut self, json: &str) -> Result<String, JsValue> {
+        self.map.add_style(json).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Light or dark appearance: switches to that member of the current theme's pair. Returns whether the theme
+    /// changed; throws if the pair names an unknown id.
+    pub fn set_appearance(&mut self, dark: bool) -> Result<bool, JsValue> {
+        self.map.set_appearance(dark).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// The current theme: `[id, name, background "#rrggbb", "dark" | "light", pair's light id, pair's dark id]`
+    /// (the pair's ids empty without one).
     pub fn theme(&self) -> Vec<String> {
         let t = self.map.theme();
         let [r, g, b, _] = t.background().map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
@@ -216,6 +314,8 @@ impl WebMap {
             t.name().to_owned(),
             format!("#{r:02x}{g:02x}{b:02x}"),
             if t.is_dark() { "dark" } else { "light" }.to_owned(),
+            t.pair().map_or("", |p| p.0).to_owned(),
+            t.pair().map_or("", |p| p.1).to_owned(),
         ]
     }
 
@@ -241,13 +341,17 @@ impl WebMap {
     }
 
     /// Draws a frame. Returns `[tiles, fallback tiles, draw calls, triangles, labels, GPU ms]` (GPU ms: of an
-    /// earlier frame, NaN where the adapter has no timestamp queries).
+    /// earlier frame, NaN where the adapter has no timestamp queries). Throws a `BirdokuloMapError`: `frame` when
+    /// the surface was not ready (draw again), `device-lost` when the map cannot draw any more.
     pub fn render(&mut self) -> Result<Vec<f64>, JsValue> {
+        if let Some(e) = self.map.error() {
+            return Err(js_error(&e));
+        }
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             _ => {
                 self.surface.configure(self.map.device(), &self.config);
-                return Err(JsValue::from_str("surface not ready"));
+                return Err(js_error(&MapError::Frame("surface not ready".to_owned())));
             }
         };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());

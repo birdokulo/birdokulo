@@ -7,9 +7,11 @@
 //! any texture view of the format the map was created with.
 
 mod edges;
+mod error;
 mod gpu;
 mod json;
 pub mod labels;
+pub mod meta;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod offscreen;
 pub mod style;
@@ -19,21 +21,26 @@ pub mod theme;
 use std::collections::HashMap;
 
 pub use birdokulo_map_format as format;
-use birdokulo_map_format::{EXTENT, TileId, TileView, lon_lat_to_world, world_to_lon_lat};
+use birdokulo_map_format::{EXTENT, Source, TileId, TileView, lon_lat_to_world, world_to_lon_lat};
+pub use error::{MapError, request_device, required_limits};
 pub use gpu::SAMPLE_COUNT;
 use gpu::{Draw, Gpu, GpuTile};
 pub use labels::{LABELS_ALL, LABELS_HOUSE_NUMBERS, LABELS_PLACES, LABELS_POIS, LABELS_ROADS, LABELS_WATER};
+pub use meta::TileSetMeta;
 use text::Atlas;
 pub use text::TextVertex;
-pub use theme::{StyleError, Theme};
+pub use theme::{Library, StyleError, Theme};
 pub use wgpu;
 
 /// Attribution the data needs; hosts show it on the map.
 pub const ATTRIBUTION: &str = "© OpenStreetMap contributors, ODbL 1.0";
 /// Logical pixels across the whole world at zoom 0 (zoom levels as in OpenStreetMap's tiles).
 const WORLD_PIXELS: f64 = 256.0;
-const MIN_ZOOM: f64 = 2.0;
-const MAX_ZOOM: f64 = 19.0;
+/// The zoom range a map starts with ([`Map::set_zoom_range`] changes it).
+pub const DEFAULT_ZOOM_RANGE: (f64, f64) = (2.0, 19.0);
+/// The widest zoom range a host may set. Above z19 the engine is not measured (OPEN): tiles are overzoomed from z14,
+/// the camera's matrices are computed in `f64` relative to the centre.
+pub const ZOOM_LIMITS: (f64, f64) = (0.0, 22.0);
 /// Tiles fetched at the same time.
 const MAX_IN_FLIGHT: usize = 12;
 /// Tiles kept on the GPU before the least recently used go.
@@ -338,6 +345,18 @@ pub struct Map {
     footprints: bool,
     /// The terrain exaggeration for 3D (`camera.exaggeration` is 0 in 2D).
     terrain_3d: f64,
+    /// The zoom levels the camera may take (`set_zoom_range`).
+    zoom_range: (f64, f64),
+    /// Counts every change of what a screen point shows ([`Map::view_revision`]).
+    revision: u64,
+    /// A flat map: footprints, flat terrain, pitch and bearing 0 and locked ([`Map::set_2d`]).
+    two_d: bool,
+    /// The device's loss or unexpected errors ([`Map::error`]).
+    fault: error::Fault,
+    /// The tile set's `meta.json` ([`Map::set_meta`]).
+    meta: Option<TileSetMeta>,
+    /// Styles of one's own, for `extends` and switching by id ([`Map::add_style`]).
+    styles: Library,
 }
 
 impl std::fmt::Debug for Map {
@@ -386,6 +405,7 @@ impl Map {
             elevation: 0.0,
             exaggeration: 1.0,
         };
+        let fault = error::Fault::watch(&device);
         Map {
             gpu: Gpu::new(device, queue, format, camera.width, camera.height),
             camera,
@@ -404,7 +424,37 @@ impl Map {
             dirty: true,
             stats: FrameStats::default(),
             theme: Theme::default(),
+            zoom_range: DEFAULT_ZOOM_RANGE,
+            revision: 0,
+            two_d: false,
+            fault,
+            meta: None,
+            styles: Library::default(),
         }
+    }
+
+    /// Something changed that moves what is drawn where: a new frame is due and the view revision grows.
+    fn moved(&mut self) {
+        self.dirty = true;
+        self.revision += 1;
+    }
+
+    /// A number that grows whenever the view changes – centre, zoom, pitch, bearing, size, or the height of the
+    /// ground the camera looks at – so a host that draws things of its own over the map (pins, say) knows when to
+    /// project them again ([`Map::project`]).
+    pub fn view_revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Why the map cannot draw (any more): its device was lost, or a frame failed. A map with an error draws
+    /// nothing; a host creates a new one or falls back to something else ([`MapError::is_permanent`]).
+    pub fn error(&self) -> Option<MapError> {
+        self.fault.get()
+    }
+
+    /// Records why a frame could not be drawn (for hosts that present the frame themselves).
+    pub fn report(&self, error: MapError) {
+        self.fault.set(error);
     }
 
     pub fn camera(&self) -> Camera {
@@ -433,7 +483,7 @@ impl Map {
         self.camera.height = height.max(1);
         self.camera.pixel_ratio = pixel_ratio;
         self.gpu.resize(self.camera.width, self.camera.height);
-        self.dirty = true;
+        self.moved();
     }
 
     /// Centre (degrees) and zoom.
@@ -446,8 +496,86 @@ impl Map {
         let (x, y) = lon_lat_to_world(lon, lat);
         self.camera.x = x;
         self.camera.y = y;
-        self.camera.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
-        self.dirty = true;
+        self.camera.zoom = zoom.clamp(self.zoom_range.0, self.zoom_range.1);
+        self.moved();
+    }
+
+    /// The zoom levels the camera may take: at least `min`, at most `max` (within [`ZOOM_LIMITS`]; default
+    /// [`DEFAULT_ZOOM_RANGE`]). Returns the range in effect; the current zoom is moved into it.
+    pub fn set_zoom_range(&mut self, min: f64, max: f64) -> (f64, f64) {
+        let (lo, hi) = ZOOM_LIMITS;
+        let min = if min.is_finite() { min.clamp(lo, hi) } else { lo };
+        let max = if max.is_finite() { max.clamp(lo, hi) } else { hi };
+        self.zoom_range = (min.min(max), max.max(min));
+        let zoom = self.camera.zoom.clamp(self.zoom_range.0, self.zoom_range.1);
+        if zoom != self.camera.zoom {
+            self.camera.zoom = zoom;
+            self.moved();
+        }
+        self.zoom_range
+    }
+
+    pub fn zoom_range(&self) -> (f64, f64) {
+        self.zoom_range
+    }
+
+    /// Shows the box `west, south, east, north` (degrees) as large as it fits, `padding` logical pixels from every
+    /// edge, at the current pitch and bearing (a tilted view shows the box's near side larger: the box is fitted as
+    /// it appears, not as seen from above). The zoom stays within the zoom range; returns the zoom chosen.
+    pub fn fit_bounds(&mut self, west: f64, south: f64, east: f64, north: f64, padding: f64) -> f64 {
+        let (west, east) = (west.min(east), west.max(east));
+        let (south, north) = (south.min(north), south.max(north));
+        let r = self.camera.pixel_ratio;
+        let pad = if padding.is_finite() { padding.max(0.0) * r } else { 0.0 };
+        let (w, h) = (self.camera.width as f64, self.camera.height as f64);
+        let pad = pad.min(w / 2.0 - 1.0).min(h / 2.0 - 1.0).max(0.0);
+        let corners = [
+            lon_lat_to_world(west, north),
+            lon_lat_to_world(east, north),
+            lon_lat_to_world(east, south),
+            lon_lat_to_world(west, south),
+        ];
+        let (x0, y0) = lon_lat_to_world(west, north);
+        let (x1, y1) = lon_lat_to_world(east, south);
+        let mut cam = self.camera;
+        (cam.x, cam.y) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        // The box's extent on the screen (physical pixels), or none if a corner is behind the camera.
+        let extent = |cam: &Camera| -> Option<[f64; 4]> {
+            let mut e = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+            for (x, y) in corners {
+                let (sx, sy) = cam.to_screen(x, y)?;
+                e = [e[0].min(sx), e[1].min(sy), e[2].max(sx), e[3].max(sy)];
+            }
+            Some(e)
+        };
+        let fits = |e: [f64; 4]| e[2] - e[0] <= w - 2.0 * pad && e[3] - e[1] <= h - 2.0 * pad;
+        // Zoom by bisection (a tilted projection is not linear in the zoom), then move the centre so the box's
+        // extent sits in the middle of the screen; twice, since moving changes the perspective a little.
+        for _ in 0..3 {
+            let (mut lo, mut hi) = self.zoom_range;
+            cam.zoom = hi;
+            if extent(&cam).is_some_and(fits) {
+                lo = hi;
+            }
+            for _ in 0..40 {
+                if lo == hi {
+                    break;
+                }
+                cam.zoom = (lo + hi) / 2.0;
+                if extent(&cam).is_some_and(fits) { lo = cam.zoom } else { hi = cam.zoom }
+            }
+            cam.zoom = lo;
+            if let Some(e) = extent(&cam)
+                && let Some((mx, my)) = cam.to_world((e[0] + e[2]) / 2.0, (e[1] + e[3]) / 2.0)
+            {
+                (cam.x, cam.y) = ((cam.x + mx - cam.x).clamp(0.0, 1.0), (cam.y + my - cam.y).clamp(0.0, 1.0));
+            }
+        }
+        self.camera.x = cam.x;
+        self.camera.y = cam.y;
+        self.camera.zoom = cam.zoom;
+        self.moved();
+        cam.zoom
     }
 
     /// Moves the map by logical pixels (the ground under the pointer follows it).
@@ -458,19 +586,19 @@ impl Map {
             self.camera.x = (self.camera.x + b.0 - a.0).clamp(0.0, 1.0);
             self.camera.y = (self.camera.y + b.1 - a.1).clamp(0.0, 1.0);
         }
-        self.dirty = true;
+        self.moved();
     }
 
     /// Zooms by `delta` levels keeping the point under `(x, y)` (logical pixels) where it is.
     pub fn zoom_around(&mut self, delta: f64, x: f64, y: f64) {
         let r = self.camera.pixel_ratio;
         let before = self.camera.to_world(x * r, y * r);
-        self.camera.zoom = (self.camera.zoom + delta).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.camera.zoom = (self.camera.zoom + delta).clamp(self.zoom_range.0, self.zoom_range.1);
         if let (Some(before), Some(after)) = (before, self.camera.to_world(x * r, y * r)) {
             self.camera.x = (self.camera.x + before.0 - after.0).clamp(0.0, 1.0);
             self.camera.y = (self.camera.y + before.1 - after.1).clamp(0.0, 1.0);
         }
-        self.dirty = true;
+        self.moved();
     }
 
     /// Pitch (degrees from straight down, `0..=60`) and bearing (degrees clockwise from north).
@@ -478,10 +606,71 @@ impl Map {
         (self.camera.pitch, self.camera.bearing)
     }
 
+    /// Ignored in 2D ([`Map::set_2d`]): the map then looks straight down with north up.
     pub fn set_orientation(&mut self, pitch: f64, bearing: f64) {
+        if self.two_d {
+            return;
+        }
         self.camera.pitch = pitch.clamp(0.0, MAX_PITCH);
         self.camera.bearing = bearing.rem_euclid(360.0);
-        self.dirty = true;
+        self.moved();
+    }
+
+    /// 2D (`true`): a flat map – buildings as footprints, the terrain flat, the camera straight down with north up,
+    /// and turning and tilting locked (hosts leave out those gestures). 3D (`false`): the camera is free again and
+    /// buildings stand on the terrain ([`Map::set_footprints`] keeps footprints on a free camera).
+    pub fn set_2d(&mut self, on: bool) {
+        self.two_d = false;
+        if on {
+            self.set_orientation(0.0, 0.0);
+        }
+        self.set_footprints(on);
+        self.two_d = on;
+        self.moved();
+    }
+
+    pub fn is_2d(&self) -> bool {
+        self.two_d
+    }
+
+    /// Points (degrees, `[lon, lat, lon, lat, …]`) to the screen (logical pixels, `[x, y, …]`), each at the height
+    /// of the ground under it where a loaded tile has terrain (else at the ground under the centre); NaN for a point
+    /// behind the camera. As the last frame drew them – call it again when [`Map::view_revision`] changes.
+    pub fn project(&self, lon_lat: &[f64]) -> Vec<f64> {
+        let r = self.camera.pixel_ratio;
+        lon_lat
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|p| {
+                let (x, y) = lon_lat_to_world(p[0], p[1]);
+                let ground = match self.terrain_at(x, y) {
+                    Some(m) => m * self.camera.exaggeration,
+                    None => self.camera.elevation,
+                };
+                match self.camera.to_screen_at(x, y, ground) {
+                    Some((sx, sy)) => [sx / r, sy / r],
+                    None => [f64::NAN; 2],
+                }
+            })
+            .collect()
+    }
+
+    /// Screen points (logical pixels, `[x, y, …]`) to the ground under them (degrees, `[lon, lat, …]`), taken at the
+    /// height of the ground under the centre; NaN above the horizon.
+    pub fn unproject(&self, xy: &[f64]) -> Vec<f64> {
+        let r = self.camera.pixel_ratio;
+        xy.as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|p| match self.camera.to_world(p[0] * r, p[1] * r) {
+                Some((x, y)) => {
+                    let (lon, lat) = world_to_lon_lat(x, y);
+                    [lon, lat]
+                }
+                None => [f64::NAN; 2],
+            })
+            .collect()
     }
 
     /// Turns the map by `bearing` degrees and tilts it by `pitch` degrees, around the centre.
@@ -501,6 +690,14 @@ impl Map {
         out
     }
 
+    /// The sources of what the last frame showed, as data: OpenStreetMap first, then those of the drawn tiles (in
+    /// the order of [`birdokulo_map_format::SOURCE_INFO`]). [`Map::attribution`] is the same as one line of text.
+    pub fn sources(&self) -> Vec<&'static Source> {
+        std::iter::once(&format::OPENSTREETMAP)
+            .chain(format::SOURCE_INFO.iter().filter(|s| self.sources & s.bit != 0))
+            .collect()
+    }
+
     /// A marker at a position (degrees), or none.
     pub fn set_marker(&mut self, at: Option<(f64, f64)>) {
         self.marker = at.map(|(lon, lat)| lon_lat_to_world(lon, lat));
@@ -517,10 +714,12 @@ impl Map {
 
     /// 2D (`true`): buildings as flat footprints and the terrain laid flat; 3D (`false`, default): buildings as
     /// bodies on the terrain. Only what is drawn changes: the map can still be turned and tilted.
+    /// In 2D ([`Map::set_2d`]) footprints stay on.
     pub fn set_footprints(&mut self, on: bool) {
+        let on = on || self.two_d;
         self.footprints = on;
         self.camera.exaggeration = if on { 0.0 } else { self.terrain_3d };
-        self.dirty = true;
+        self.moved();
     }
 
     pub fn footprints(&self) -> bool {
@@ -531,7 +730,7 @@ impl Map {
     pub fn set_terrain(&mut self, exaggeration: f64) {
         self.terrain_3d = if exaggeration.is_finite() { exaggeration.clamp(0.0, 10.0) } else { 1.0 };
         self.camera.exaggeration = if self.footprints { 0.0 } else { self.terrain_3d };
-        self.dirty = true;
+        self.moved();
     }
 
     /// The terrain exaggeration for 3D (in 2D the terrain is drawn flat whatever it is).
@@ -752,12 +951,21 @@ impl Map {
     }
 
     /// Draws a frame into `target` (a view of a texture of the map's format and size).
+    /// Draws nothing once the device is lost ([`Map::error`]).
     pub fn render(&mut self, target: &wgpu::TextureView) -> FrameStats {
+        if self.fault.get().is_some() {
+            self.dirty = false;
+            return FrameStats::default();
+        }
         let started = now_ms();
         self.frame += 1;
         // The camera looks at the ground under the centre.
         let ground = self.terrain_at(self.camera.x, self.camera.y).unwrap_or(0.0);
-        self.camera.elevation = ground * self.camera.exaggeration;
+        let elevation = ground * self.camera.exaggeration;
+        if elevation != self.camera.elevation {
+            self.camera.elevation = elevation;
+            self.revision += 1;
+        }
         self.light = self.camera.light_frame();
         let mut stats = FrameStats::default();
         let mut draws: Vec<Draw> = Vec::new();
@@ -849,5 +1057,136 @@ impl Map {
         );
         stats.labels = count;
         out
+    }
+}
+
+/// The camera, the view and the theme on a real map; skipped where the machine has no GPU adapter.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    fn map(width: u32, height: u32) -> Option<Map> {
+        match offscreen::device() {
+            Ok((device, queue, _)) => Some(Map::new(device, queue, offscreen::FORMAT, width, height, 2.0, 14)),
+            Err(e) => {
+                eprintln!("skipped: {e}");
+                None
+            }
+        }
+    }
+
+    #[test]
+    fn project_and_unproject() {
+        let Some(mut m) = map(1200, 800) else { return };
+        m.set_view(13.4, 52.52, 15.0);
+        m.set_orientation(45.0, 30.0);
+        // The centre is in the middle of the screen (logical pixels).
+        let c = m.project(&[13.4, 52.52]);
+        assert!((c[0] - 300.0).abs() < 1e-6 && (c[1] - 200.0).abs() < 1e-6, "{c:?}");
+        let screen = m.project(&[13.401, 52.521, 13.399, 52.519]);
+        let back = m.unproject(&screen);
+        for (a, b) in back.iter().zip([13.401, 52.521, 13.399, 52.519]) {
+            assert!((a - b).abs() < 1e-9, "{back:?}");
+        }
+        assert!(m.project(&[13.4]).is_empty());
+    }
+
+    #[test]
+    fn view_revision_counts_moves() {
+        let Some(mut m) = map(400, 300) else { return };
+        let r = m.view_revision();
+        m.set_marker(Some((13.4, 52.5)));
+        m.set_label_mask(1);
+        assert_eq!(m.view_revision(), r);
+        m.pan(10.0, 0.0);
+        m.zoom_around(0.5, 10.0, 10.0);
+        m.set_orientation(10.0, 10.0);
+        m.resize(500, 300, 2.0);
+        assert_eq!(m.view_revision(), r + 4);
+    }
+
+    #[test]
+    fn fit_bounds_tilted_and_turned() {
+        let Some(mut m) = map(1200, 800) else { return };
+        let (w, s, e, n) = (13.37, 52.50, 13.43, 52.53);
+        for (pitch, bearing) in [(0.0, 0.0), (50.0, 40.0), (60.0, 200.0)] {
+            m.set_orientation(pitch, bearing);
+            let zoom = m.fit_bounds(w, s, e, n, 20.0);
+            let p = m.project(&[w, n, e, n, e, s, w, s]);
+            let (xs, ys): (Vec<f64>, Vec<f64>) = p.chunks(2).map(|c| (c[0], c[1])).unzip();
+            let (x0, x1) = (xs.iter().copied().fold(f64::MAX, f64::min), xs.iter().copied().fold(f64::MIN, f64::max));
+            let (y0, y1) = (ys.iter().copied().fold(f64::MAX, f64::min), ys.iter().copied().fold(f64::MIN, f64::max));
+            assert!(x0 >= 19.0 && x1 <= 581.0 && y0 >= 19.0 && y1 <= 381.0, "{pitch} {bearing}: {p:?}");
+            // Tight: one side touches its padding, and the box is in the middle.
+            assert!((x0 - 20.0).abs() < 1.0 || (y0 - 20.0).abs() < 1.0, "{pitch} {bearing}: {p:?}");
+            assert!(((x0 + x1) / 2.0 - 300.0).abs() < 1.0 && ((y0 + y1) / 2.0 - 200.0).abs() < 1.0);
+            assert!((12.0..17.0).contains(&zoom), "{zoom}");
+        }
+    }
+
+    #[test]
+    fn zoom_range() {
+        let Some(mut m) = map(400, 300) else { return };
+        assert_eq!(m.zoom_range(), DEFAULT_ZOOM_RANGE);
+        assert_eq!(m.set_zoom_range(5.0, 8.0), (5.0, 8.0));
+        m.set_view(13.4, 52.5, 15.0);
+        assert_eq!(m.view().2, 8.0);
+        m.zoom_around(-10.0, 0.0, 0.0);
+        assert_eq!(m.view().2, 5.0);
+        assert_eq!(m.fit_bounds(13.0, 52.0, 13.001, 52.001, 0.0), 8.0);
+        assert_eq!(m.set_zoom_range(-3.0, 40.0), ZOOM_LIMITS);
+        assert_eq!(m.set_zoom_range(9.0, 10.0), (9.0, 10.0));
+        assert_eq!(m.view().2, 9.0);
+        assert_eq!(m.set_zoom_range(9.0, 7.0), (7.0, 9.0));
+    }
+
+    #[test]
+    fn two_d_locks_the_camera() {
+        let Some(mut m) = map(400, 300) else { return };
+        m.set_orientation(40.0, 90.0);
+        m.set_2d(true);
+        assert!(m.is_2d() && m.footprints());
+        assert_eq!(m.orientation(), (0.0, 0.0));
+        m.set_orientation(40.0, 90.0);
+        m.rotate_tilt(10.0, 10.0);
+        m.set_footprints(false);
+        assert_eq!(m.orientation(), (0.0, 0.0));
+        assert!(m.footprints());
+        m.set_2d(false);
+        assert!(!m.is_2d() && !m.footprints());
+        m.set_orientation(40.0, 90.0);
+        assert_eq!(m.orientation(), (40.0, 90.0));
+    }
+
+    #[test]
+    fn sources_meta_and_appearance() {
+        let Some(mut m) = map(400, 300) else { return };
+        assert_eq!(m.sources().iter().map(|s| s.id).collect::<Vec<_>>(), ["osm"]);
+        assert!(m.error().is_none());
+        m.set_meta(
+            r#"{"bounds": [13.0, 52.0, 14.0, 53.0], "data_date": "2026-12-01T00:00:00Z", "sources": [{"id": "osm"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(m.meta().and_then(|x| x.data_date.as_deref()), Some("2026-12-01T00:00:00Z"));
+        assert!(m.set_meta("{").is_err());
+        assert!(m.meta().is_some());
+        assert_eq!(m.set_appearance(false), Ok(false));
+        assert_eq!(m.set_appearance(true), Ok(true));
+        assert_eq!(m.theme().id(), "korvo");
+        assert!(m.set_theme_id("amtlich"));
+        assert_eq!(m.set_appearance(false), Ok(false));
+        m.add_style(
+            r##"{"birdokulo_style": 1, "id": "day", "extends": "amtlich", "pair": {"light": "day", "dark": "night"}}"##,
+        )
+        .unwrap();
+        m.add_style(r##"{"birdokulo_style": 1, "id": "night", "extends": "day", "background": "#101010"}"##).unwrap();
+        assert!(m.set_theme_id("day"));
+        assert_eq!(m.set_appearance(true), Ok(true));
+        assert_eq!((m.theme().id(), m.theme().is_dark()), ("night", true));
+        // The dark member names no pair of its own; it keeps the one it came from, so switching back works.
+        assert_eq!(m.set_appearance(false), Ok(true));
+        assert_eq!(m.theme().id(), "day");
+        m.load_style(r#"{"birdokulo_style": 1, "extends": "night", "pair": {"light": "x", "dark": "night"}}"#).unwrap();
+        assert!(m.set_appearance(false).is_err());
     }
 }

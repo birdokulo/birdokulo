@@ -8,12 +8,35 @@
 //! (`docs/map.md`, "Labels").
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use birdokulo_map_format::{Class, Icon};
 use rayon::prelude::*;
 
 use crate::geom::{P, point_in_ring, ring_area};
 use crate::osm::{assemble, merge_lines};
+
+/// The language of the names (`build --lang de`): `name:<lang>` where a feature has it, else `name`. Set once,
+/// before the passes; without it, `name`.
+static LANGUAGE_KEY: OnceLock<String> = OnceLock::new();
+
+/// Names in `lang` (an OSM language code such as `de`, `en`, `fr`; letters, digits, `-` and `_`).
+pub fn set_language(lang: &str) -> Result<(), String> {
+    if lang.is_empty() || !lang.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err(format!("not a language code: {lang:?}"));
+    }
+    LANGUAGE_KEY.set(format!("name:{lang}")).map_err(|_| "the language is already set".to_owned())
+}
+
+/// The name of a feature to label: in the chosen language where it has one, else `name`; none if empty.
+pub fn name<'a>(tags: &HashMap<&str, &'a str>) -> Option<&'a str> {
+    LANGUAGE_KEY
+        .get()
+        .and_then(|key| tags.get(key.as_str()))
+        .filter(|n| !n.is_empty())
+        .or_else(|| tags.get("name").filter(|n| !n.is_empty()))
+        .copied()
+}
 
 /// A label at a point: station, point of interest, lake, park, square.
 #[derive(Debug, Clone)]
@@ -220,19 +243,19 @@ impl WayLabels {
         if closed && let Some(n) = tags.get("addr:housenumber").and_then(|t| HouseNumber::new([0.0, 0.0], t)) {
             self.numbers.push((refs[0], refs[refs.len() / 2], n));
         }
-        let Some(name) = tags.get("name").filter(|n| !n.is_empty()) else { return };
+        let Some(name) = name(tags) else { return };
         if let Some(spec) = line_spec(tags) {
-            self.lines.push((spec, (*name).into(), refs.to_vec()));
+            self.lines.push((spec, name.into(), refs.to_vec()));
         } else if closed && let Some(spec) = point_spec(tags) {
-            self.areas.push((spec, (*name).into(), refs.to_vec()));
+            self.areas.push((spec, name.into(), refs.to_vec()));
         }
     }
 
     /// A multipolygon relation.
     pub fn multipolygon(&mut self, tags: &HashMap<&str, &str>, members: impl FnOnce() -> Vec<(i64, bool)>) {
-        let Some(name) = tags.get("name").filter(|n| !n.is_empty()) else { return };
+        let Some(name) = name(tags) else { return };
         if let Some(spec) = point_spec(tags) {
-            self.multipolygons.push((spec, (*name).into(), members()));
+            self.multipolygons.push((spec, name.into(), members()));
         }
     }
 
@@ -275,14 +298,14 @@ impl NodeLabels {
         if let Some(n) = tags.get("addr:housenumber").and_then(|t| HouseNumber::new(point, t)) {
             self.numbers.push(n);
         }
-        let Some(name) = tags.get("name").filter(|n| !n.is_empty()) else { return };
+        let Some(name) = name(tags) else { return };
         if let Some((class, icon, min_zoom, rank)) = point_spec(tags) {
             // A lake, park or square drawn as a point: its zoom is the kind's middle ground.
             let min_zoom = match by_area(class, icon, 0.0) {
                 (0, _) => min_zoom,
                 _ => min_zoom.max(150),
             };
-            self.points.push(PointLabel { class, icon, min_zoom, rank, point, name: (*name).into() });
+            self.points.push(PointLabel { class, icon, min_zoom, rank, point, name: name.into() });
         }
     }
 
@@ -401,6 +424,18 @@ mod tests {
 
     fn tags<'a>(pairs: &[(&'a str, &'a str)]) -> HashMap<&'a str, &'a str> {
         pairs.iter().copied().collect()
+    }
+
+    #[test]
+    fn names_in_a_language() {
+        // The language is global; `xx` is in no other test's tags.
+        super::set_language("xx").unwrap();
+        assert!(super::set_language("de").is_err() && super::set_language("d e").is_err());
+        let tags = HashMap::from([("name", "Frankfurt (Oder)"), ("name:xx", "Frankfurt nad Odrą")]);
+        assert_eq!(super::name(&tags), Some("Frankfurt nad Odrą"));
+        let tags = HashMap::from([("name", "Cottbus"), ("name:xx", "")]);
+        assert_eq!(super::name(&tags), Some("Cottbus"));
+        assert_eq!(super::name(&HashMap::from([("name", "")])), None);
     }
 
     #[test]

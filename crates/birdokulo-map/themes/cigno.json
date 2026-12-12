@@ -4,6 +4,7 @@
   "id": "cigno",
   "name": "cigno",
   "description": "The calm light default: warm paper, fresh greens and blues, roads coloured by importance, buildings by use.",
+  "pair": { "light": "cigno", "dark": "korvo" },
   "background": "#f4f2ee",
   "marker": { "color": "#d03a2f", "halo": "#ffffff" },
   "buildings": { "data_colours": 0, "edges": 0.3, "edge_color": "#5a4a3a", "shadows": 0.22 },
