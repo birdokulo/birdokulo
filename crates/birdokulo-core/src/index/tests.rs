@@ -500,7 +500,15 @@ fn named_places_are_found_by_name() {
     let typing = Options { complete: true, ..Options::limit(5) };
     let hits = find(&index, Query::Text("Fernsehtu"), typing);
     assert!(hits.iter().filter(|h| h.quality == Quality::Name).count() == 2, "{hits:?}");
-    assert_eq!(Geocoder::names(&index), 3);
+    // A name that is the start of a place does not hide the place while it is typed.
+    let mut index = with_names();
+    let mut r = record("Hafenstraße", "", "Hamburg", "");
+    (r.lon, r.lat, r.name, r.category) = (10.0, 53.55, "Stutt".into(), "shop=bakery".into());
+    assert!(index.add(&r));
+    let hits = find(&index, Query::Text("Stutt"), typing);
+    assert_eq!((hits[0].quality, hits[0].label.as_str()), (Quality::Place, "Stuttgart"), "{hits:?}");
+    assert_eq!(first(&index, "Stutt").quality, Quality::Name, "typed in full, the name");
+    assert_eq!(Geocoder::names(&index), 4);
 }
 
 #[test]

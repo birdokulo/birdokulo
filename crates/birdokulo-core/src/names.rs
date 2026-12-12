@@ -111,11 +111,13 @@ pub(crate) fn find(store: &impl Store, reading: &Reading, unfinished: Option<&st
     // completes to. (id, typing errors, completed)
     let mut found: Vec<(usize, usize, bool)> =
         store.names_by_key(&wanted).into_iter().map(|id| (id, 0, false)).collect();
-    if found.is_empty() && reading.natural {
+    // Typing errors only in a finished name: while it is typed, its completions are looked at instead – a search of
+    // the name keys within the tolerance cost search as you type 1.4 ms in the median (Germany, 2026-12-12).
+    if found.is_empty() && reading.natural && !name_unfinished {
         found = store
             .names_within(&wanted, tolerance(&wanted))
             .into_iter()
-            .map(|(id, errors)| (id, errors, name_unfinished && errors > 0))
+            .map(|(id, errors)| (id, errors, false))
             .collect();
         found.sort_by_key(|(id, errors, _)| (*errors, *id));
     }
@@ -141,8 +143,10 @@ pub(crate) fn find(store: &impl Store, reading: &Reading, unfinished: Option<&st
         let score = (if whole { WHOLE } else { PART }) - natural - (errors + place_errors) as f64 * 0.05;
         let mut hit = answer(&named, store);
         hit.score = (score * 100.0).round().max(0.0) / 100.0;
-        hit.matched =
-            Matched { reading: 0, place_errors, street_errors: errors, completed: completed || place_completed };
+        // While its name is being typed, a named place ranks with the completions: an abbreviation like "Hamb." or a
+        // shop called "Frankf" must not hide the place the typed letters start (§ 5.5, § 5.6).
+        let completed = completed || place_completed || name_unfinished;
+        hit.matched = Matched { reading: 0, place_errors, street_errors: errors, completed };
         out.push((hit, id));
     }
     out
