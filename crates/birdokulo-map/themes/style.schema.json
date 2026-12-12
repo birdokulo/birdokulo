@@ -25,12 +25,19 @@
       "type": "string"
     },
     "extends": {
-      "enum": [
-        "cigno",
-        "korvo",
-        "amtlich"
-      ],
-      "description": "A built-in theme this one changes."
+      "type": "string",
+      "minLength": 1,
+      "description": "The theme this one changes: a built-in one (cigno, korvo, amtlich) or a style of one's own added to the map before (by its id)."
+    },
+    "pair": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["light", "dark"],
+      "properties": {
+        "light": { "type": "string", "minLength": 1 },
+        "dark": { "type": "string", "minLength": 1 }
+      },
+      "description": "Ids of the light and the dark member of this theme's pair; set_appearance switches between them. Not inherited through extends."
     },
     "background": {
       "type": "string",

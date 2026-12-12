@@ -4,6 +4,7 @@
   "id": "korvo",
   "name": "korvo",
   "description": "Night blue slate; buildings by use in muted tones, major roads in one amber, nothing glows. Widths as cigno.",
+  "pair": { "light": "cigno", "dark": "korvo" },
   "extends": "cigno",
   "background": "#1a1f27",
   "marker": { "color": "#e8a33a", "halo": "#1a1f27" },

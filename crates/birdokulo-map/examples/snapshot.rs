@@ -20,7 +20,7 @@ fn main() -> Result<(), String> {
     let dir = PathBuf::from(&args[0]);
     let num = |i: usize| args[i].parse::<f64>().map_err(|e| format!("{}: {e}", args[i]));
     let (lon, lat, zoom, width, height, ratio) = (num(1)?, num(2)?, num(3)?, num(4)? as u32, num(5)? as u32, num(6)?);
-    let (device, queue, adapter) = device()?;
+    let (device, queue, adapter) = device().map_err(|e| e.to_string())?;
     eprintln!("adapter: {adapter}");
     let mut map = Map::new(device, queue, FORMAT, width, height, ratio, 14);
     map.set_view(lon, lat, zoom);
@@ -61,7 +61,7 @@ fn main() -> Result<(), String> {
     let mut target = Offscreen::new(map.device(), width, height);
     let mut times = Vec::new();
     for _ in 0..30 {
-        target.render(&mut map)?;
+        target.render(&mut map).map_err(|e| e.to_string())?;
         times.push((target.frame_ms, map.stats().cpu_ms));
     }
     times.sort_by(|a, b| a.0.total_cmp(&b.0));
