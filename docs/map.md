@@ -36,8 +36,10 @@ licence and link: `sources()`, see "Attribution and meta.json").
 the code asset `package:birdokulo_sdk/birdokulo_map_ffi` (`engine.dart` binds it with `@Native`). Inside the repository
 it builds it with cargo for the target Flutter asks for; from pub.dev it downloads the release's build
 (`birdokulo_map_ffi-<platform>.<ext>`, made by `.github/workflows/map-native.yml`) and checks it against the SHA-256 in
-`hook/hashes.json`, which the release writes into the package. Platforms: macOS and iOS arm64, Android arm64, Windows
-x64, Linux x64 and arm64. The web SDK ships its WASM core in the npm package.
+`hook/hashes.json`, which the release writes into the package. Platforms: macOS arm64 and x64, iOS arm64, Android
+arm64, x64 and armv7, Windows x64 and arm64, Linux x64 and arm64 (the four added in 0.2.1: OPEN until the first CI
+run). The web SDK ships its WASM core in the npm package; the release carries it too ("Using the WASM module
+directly").
 
 ## Build and run
 
@@ -233,11 +235,27 @@ https://github.com/birdokulo/birdokulo/releases/download/v<version>/SHA256SUMS
 https://github.com/birdokulo/birdokulo/releases/download/v<version>/birdokulo_map_ffi.sha256.json
 ```
 
-Platforms: `macos-arm64`, `ios-arm64`, `ios-sim-arm64` (`.dylib`), `android-arm64`, `linux-x64`, `linux-arm64`
-(`.so`), `windows-x64` (`.dll`). `SHA256SUMS` (for `sha256sum -c`) covers every asset; the JSON holds the
-libraries' hashes per platform as the Flutter package's build hook reads them. Pin a version and check the hash; the
-asset names stay as they are. (A `staticlib` builds from the source, `cargo build -p birdokulo-map-ffi`; it is not a
-release asset.)
+Platforms: `macos-arm64`, `macos-x64`, `ios-arm64`, `ios-sim-arm64` (`.dylib`), `android-arm64`, `android-x64`,
+`android-armv7`, `linux-x64`, `linux-arm64` (`.so`), `windows-x64`, `windows-arm64` (`.dll`) – `macos-x64`,
+`android-x64`, `android-armv7` and `windows-arm64` since 0.2.1. `SHA256SUMS` (for `sha256sum -c`) covers every asset;
+the JSON holds the libraries' hashes per platform as the Flutter package's build hook reads them. Pin a version and
+check the hash; the asset names stay as they are. Every 64-bit Android library has its LOAD segments aligned to
+16 KB, as Google Play requires (`.cargo/config.toml`; `scripts/check-page-size.py` checks it in CI – the 0.2.0
+`android-arm64` library already had 0x4000 on all four).
+
+**Apple platforms, statically:** `BirdokuloMap.xcframework.zip` (since 0.2.1) holds static libraries for
+`ios-arm64`, `ios-arm64_x86_64-simulator` and `macos-arm64_x86_64` with the header and a module map – what an App
+Store app links, where a loose `.dylib` is not accepted. In Swift, `import BirdokuloMap`; the module map links the
+system frameworks the engine needs (Metal, QuartzCore, CoreGraphics, Foundation, CoreFoundation, objc, iconv). Swift
+Package Manager takes it as a `binaryTarget(url:checksum:)` – the checksum is its SHA-256 from `SHA256SUMS`.
+`scripts/build-xcframework.sh` builds it (macOS with Xcode; built and linked into a Swift program for macOS, the iOS
+device and the iOS simulator on 2026-12-12; zipped about 57 MB, the static libraries are not stripped).
+
+**Third-party licences:** `THIRD_PARTY_LICENSES-map.txt` lists every crate compiled into the native libraries, the
+XCFramework and the WASM core, with its licence text (and the label font's); the npm and Flutter packages carry the
+same file as `THIRD_PARTY_LICENSES.txt`. `THIRD_PARTY_LICENSES-programs.txt` does the same for the programs. Made by
+`scripts/third-party-licenses.py` with cargo-about (generated on 2026-12-12: 111 crates for the map engine, 170 for
+the programs). Not covered yet: the npm packages bundled into the web app that `birdokulo` serves (OPEN).
 
 **The header is the interface:** `crates/birdokulo-map-ffi/include/birdokulo_map.h` declares every exported
 function (CI checks that it compiles as C99 and matches the library's symbols). Everything is numbers, UTF-8 strings
@@ -259,6 +277,88 @@ New in ABI 1.1 (0.2): `birdokulo_map_abi_version`, `_error`, `_error_text`, `_vi
 `_project`, `_unproject`, `_fit_bounds`, `_set_zoom_range`, `_set_2d`, `_sources`, `_set_meta`, `_meta_text`,
 `_add_style`, `_set_appearance`; `birdokulo_map_view` 5/6 (zoom range) and 7 (2D); `birdokulo_map_theme_text` 2/3
 (the pair).
+
+## Using the WASM module directly
+
+A web app that does not want the TypeScript SDK can load the engine's WebAssembly module itself – the same files the
+npm package ships in `dist/pkg`, as release assets of their own (since 0.2.1), in `SHA256SUMS`:
+
+```
+https://github.com/birdokulo/birdokulo/releases/download/v<version>/birdokulo_map_wasm_bg.wasm
+https://github.com/birdokulo/birdokulo/releases/download/v<version>/birdokulo_map_wasm.js
+https://github.com/birdokulo/birdokulo/releases/download/v<version>/birdokulo_map_wasm.d.ts
+https://github.com/birdokulo/birdokulo/releases/download/v<version>/birdokulo_map_wasm_bg.wasm.d.ts
+```
+
+`birdokulo_map_wasm.js` is wasm-bindgen's binding (`--target web`, an ES module) and `.d.ts` its types – the public
+interface ([stability](stability.md)). Serve the files from your own origin (a page may not load the module from
+GitHub, and the Content Security Policy above applies), side by side: the binding looks for the `.wasm` beside
+itself. Then:
+
+```js
+import init, { WebMap, abi_version } from "./birdokulo_map_wasm.js";
+
+await init(); // fetches birdokulo_map_wasm_bg.wasm next to this file; or init({ module_or_path: url })
+const abi = abi_version(); // major << 16 | minor, as birdokulo_map_abi_version() of the C ABI
+if (abi >> 16 !== 1 || (abi & 0xffff) < 2) throw new Error("birdokulo map engine: ABI 1.2 or later needed");
+
+const canvas = document.querySelector("canvas");
+const map = await WebMap.create(canvas, devicePixelRatio, 14, false); // throws a BirdokuloMapError without a GPU
+map.set_view(13.405, 52.52, 12);
+async function frame() {
+  const wanted = map.requests(); // z, x, y of each tile to fetch
+  for (let i = 0; i < wanted.length; i += 3) {
+    const [z, x, y] = wanted.subarray(i, i + 3);
+    fetch(`/tiles/${z}/${x}/${y}.bmt`).then(async (r) =>
+      r.ok ? map.tile_loaded(z, x, y, new Uint8Array(await r.arrayBuffer())) : map.tile_missing(z, x, y));
+  }
+  map.render();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+```
+
+That is the whole loop; input, attribution (`sources()`), themes and the rest are methods of `WebMap` as declared in
+the `.d.ts`. The SDK (`packages/ts/src/map.ts`) adds gestures, fetching with a cache and an archive reader on top of
+exactly these calls – read it as the reference host. `abi_version()` exists since 0.2.1 (ABI 1.2). The example was
+written against the 0.2.1 `.d.ts`, not run as it stands (OPEN).
+
+## Ready-made tile sets
+
+The workflow *Map data* (`.github/workflows/map-data.yml`, the 4th of each month and by hand) builds the 2D base map
+of Germany with OpenStreetMap buildings – `birdokulo-map-prep build --buildings`, no LoD2, no terrain – from
+Geofabrik's extract, packs it into one archive and drafts a release `map-YYYY-MM` that a maintainer publishes: the
+archive in numbered parts (GitHub takes no release asset of 2 GiB or more), `meta.json` (with `data_date`, the
+extract's own date) and `SHA256SUMS` of the archive and of each part, attested like the software releases. To use
+it:
+
+```sh
+cat de-2027-01.bmap.part-* > de-2027-01.bmap          # the parts in order: 000, 001, …
+sha256sum -c SHA256SUMS --ignore-missing               # the archive and the parts
+birdokulo-map-prep serve --archive de-2027-01.bmap     # or any static host with range requests
+```
+
+**OPEN:** the first run (it publishes data – the maintainer's go), its time, memory and disk on a hosted runner
+(16 GB of memory; on an M1 Max: about 7 minutes and 6.8 GB peak with buildings, 11–12 GB of tiles before packing),
+and whether GitHub releases are the right host for about 11 GB a month or another host is needed.
+
+## Headless drawing in CI
+
+The job `snapshot` of `map.yml` draws four fixed views (2D in cigno, korvo and amtlich; 3D tilted and turned) of a
+synthetic town (`tests/fixtures/map/musterstadt.osm`, converted with osmium and prepared with
+`birdokulo-map-prep build --buildings`) with the snapshot example on a Linux runner without a GPU: Mesa's lavapipe,
+Vulkan on the CPU (`scripts/render-fixtures.sh`). `scripts/compare-images.py` compares them with
+`tests/fixtures/map/reference/*.png`: a pixel differs when a channel differs by more than 24 of 255, a picture fails
+when more than 0.5 % of its pixels differ; a picture of the differences goes into the artifact `map-snapshots`
+beside the candidates.
+
+**Reference pictures** come from that job, not from a developer's machine (Metal or a real GPU anti-aliases
+differently): run *Map packages* by hand, take the pictures from the artifact `map-snapshots`, look at each, and
+check them in under `tests/fixtures/map/reference/` with the Mesa version from the job's log. Do the same when a
+change to the engine changes the pictures on purpose, or when the runner's Mesa changes them. **OPEN:** until the
+first references are checked in, the job only draws (the comparison says so and passes); the tolerance is a first
+guess until lavapipe's pictures of two runs have been compared. Locally the script draws the same views with the
+machine's GPU (checked 2026-12-12 on Metal).
 
 ## View: projection, fit, zoom range, 2D
 

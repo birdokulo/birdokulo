@@ -16,6 +16,8 @@ change, and when releases come.
 | The command line: commands and options | `birdokulo --help` |
 | The index file (`.birdokulo`) and the intermediate format | [spec § 7.2](spec.md#72-build) |
 | The map's C ABI | `crates/birdokulo-map-ffi/include/birdokulo_map.h`, with its ABI version ([map](map.md)) |
+| The map's WASM module: the exports of `birdokulo_map_wasm.js` (release assets, also in `@birdokulo/sdk`) | `birdokulo_map_wasm.d.ts`, with the same ABI version ([map](map.md#using-the-wasm-module-directly)) |
+| The release's asset names (`SHA256SUMS`, native libraries, XCFramework, WASM module, programs, licences) | [map](map.md), [getting the data](data.md), "Verifying release files" below |
 | The map's tile format (`.bmt`), archive (`.bmap`) and style (`birdokulo_style`) | [map](map.md) |
 | The SDKs: `birdokulo_sdk` (Flutter), `@birdokulo/sdk` (npm) | their READMEs and types |
 
@@ -31,12 +33,32 @@ interface's keys – may change in any release.
   be empty is always there, `null` where empty.
 - **File formats – only the current one:** a release reads the files it writes and refuses others with a message
   that names the version it reads; data is built again for it. 0.2: index layout 2, tile format 8.
-- **C ABI:** `birdokulo_map_abi_version()` gives major and minor (0.2: 1.1). The major rises with every change that
-  breaks a host built against an older header; adding a function raises the minor. A host checks it once at start –
-  the Flutter package refuses a library with another major or an older minor.
+- **C ABI:** `birdokulo_map_abi_version()` gives major and minor (0.2.0: 1.1, 0.2.1: 1.2). The major rises with every
+  change that breaks a host built against an older header; adding a function raises the minor. A host checks it once
+  at start – the Flutter package refuses a library with another major or an older minor.
+- **WASM module:** a public interface of its own since 0.2.1, for hosts that load it without the TypeScript SDK. Its
+  `abi_version()` returns the same number as the C ABI's (`major << 16 | minor`), and the same rules hold: the major
+  rises when an export changes or goes, the minor when one is added – the module and the C ABI expose the engine 1:1,
+  so they move together. Only what `birdokulo_map_wasm.d.ts` declares is public; wasm-bindgen's internals in the
+  `.js` file (names starting with `__wbg`, `__wbindgen`) are not. The module and its `.js` file belong together –
+  use both from the same release.
 - **SDKs:** follow birdokulo's version; a breaking change in them only in a minor release, as above.
 
 From 1.0 on: [semantic versioning](https://semver.org/) for everything listed above.
+
+## Verifying release files
+
+Every release asset is listed in `SHA256SUMS` (`sha256sum -c SHA256SUMS --ignore-missing`) and has a build
+provenance attestation: signed by GitHub Actions with the release run's identity (Sigstore; no long-lived key
+exists), it says which workflow built the file from which commit. With the GitHub CLI:
+
+```sh
+gh attestation verify birdokulo-0.2.1-x86_64-unknown-linux-musl.tar.gz --repo birdokulo/birdokulo
+gh attestation verify oci://ghcr.io/birdokulo/birdokulo:0.2.1 --repo birdokulo/birdokulo
+```
+
+Since 0.2.1 (written in `release.yml`, **OPEN until the first release run**); 0.2.0 and earlier have
+`SHA256SUMS` only. The npm package has npm's own provenance; crates.io and pub.dev have none of this kind.
 
 ## Releases
 
@@ -44,5 +66,8 @@ From 1.0 on: [semantic versioning](https://semver.org/) for everything listed ab
   share one version.
 - **Data:** index files once a month (workflow *Data*, the 2nd of each month), as a draft release that a maintainer
   publishes ([getting the data](data.md)); which sources a release may pass on: OPEN.
+- **Map tiles:** the 2D base map of Germany once a month (workflow *Map data*, the 4th of each month), as a draft
+  release `map-YYYY-MM` that a maintainer publishes ([map](map.md#ready-made-tile-sets)); **OPEN until its first
+  run**, which needs the maintainer's go.
 - **Security fixes:** at once, as a patch release. Before 1.0 only the latest release gets them
   ([security policy](https://github.com/birdokulo/.github/blob/main/SECURITY.md)).

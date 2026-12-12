@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The official container image (ghcr.io/birdokulo/birdokulo:<version>, built and pushed by release.yml): nothing but the
+# static Linux binary of the release (musl) and its licences – no shell, no package manager, no libc. It runs as an
+# unprivileged user, writes nothing (a read-only root file system works) and reads the index files from /data.
+# Multi-arch without emulation: the build context holds the binary per platform, linux/amd64/birdokulo and
+# linux/arm64/birdokulo, plus LICENSE and THIRD_PARTY_LICENSES.txt (release.yml prepares it). Usage: docs/operation.md.
+FROM scratch
+ARG TARGETPLATFORM
+ARG VERSION=dev
+COPY ${TARGETPLATFORM}/birdokulo /birdokulo
+COPY LICENSE THIRD_PARTY_LICENSES.txt /usr/share/doc/birdokulo/
+LABEL org.opencontainers.image.title="birdokulo" \
+      org.opencontainers.image.description="Free, self-hosted geocoding – official address data and OpenStreetMap, in Rust" \
+      org.opencontainers.image.source="https://github.com/birdokulo/birdokulo" \
+      org.opencontainers.image.documentation="https://birdokulo.github.io/birdokulo/operation.html" \
+      org.opencontainers.image.licenses="AGPL-3.0-or-later" \
+      org.opencontainers.image.version="${VERSION}"
+# No shell, so no HEALTHCHECK: the orchestrator asks GET /api/v1/health (docs/operation.md).
+USER 65532:65532
+EXPOSE 8080
+VOLUME ["/data"]
+ENTRYPOINT ["/birdokulo"]
+CMD ["serve", "--listen", "0.0.0.0:8080", "--no-web", "--data", "/data/de.birdokulo"]

@@ -5,13 +5,21 @@
 #   – every crate goes to crates.io as it is (Trusted Publishing, no stored token),
 #   – the TypeScript SDK is staged on npm (@birdokulo/sdk, Trusted Publishing, with provenance): it goes public only
 #     when a maintainer approves it on npmjs.com, with 2FA (npm's staged publishing),
-#   – the map engine's native library for every platform of the Flutter package (map-native.yml),
+#   – the map engine's native library for every platform of the Flutter package and a static XCFramework for Apple
+#     platforms (map-native.yml),
+#   – the map engine's WASM core with its JavaScript binding and types, for use without the SDK (docs/map.md) – the
+#     same files the npm package ships,
 #   – ready-to-run programs: birdokulo (with birdo) and birdokulo-map-prep for macOS, Windows and Linux (binaries.yml),
-#   – a draft release with the changelog's section as its notes, the native libraries and their SHA-256
-#     (birdokulo_map_ffi.sha256.json – the Flutter package's hook/hashes.json), and SHA256SUMS of every asset,
+#   – the licences of every third-party crate compiled into them (scripts/third-party-licenses.py, cargo-about),
+#   – a draft release with the changelog's section as its notes, all of the above, the native libraries' SHA-256
+#     (birdokulo_map_ffi.sha256.json – the Flutter package's hook/hashes.json), SHA256SUMS of every asset, and a
+#     build provenance attestation of every asset (actions/attest-build-provenance: Sigstore, no stored key),
+#   – the container image ghcr.io/birdokulo/birdokulo:<version> (amd64, arm64; packaging/Containerfile) with its
+#     attestation, its digest appended to the release notes,
 #   – the Flutter package on pub.dev (automated publishing, environment `pub-dev`).
 # No test or lint runs here; only what a package ships built is built again: the web app (birdokulo-http packs it) and
-# the SDK with its WASM core. Environments `crates-io` and `npm`: the trusted publisher on crates.io (each crate) and on
+# the SDK with its WASM core. New in 0.2.1 and OPEN until their first run: the WASM, licence, XCFramework, attestation
+# and container steps. Environments `crates-io` and `npm`: the trusted publisher on crates.io (each crate) and on
 # npm names this repository, this workflow (release.yml) and the environment; an approval there is the maintainer's.
 # By hand (workflow_dispatch) only from a tag: repeats what is not done yet.
 #
@@ -144,7 +152,7 @@ jobs:
   # approves it (npmjs.com → the package → Staged Packages, or `npm stage approve`). A version already public is skipped.
   npm:
     name: The SDK on npm
-    needs: gate
+    needs: [gate, wasm, licences]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: npm
@@ -153,12 +161,17 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Rust toolchain from rust-toolchain.toml, with the WASM target
-        run: |
-          rustup toolchain install
-          rustup target add wasm32-unknown-unknown
-      # Exactly the version of the wasm-bindgen crate (Cargo.lock).
-      - run: cargo install wasm-bindgen-cli --version =0.2.130 --locked
+      # The WASM core as the release carries it (job wasm) – the package ships the same bytes – and the licences of
+      # the crates compiled into it.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: map-wasm
+          path: packages/ts/src/pkg
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: licences
+          path: licences
+      - run: cp licences/THIRD_PARTY_LICENSES-map.txt packages/ts/THIRD_PARTY_LICENSES.txt
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
         with:
           package_json_file: packages/ts/package.json
@@ -166,12 +179,12 @@ jobs:
         with:
           node-version: 26
           registry-url: https://registry.npmjs.org
-      - name: SDK – WASM core and package
+      - name: SDK – package, with the WASM core of job wasm
         working-directory: packages/ts
         run: |
           pnpm install --frozen-lockfile
-          pnpm wasm
           pnpm build
+          npm pack --dry-run --json | grep -q '"THIRD_PARTY_LICENSES.txt"'
       - name: Publish
         working-directory: packages/ts
         env:
@@ -186,6 +199,66 @@ jobs:
           npm stage publish
           echo "::notice::@birdokulo/sdk $VERSION is staged: approve it on npmjs.com (Staged Packages) to publish it"
 
+  # The WASM core as the SDK builds it (packages/ts/scripts/build-wasm.sh): the module, wasm-bindgen's JavaScript
+  # binding (`--target web`) and its types – release assets of their own and, unchanged, the npm package's dist/pkg.
+  wasm:
+    name: The WASM core
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain from rust-toolchain.toml, with the WASM target
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+      # Exactly the version of the wasm-bindgen crate (Cargo.lock).
+      - run: cargo install wasm-bindgen-cli --version =0.2.130 --locked
+      - name: Build
+        run: |
+          sh packages/ts/scripts/build-wasm.sh
+          ls -l packages/ts/src/pkg
+          for f in birdokulo_map_wasm_bg.wasm birdokulo_map_wasm.js birdokulo_map_wasm.d.ts birdokulo_map_wasm_bg.wasm.d.ts; do
+            test -f "packages/ts/src/pkg/$f" || { echo "::error::wasm-bindgen wrote no $f"; exit 1; }
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: map-wasm
+          path: |
+            packages/ts/src/pkg/birdokulo_map_wasm_bg.wasm
+            packages/ts/src/pkg/birdokulo_map_wasm.js
+            packages/ts/src/pkg/birdokulo_map_wasm.d.ts
+            packages/ts/src/pkg/birdokulo_map_wasm_bg.wasm.d.ts
+          retention-days: 7
+          if-no-files-found: error
+
+  # The licences of every third-party crate compiled into what the release ships, one file for the map engine (the
+  # native libraries, the XCFramework, the WASM core – also in the npm and Flutter packages) and one for the programs.
+  licences:
+    name: Third-party licences
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - run: cargo install cargo-about --version =0.9.3 --locked --features cli
+      - name: Generate
+        run: |
+          python3 scripts/third-party-licenses.py --out=out/THIRD_PARTY_LICENSES-map.txt \
+            --title="the birdokulo map engine (native libraries, XCFramework, WASM core)" \
+            "--also=Noto Sans, the label font the engine embeds – © 2022 The Noto Project Authors, OFL-1.1=LICENSES/OFL-1.1.txt" \
+            crates/birdokulo-map-ffi crates/birdokulo-map-wasm
+          python3 scripts/third-party-licenses.py --out=out/THIRD_PARTY_LICENSES-programs.txt \
+            --title="the programs birdokulo and birdokulo-map-prep" crates/birdokulo crates/birdokulo-map-prep
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: licences
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
+
   native:
     needs: gate
     uses: ./.github/workflows/map-native.yml
@@ -198,11 +271,13 @@ jobs:
 
   draft:
     name: A draft release
-    needs: [gate, crates, npm, native, programs]
+    needs: [gate, crates, npm, native, programs, wasm, licences]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -217,6 +292,14 @@ jobs:
           pattern: programs-*
           path: programs
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: map-wasm
+          path: wasm
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: licences
+          path: licences
       # The hashes as the Flutter package's hook/hashes.json reads them: the version and, per platform, the SHA-256.
       - name: SHA-256 of the native libraries
         env:
@@ -224,10 +307,10 @@ jobs:
         run: |
           python3 - <<'PY'
           import hashlib, json, os, pathlib
-          files = sorted(pathlib.Path("native").iterdir())
+          files = sorted(pathlib.Path("native").glob("birdokulo_map_ffi-*"))
           sha = {f.name.removeprefix("birdokulo_map_ffi-").rsplit(".", 1)[0]: hashlib.sha256(f.read_bytes()).hexdigest()
                  for f in files}
-          assert len(sha) == 7, sha
+          assert len(sha) == 11, sha
           pathlib.Path("native/birdokulo_map_ffi.sha256.json").write_text(
               json.dumps({"version": os.environ["VERSION"], "sha256": sha}, indent=2) + "\n")
           PY
@@ -251,11 +334,93 @@ jobs:
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
             || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
                  --title "birdokulo $GITHUB_REF_NAME" --notes-file notes.md
-          # One SHA256SUMS for every asset: the programs and the native libraries (with their hashes as JSON) – the
-          # stable addresses for using the C ABI directly (docs/map.md).
-          { (cd programs && sha256sum -- *); (cd native && sha256sum -- *); } | sort -k 2 > SHA256SUMS
+          # One SHA256SUMS for every asset: the programs, the native libraries (with their hashes as JSON), the
+          # XCFramework, the WASM core and the licences – the stable addresses for using the C ABI and the WASM core
+          # directly (docs/map.md).
+          for d in programs native wasm licences; do (cd "$d" && sha256sum -- *); done | sort -k 2 > SHA256SUMS
           cat SHA256SUMS
-          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber native/* programs/* SHA256SUMS
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
+            native/* programs/* wasm/* licences/* SHA256SUMS
+      # A build provenance attestation per asset (Sigstore, signed with this run's identity – no key is stored):
+      # `gh attestation verify <file> --repo birdokulo/birdokulo` (docs/stability.md).
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: SHA256SUMS
+
+  # The container image from the static Linux programs (musl) of job programs: amd64 and arm64, no emulation (the
+  # image only copies files). Pushed to GitHub's registry as ghcr.io/<owner>/birdokulo:<version>, attested, its digest
+  # appended to the draft release's notes. Podman is on the runner image; nothing else is pulled. Publishing a package
+  # of the organisation needs the maintainer's package settings (OPEN until the first run).
+  container:
+    name: Container image
+    needs: [gate, programs, licences, draft]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: programs-*-linux-musl
+          path: programs
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: licences
+          path: licences
+      - name: Build context – the binary per platform, the licences
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          set -eu
+          for p in amd64:x86_64 arm64:aarch64; do
+            arch=${p%%:*} target=${p#*:}-unknown-linux-musl
+            mkdir -p "context/linux/$arch"
+            tar -xzf "programs/birdokulo-$VERSION-$target.tar.gz" -C context
+            mv "context/birdokulo-$VERSION-$target/birdokulo" "context/linux/$arch/birdokulo"
+          done
+          cp LICENSES/AGPL-3.0-or-later.txt context/LICENSE
+          cp licences/THIRD_PARTY_LICENSES-programs.txt context/THIRD_PARTY_LICENSES.txt
+          find context -type f | sort
+      - name: Build, check, push
+        id: push
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          image="ghcr.io/$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')/birdokulo"
+          podman build --platform linux/amd64,linux/arm64 --manifest birdokulo \
+            --build-arg "VERSION=$VERSION" -f packaging/Containerfile context
+          # Smoke test (amd64): the binary starts, as the unprivileged user, on a read-only root file system.
+          podman run --rm --read-only --platform linux/amd64 birdokulo --version
+          echo "$GH_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          podman manifest push --all --digestfile digest birdokulo "docker://$image:$VERSION"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "digest=$(cat digest)" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.push.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - name: The image's digest in the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ steps.push.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq .body > notes.md
+          if ! grep -qF "$DIGEST" notes.md; then
+            tick='`'
+            printf '\n### Container image\n\n%s%s:%s@%s%s (linux/amd64, linux/arm64)\n' \
+              "$tick" "$IMAGE" "$VERSION" "$DIGEST" "$tick" >> notes.md
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+          fi
 
   # The Flutter package on pub.dev, with hook/hashes.json from the draft job (the hook checks the release's native
   # libraries against it). pub.dev publishes from a tag push only; its automated publishing names this repository, the
@@ -263,7 +428,7 @@ jobs:
   # (OPEN until the first automated run: that flutter's pub uses the token setup-dart stored).
   pub:
     name: The Flutter package on pub.dev
-    needs: [gate, draft]
+    needs: [gate, draft, licences]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: pub-dev
@@ -276,8 +441,14 @@ jobs:
         with:
           name: map-native-hashes
           path: native
-      - name: hook/hashes.json from the release
-        run: cp native/birdokulo_map_ffi.sha256.json packages/flutter/hook/hashes.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: licences
+          path: licences
+      - name: hook/hashes.json and the engine's third-party licences from the release
+        run: |
+          cp native/birdokulo_map_ffi.sha256.json packages/flutter/hook/hashes.json
+          cp licences/THIRD_PARTY_LICENSES-map.txt packages/flutter/THIRD_PARTY_LICENSES.txt
       - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
