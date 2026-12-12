@@ -30,7 +30,8 @@ interface's keys – may change in any release.
   formats; what changed and what to do is in the changelog. Clients ignore fields they do not know; a field that may
   be empty is always there, `null` where empty.
 - **File formats – only the current one:** a release reads the files it writes and refuses others with a message
-  that names the version it reads; data is built again for it. 0.2: index layout 2, tile format 8.
+  that names the version it reads; data is built again for it. 0.2.0: index layout 2; 0.2.1: index layout 3 (reverse
+  geocoding and named places); tile format 8.
 - **C ABI:** `birdokulo_map_abi_version()` gives major and minor (0.2: 1.1). The major rises with every change that
   breaks a host built against an older header; adding a function raises the minor. A host checks it once at start –
   the Flutter package refuses a library with another major or an older minor.

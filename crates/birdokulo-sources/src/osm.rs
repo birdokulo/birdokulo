@@ -9,6 +9,10 @@
 //!
 //! Every address also gets the official key of the municipality it lies in (`de:amtlicher_gemeindeschluessel` of the
 //! boundary), so that two places of one name stay two places (spec § 7.2).
+//!
+//! **Named places** (spec § 5.6): nodes and ways with a `name` and one of the tags in [`CATEGORIES`] – shops, sights,
+//! offices, stations … –, with their address where they have one; without `addr:city`, the place is the municipality
+//! they lie in, as for addresses. OPEN: relations (large sites mapped as multipolygons).
 
 use std::{collections::HashMap, path::Path};
 
@@ -25,6 +29,70 @@ pub struct Counts {
     pub read: usize,
     /// Objects with a house number but no street or no place.
     pub skipped: usize,
+    /// Named places read (spec § 5.6); one with an address counts here and in `read`.
+    pub named: usize,
+}
+
+/// The tags that make a named object a named place, in the order that names its category where it has several
+/// (`tourism=museum` before `amenity=arts_centre`): every value, except those listed – things that are rarely looked
+/// for by name, or only by those who put them there.
+pub const CATEGORIES: [(&str, &[&str]); 11] = [
+    ("tourism", &["information", "picnic_site"]),
+    ("historic", &["boundary_stone", "milestone", "wayside_cross", "wayside_shrine"]),
+    (
+        "amenity",
+        &[
+            "bench",
+            "waste_basket",
+            "waste_disposal",
+            "recycling",
+            "vending_machine",
+            "parking_space",
+            "parking_entrance",
+            "bicycle_parking",
+            "motorcycle_parking",
+            "grit_bin",
+            "hunting_stand",
+            "post_box",
+            "telephone",
+            "drinking_water",
+            "shelter",
+            "letter_box",
+            "loading_dock",
+            "clock",
+            "charging_station",
+        ],
+    ),
+    ("shop", &["vacant"]),
+    ("leisure", &["picnic_table", "swimming_pool", "firepit", "slipway"]),
+    ("office", &["vacant"]),
+    ("craft", &[]),
+    ("healthcare", &[]),
+    // These keys only with the values listed: a tower or a station, not every pipeline or platform.
+    ("man_made", &[]),
+    ("railway", &[]),
+    ("aeroway", &[]),
+];
+
+/// The values of [`CATEGORIES`]' last three keys that count.
+const ONLY: [(&str, &[&str]); 3] = [
+    ("man_made", &["tower", "lighthouse", "windmill", "watermill", "water_tower", "observatory"]),
+    ("railway", &["station", "halt"]),
+    ("aeroway", &["aerodrome", "terminal"]),
+];
+
+/// The category of a named object (`key=value`), if it is a named place.
+fn category<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> Option<String> {
+    let mut best: Option<(usize, &str, &str)> = None;
+    for (k, v) in tags {
+        let Some(rank) = CATEGORIES.iter().position(|(key, _)| *key == k) else { continue };
+        let excluded = CATEGORIES[rank].1.contains(&v) || v == "no";
+        let only = ONLY.iter().find(|(key, _)| *key == k).is_none_or(|(_, values)| values.contains(&v));
+        if !excluded && only && best.is_none_or(|(r, _, _)| rank < r) {
+            best = Some((rank, k, v));
+        }
+    }
+    best.map(|(_, k, v)| format!("{k}={v}"))
 }
 
 /// Why an extract could not be read.
@@ -39,12 +107,17 @@ struct Address {
     postcode: String,
     place: String,
     district: String,
+    /// A named place's name and category; empty for an address alone.
+    name: String,
+    category: String,
 }
 
-fn address<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> Option<Result<Address, ()>> {
+/// The address and, for a named place, name and category of an object: none if it is neither, an error for a house
+/// number without a street on an object without a name.
+fn address<'a>(tags: impl Iterator<Item = (&'a str, &'a str)> + Clone) -> Option<Result<Address, ()>> {
     let mut a = Address::default();
     let mut hamlet = String::new();
-    for (k, v) in tags {
+    for (k, v) in tags.clone() {
         match k {
             "addr:housenumber" => a.housenumber = v.to_owned(),
             "addr:street" => a.street = v.to_owned(),
@@ -52,14 +125,25 @@ fn address<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> Option<Result<
             "addr:city" => a.place = v.to_owned(),
             "addr:suburb" => a.district = v.to_owned(),
             "addr:hamlet" => hamlet = v.to_owned(),
+            "name" => a.name = v.trim().to_owned(),
             _ => {}
         }
     }
-    if a.housenumber.is_empty() {
-        return None;
-    }
     if a.district.is_empty() {
         a.district = hamlet;
+    }
+    if !a.name.is_empty()
+        && let Some(category) = category(tags)
+    {
+        a.category = category;
+        if a.street.is_empty() {
+            a.housenumber.clear();
+        }
+        return Some(Ok(a));
+    }
+    a.name.clear();
+    if a.housenumber.is_empty() {
+        return None;
     }
     Some(if a.street.is_empty() { Err(()) } else { Ok(a) })
 }
@@ -75,6 +159,8 @@ fn record(a: Address, area: String, lat: f64, lon: f64) -> Record {
         area,
         lon: (lon * 1e7).round() / 1e7,
         lat: (lat * 1e7).round() / 1e7,
+        name: a.name,
+        category: a.category,
     }
 }
 
@@ -289,7 +375,12 @@ pub fn read(path: &Path, mut emit: impl FnMut(Record)) -> Result<Counts, OsmErro
                 }
             }
         }
-        counts.read += 1;
+        if !a.name.is_empty() {
+            counts.named += 1;
+        }
+        if !a.housenumber.is_empty() {
+            counts.read += 1;
+        }
         emit(record(a, area, lat, lon));
     };
     let mut unlocated = 0;
@@ -328,6 +419,31 @@ pub fn read(path: &Path, mut emit: impl FnMut(Record)) -> Result<Counts, OsmErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_places_and_their_category() {
+        let tags = |list: &'static [(&'static str, &'static str)]| list.iter().copied();
+        let tower = address(tags(&[("name", "Fernsehturm"), ("man_made", "tower"), ("tourism", "attraction")]));
+        let tower = tower.unwrap().unwrap();
+        assert_eq!((tower.name.as_str(), tower.category.as_str()), ("Fernsehturm", "tourism=attraction"));
+        let shop = address(tags(&[
+            ("name", "Bäckerei Krume"),
+            ("shop", "bakery"),
+            ("addr:street", "Markt"),
+            ("addr:housenumber", "3"),
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!((shop.category.as_str(), shop.housenumber.as_str()), ("shop=bakery", "3"));
+        // Not a named place: no name, an excluded value, a key only with some values.
+        assert!(address(tags(&[("amenity", "cafe")])).is_none());
+        assert!(address(tags(&[("name", "Bank"), ("amenity", "bench")])).is_none());
+        assert!(address(tags(&[("name", "Leitung"), ("man_made", "pipeline")])).is_none());
+        // A number without a street is no address, but the named place stays.
+        let named = address(tags(&[("name", "Kiosk"), ("shop", "kiosk"), ("addr:housenumber", "1")]));
+        assert!(named.unwrap().unwrap().housenumber.is_empty());
+        assert!(address(tags(&[("addr:housenumber", "1")])).unwrap().is_err());
+    }
 
     #[test]
     fn rings_join_and_points_fall_inside() {

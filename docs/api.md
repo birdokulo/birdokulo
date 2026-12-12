@@ -17,6 +17,7 @@ The full description in OpenAPI is [`api/openapi.json`](https://github.com/birdo
 |---|---|---|
 | GET | `/api/v1/search?q=…&limit=5` | forward geocoding of free text: the best results first ([spec § 6](spec.md#6-api)) |
 | GET | `/api/v1/search/structured?street=…&housenumber=…&postcode=…&place=…` | the same with fields instead of free text; a street or a place is needed |
+| GET | `/api/v1/reverse?lat=…&lon=…&limit=5&radius=1000` | reverse geocoding: the addresses nearest to a point, the nearest first, each with `distance` in metres; `radius` 1 to 10,000 m ([spec § 5.7](spec.md#57-reverse-geocoding)) |
 | GET | `/api/v1/health` | `{"status":"ok"}` once the data is loaded – for a proxy or service manager ([operation](operation.md)) |
 | GET | `/api/v1/data` | version, files, each source with the date of its data, attribution and addresses, and the addresses per state |
 | GET | `/api/v1/openapi.json` | this description |
@@ -29,6 +30,10 @@ Both searches take:
 | `lat`, `lon` | a point: among equally good answers the closer comes first – for streets of the same name |
 | `bbox` | `west,south,east,north` in degrees: only answers inside |
 | `complete=true` | free text only: search as you type – the last word may be unfinished ([spec § 5.5](spec.md#55-search-as-you-type)) |
+
+Free text also finds **named places** – shops, sights, offices, stations from OpenStreetMap (`Fernsehturm Stuttgart`,
+`Apotheke am Markt, Musterstadt`): quality `name`, with `name`, `category` (`tourism=attraction`) and the address where
+they have one ([spec § 5.6](spec.md#56-named-places)).
 
 A result names the address, its coordinate (WGS 84), its `quality` – what a client should check –, a `score`, its
 `sources`, and where known the `municipality_key` (in Germany the *Amtlicher Gemeindeschlüssel*), the `state`

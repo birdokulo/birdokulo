@@ -185,6 +185,40 @@ time): median 3.6 ms, 95 % under 14 ms, the slowest 73 ms ("Hauptstraße 17, T":
 2 of 2665 without an answer (a place start of two characters, and "Sch" beyond 200 place keys). **Target:** 95 % under
 20 ms, every query under 100 ms on such a machine.
 
+### 5.6 Named places
+
+Since 0.2.1 the index also holds **named places** from OpenStreetMap: nodes and ways with a `name` and a tag that
+says what they are – `tourism`, `historic`, `amenity`, `shop`, `leisure`, `office`, `craft`, `healthcare` (every value
+but a few rarely looked for by name: benches, waste baskets, vending machines, parking spaces, post boxes …), and
+`man_made` (towers, lighthouses, mills, water towers, observatories), `railway` (stations, halts), `aeroway`
+(aerodromes, terminals) with the values named. The set is `CATEGORIES` in `birdokulo-sources/src/osm.rs`. Where an
+object has several, the first in that order names its **category** (`tourism=attraction` before `man_made=tower`).
+Its place is `addr:city`, else the municipality it lies in, as for addresses (§ 7.1); its address, where it has one,
+is kept with it – and the address is an address too. OPEN: relations (large sites mapped as multipolygons).
+
+A named place is found by its whole name and by each part of it from a word on and each word of four letters or more –
+"Berliner Fernsehturm" by "Fernsehturm", "Apotheke am Markt" by "Apotheke" –, with the place it lies in or without:
+`Fernsehturm Stuttgart`, `Fernsehturm, Berlin`, typing errors as for streets (§ 5.3), and as you type (§ 5.5). It is
+answered with the quality **`name`**, its `name`, `category`, its address fields where it has them, and its own
+coordinate. It ranks in the step of streets and places (§ 5.4): its whole name 0.8, a part 0.78 – above a street
+without a house number (0.75), below a place (0.85): "Berlin" is the city, not a shop called Berlin. A query with a
+house number never gives a named place. One reading looks at 20,000 named places of a key at most to find those in the
+place asked for, 200 without a place.
+
+### 5.7 Reverse geocoding
+
+`GET /api/v1/reverse?lat=…&lon=…` (0.2.1) gives the addresses nearest to a point – house level, the nearest first, at
+most `radius` metres away (default 1,000, at most 10,000), `limit` of them (default 5, at most 50) – each with the
+fields of a search result, quality `exact`, and `distance` in metres (haversine, to a decimetre). Named places are not
+answers of a reverse search.
+
+The **spatial index** is a grid of cells of 0.01° (1.1 km north to south, about 0.7 km east to west in Germany): per
+cell, the streets with a house in it. A search looks at the cells around the point, ring by ring, and stops once it has
+`limit` houses closer than anything in the next ring can be, or the ring lies beyond the radius. A street long enough
+to cross cells is listed in each; a house whose coordinate the official data replaced keeps the street listed in its
+old cell too (harmless: one more street looked at). An own grid rather than an R-tree crate (`rstar`): it is written
+into the index file as one more key map (cell → list of streets) and read in place like the others.
+
 ## 6. API
 
 Under `/api/v1`, JSON, described in OpenAPI generated from the code (`api/openapi.json`).
@@ -199,7 +233,7 @@ Under `/api/v1`, JSON, described in OpenAPI generated from the code (`api/openap
 - `GET /api/v1/data` – the version, the files, each source with the date of its data, its attribution and its
   addresses, and the addresses per state (how many official) – what the server covers. The first call after a start
   reads every address (0.8 s for Germany); later calls answer at once. **0.2.**
-- `GET /api/v1/reverse?lat=…&lon=…` – after 0.2.
+- `GET /api/v1/reverse?lat=…&lon=…&limit=5&radius=1000` – reverse geocoding (§ 5.7). **0.2.1.**
 - Endpoints compatible with Photon (`/api`, GeoJSON) and Nominatim (`/search`, `/reverse`) – after v0.1; which
   parameters exactly: OPEN.
 
@@ -263,8 +297,9 @@ taken as WGS 84 (they differ by well under a metre).
 Building the index is separate from serving it and reproducible:
 
 1. each source is read by its own **source module** (one per state, one for OpenStreetMap) into the **intermediate
-   format**: UTF-8 CSV with the header `source,street,housenumber,postcode,place,district,lon,lat`, one address
-   per line (WGS 84);
+   format**: UTF-8 CSV with the header `source,street,housenumber,postcode,place,district,area,lon,lat,name,category`,
+   one address or named place per line (WGS 84); `name` and `category` (0.2.1) are empty for an address alone, a
+   named place (§ 5.6) may have an address too. The header of 0.2.0, without the last two, is still read;
 2. the layers are **matched**, not merged: an OpenStreetMap address that is also official is linked to it; the
    official coordinate wins where both exist. An OpenStreetMap address joins the official street of the same name in
    the same place that has the same house number within 300 m – OpenStreetMap's district is often missing or names
@@ -289,12 +324,15 @@ The index file is read in place, without parsing: street, place and postcode key
 (`fst`), streets and houses in fixed-size records, strings once; a header with the magic `BIRDO` and a layout
 version; all of it checked once when opened, so that a damaged file is refused rather than read wrongly. **Layout 2**
 (0.2) adds the municipality key per street and the date of each source's data (`birdokulo index --date
-osm=2026-12-01`, once per source; a date it is not told it does not know). A version reads only its own layout
-([stability](stability.md)): index files of 0.1 are built again. Germany in layout 2: 990.6 MB, 10 MB more than in
-layout 1; the same answers for 600 of 600 random addresses (2026-12-12). It is
-written beside its target and renamed. Typing errors are found with a Levenshtein automaton on the key maps, which
-visits only the keys that can match. Read into memory for now: a memory map needs `unsafe`, which the workspace
-forbids (OPEN). Planned: a spatial index (`rstar`) for reverse geocoding.
+osm=2026-12-01`, once per source; a date it is not told it does not know). **Layout 3** (0.2.1) adds the grid for
+reverse geocoding (§ 5.7) and the named places (§ 5.6): their records (name, street, house number, category,
+postcode, locality, coordinate in units of 1e-7°, sources; 48 bytes each), a key map of their names, the categories,
+and the localities they lie in (place, district, municipality key and their keys, with the place's size). A version
+reads only its own layout ([stability](stability.md)): index files of 0.1 and 0.2.0 are built again. Germany in
+layout 2: 990.6 MB, 10 MB more than in layout 1; the same answers for 600 of 600 random addresses (2026-12-12);
+layout 3: see § 9. It is written beside its target and renamed. Typing errors are found with a Levenshtein
+automaton on the key maps, which visits only the keys that can match. Read into memory for now: a memory map needs
+`unsafe`, which the workspace forbids (OPEN).
 
 ### 7.3 Licences of the data
 

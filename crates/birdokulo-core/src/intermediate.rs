@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The intermediate format (spec § 7.2): UTF-8 CSV, header
-//! `source,street,housenumber,postcode,place,district,area,lon,lat`, one address per line, fields in double quotes
-//! where they hold a comma or a quote.
+//! `source,street,housenumber,postcode,place,district,area,lon,lat,name,category`, one address or named place per
+//! line, fields in double quotes where they hold a comma or a quote. The format of 0.2.0, without `name` and
+//! `category`, is still read: its lines are addresses.
 
 use crate::index::Record;
 
 /// The header every file starts with.
-pub const HEADER: &str = "source,street,housenumber,postcode,place,district,area,lon,lat";
+pub const HEADER: &str = "source,street,housenumber,postcode,place,district,area,lon,lat,name,category";
+/// The header of 0.2.0: addresses only.
+pub const HEADER_0_2_0: &str = "source,street,housenumber,postcode,place,district,area,lon,lat";
 
 /// Why a file could not be read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -50,7 +53,7 @@ fn field(text: &str) -> String {
 /// One address as a line of the format, without the line break.
 pub fn line(r: &Record) -> String {
     [&r.source, &r.street, &r.housenumber, &r.postcode, &r.place, &r.district, &r.area].map(|f| field(f)).join(",")
-        + &format!(",{},{}", r.lon, r.lat)
+        + &format!(",{},{},{},{}", r.lon, r.lat, field(&r.name), field(&r.category))
 }
 
 /// Every address of a file; empty lines are skipped.
@@ -67,7 +70,7 @@ pub fn parse(text: &str) -> Result<Vec<Record>, FormatError> {
 /// Checks the first line, so that a reader can go line by line without holding a whole file.
 pub fn header(line: &str) -> Result<(), FormatError> {
     let line = line.trim_start_matches('\u{feff}').trim();
-    if line == HEADER { Ok(()) } else { Err(FormatError::Header) }
+    if line == HEADER || line == HEADER_0_2_0 { Ok(()) } else { Err(FormatError::Header) }
 }
 
 /// One line after the header; `number` counts from 1 and names the line in an error. An empty line is none.
@@ -77,14 +80,18 @@ pub fn record(number: usize, line: &str) -> Result<Option<Record>, FormatError> 
     }
     let f = fields(line);
     let wrong = |what: &str| FormatError::Line(number, what.to_owned());
-    let [source, street, housenumber, postcode, place, district, area, lon, lat] =
-        <[String; 9]>::try_from(f).map_err(|f| wrong(&format!("{} fields instead of 9", f.len())))?;
+    let mut f = f;
+    if f.len() == 9 {
+        f.extend([String::new(), String::new()]);
+    }
+    let [source, street, housenumber, postcode, place, district, area, lon, lat, name, category] =
+        <[String; 11]>::try_from(f).map_err(|f| wrong(&format!("{} fields instead of 11", f.len())))?;
     let lon: f64 = lon.trim().parse().map_err(|_| wrong("lon is not a number"))?;
     let lat: f64 = lat.trim().parse().map_err(|_| wrong("lat is not a number"))?;
     if !(-180.0..=180.0).contains(&lon) || !(-90.0..=90.0).contains(&lat) {
         return Err(wrong("coordinate out of range"));
     }
-    Ok(Some(Record { source, street, housenumber, postcode, place, district, area, lon, lat }))
+    Ok(Some(Record { source, street, housenumber, postcode, place, district, area, lon, lat, name, category }))
 }
 
 #[cfg(test)]
@@ -94,7 +101,7 @@ mod tests {
     #[test]
     fn lines_and_quotes() {
         let text = format!(
-            "{HEADER}\nbe,\"Weg, Alter\",1,12345,Ort,,,13.1,52.1\n\nosm,\"Der \"\"Weg\"\"\",2a,,Ort,Teil,,13,52\n"
+            "{HEADER_0_2_0}\nbe,\"Weg, Alter\",1,12345,Ort,,,13.1,52.1\n\nosm,\"Der \"\"Weg\"\"\",2a,,Ort,Teil,,13,52\n"
         );
         let records = parse(&text).unwrap();
         assert_eq!(records.len(), 2);
@@ -112,5 +119,13 @@ mod tests {
         assert!(!line(&broken).contains(['\r', '\n']));
         assert!(line(&broken).contains(",Carl-von-Ossietzky-Straße,"));
         assert_eq!(parse(&format!("{HEADER}\n{written}")).unwrap(), records);
+        // A named place: name and category, with or without an address.
+        let mut named = records[0].clone();
+        (named.name, named.category) = ("Café \"Zum Weg\", am Markt".into(), "amenity=cafe".into());
+        named.housenumber.clear();
+        let written = line(&named);
+        assert!(written.ends_with(",\"Café \"\"Zum Weg\"\", am Markt\",amenity=cafe"), "{written}");
+        assert_eq!(parse(&format!("{HEADER}\n{written}\n")).unwrap(), [named]);
+        assert!(matches!(parse(&format!("{HEADER}\nbe,x,1,,o,,,13,52,n\n")), Err(FormatError::Line(2, _))));
     }
 }

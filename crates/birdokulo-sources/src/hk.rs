@@ -114,6 +114,7 @@ pub(crate) fn from_fields(f: &[&str]) -> Option<Record> {
         area,
         lon: (lon * 1e7).round() / 1e7,
         lat: (lat * 1e7).round() / 1e7,
+        ..Default::default()
     })
 }
 

@@ -105,6 +105,7 @@ fn osm_without_district_joins_the_official_street() {
         area: String::new(),
         lon: 0.0,
         lat: 0.0,
+        ..Default::default()
     };
     let before = index.size();
     assert!(index.add(&osm));
@@ -127,6 +128,7 @@ fn a_source_number_with_several_houses_adds_each() {
         area: String::new(),
         lon: 13.0,
         lat: 52.0,
+        ..Default::default()
     };
     assert!(index.add(&record));
     let hit = first(&index, "Neuer Weg 79-81 Musterstadt");
@@ -147,6 +149,7 @@ fn a_place_with_an_addition_is_found_by_its_first_part() {
             area: String::new(),
             lon: 13.9,
             lat: 51.9,
+            ..Default::default()
         };
         assert!(index.add(&record));
     }
@@ -166,6 +169,7 @@ fn record(street: &str, housenumber: &str, place: &str, district: &str) -> Recor
         area: String::new(),
         lon: 13.0,
         lat: 52.0,
+        ..Default::default()
     }
 }
 
@@ -449,4 +453,70 @@ fn a_place_typed_in_full_comes_before_what_it_completes_to() {
     // After a street too: the house in the place typed in full first.
     let hits = find(&index, Query::Text("Hauptstraße 1, Hamm"), typing);
     assert_eq!((hits[0].quality, hits[0].place.as_str()), (Quality::Exact, "Hamm"));
+}
+
+/// Addresses and named places of two cities.
+pub(crate) fn with_names() -> Index {
+    let mut index = Index::new();
+    let mut add = |street: &str, number: &str, place: &str, lon: f64, lat: f64, name: &str, category: &str| {
+        let mut r = record(street, number, place, "");
+        (r.lon, r.lat, r.name, r.category) = (lon, lat, name.into(), category.into());
+        assert!(index.add(&r), "{r:?}");
+    };
+    add("Jahnstraße", "", "Stuttgart", 9.1902, 48.7557, "Fernsehturm Stuttgart", "tourism=attraction");
+    add("Jahnstraße", "118", "Stuttgart", 9.1890, 48.7560, "", "");
+    add("Königstraße", "1", "Stuttgart", 9.18, 48.78, "", "");
+    add("Panoramastraße", "1A", "Berlin", 13.4094, 52.5208, "Berliner Fernsehturm", "man_made=tower");
+    add("Alexanderplatz", "1", "Berlin", 13.4130, 52.5219, "", "");
+    add("Markt", "3", "Musterstadt", 13.1, 52.1, "Apotheke am Markt", "amenity=pharmacy");
+    add("Markt", "5", "Musterstadt", 13.1002, 52.1001, "", "");
+    index
+}
+
+#[test]
+fn named_places_are_found_by_name() {
+    let index = with_names();
+    let hit = first(&index, "Fernsehturm Stuttgart");
+    assert_eq!((hit.quality, hit.name.as_deref()), (Quality::Name, Some("Fernsehturm Stuttgart")));
+    assert_eq!(hit.category.as_deref(), Some("tourism=attraction"));
+    assert_eq!((hit.street.as_str(), hit.housenumbers.len(), hit.place.as_str()), ("Jahnstraße", 0, "Stuttgart"));
+    assert_eq!(hit.label, "Fernsehturm Stuttgart, Jahnstraße, Stuttgart");
+    // A part of the name, with the place; a typing error; the place apart by a comma.
+    for query in ["Fernsehturm Berlin", "Fernsehturm, Berlin", "Berliner Fernsehturm", "Berliner Fernsehtrum"] {
+        let hit = first(&index, query);
+        assert_eq!((hit.quality, hit.name.as_deref()), (Quality::Name, Some("Berliner Fernsehturm")), "{query}");
+    }
+    let berlin = first(&index, "Berliner Fernsehturm");
+    assert_eq!(
+        (berlin.housenumbers.clone(), berlin.label.as_str()),
+        (vec!["1A".to_owned()], "Berliner Fernsehturm, Panoramastraße 1A, Berlin")
+    );
+    assert_eq!(first(&index, "Apotheke Musterstadt").name.as_deref(), Some("Apotheke am Markt"));
+    assert!(index.search("Apotheke Berlin", 5).iter().all(|h| h.quality != Quality::Name), "not in Berlin");
+    // A place stays the place; an address with a name is an address too.
+    assert_eq!(first(&index, "Stuttgart").quality, Quality::Place);
+    assert_eq!(first(&index, "Panoramastraße 1A Berlin").quality, Quality::Exact);
+    // Typed as it goes.
+    let typing = Options { complete: true, ..Options::limit(5) };
+    let hits = find(&index, Query::Text("Fernsehtu"), typing);
+    assert!(hits.iter().filter(|h| h.quality == Quality::Name).count() == 2, "{hits:?}");
+    assert_eq!(Geocoder::names(&index), 3);
+}
+
+#[test]
+fn reverse_finds_the_nearest_addresses() {
+    let index = with_names();
+    let near = |lat, lon, limit, radius| Geocoder::reverse(&index, lat, lon, &Reverse { limit, radius });
+    let hits = near(52.5208, 13.4095, 5, 1000.0);
+    assert_eq!(hits.len(), 2, "{hits:?}");
+    assert_eq!((hits[0].street.as_str(), hits[0].housenumbers.clone()), ("Panoramastraße", vec!["1a".to_owned()]));
+    assert_eq!(hits[0].quality, Quality::Exact);
+    assert!(hits[0].distance.unwrap() < 10.0 && hits[1].distance.unwrap() > hits[0].distance.unwrap());
+    assert_eq!(near(52.5208, 13.4095, 1, 1000.0).len(), 1);
+    assert!(near(52.5208, 13.4095, 5, 1.0).is_empty(), "nothing within a metre");
+    // Across cells: Stuttgart's houses lie in two, the point in a third.
+    let hits = near(48.77, 9.185, 5, 5000.0);
+    assert_eq!(hits.len(), 2);
+    assert!(hits.windows(2).all(|w| w[0].distance <= w[1].distance));
+    assert!(near(0.0, 0.0, 5, 10_000.0).is_empty());
 }

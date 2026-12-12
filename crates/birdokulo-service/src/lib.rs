@@ -10,11 +10,16 @@ use std::{
 use birdokulo_core::{Index, index::QUERY_MAX};
 use birdokulo_store::{Data, Loaded, StoreError};
 
-pub use birdokulo_core::{Bbox, Coverage, Hit, Meta, Options, Quality, Query, StateCoverage, Structured};
+pub use birdokulo_core::{
+    Bbox, Coverage, Hit, HouseRange, Meta, Options, Quality, Query, Reverse, StateCoverage, Structured,
+    reverse::RADIUS_MAX,
+};
 pub use birdokulo_store::File;
 
 /// The most results one search gives.
 pub const LIMIT_MAX: usize = 50;
+/// How far a reverse search looks unless told otherwise, in metres.
+pub const RADIUS_DEFAULT: f64 = 1000.0;
 
 /// Why a command did not happen.
 #[derive(Debug, thiserror::Error)]
@@ -46,6 +51,9 @@ pub enum AppError {
     /// A box that is not west ≤ east and south ≤ north within the world.
     #[error("the box must be west,south,east,north with west ≤ east and south ≤ north, in degrees")]
     Bbox,
+    /// A radius outside 1 to [`RADIUS_MAX`] metres.
+    #[error("the radius must be between 1 and {RADIUS_MAX} metres")]
+    Radius,
     /// A source's date that is not `source=YYYY-MM-DD`.
     #[error("a date must be given as source=YYYY-MM-DD: {0}")]
     Date(String),
@@ -60,6 +68,8 @@ pub struct DataInfo {
     pub files: Vec<File>,
     /// Streets and addresses in all; an address in two files counts twice.
     pub size: (usize, usize),
+    /// Named places in all (spec § 5.6).
+    pub names: usize,
     /// The date of each source's data, as the index files say; a source without a date was not given one.
     pub dates: std::collections::BTreeMap<String, String>,
 }
@@ -67,8 +77,8 @@ pub struct DataInfo {
 /// What [`build`] wrote, per source file.
 #[derive(Debug, Default, Clone)]
 pub struct Built {
-    /// Each source file with the addresses read and skipped.
-    pub files: Vec<(PathBuf, usize, usize)>,
+    /// Each source file with the addresses read, skipped, and the named places read.
+    pub files: Vec<(PathBuf, usize, usize, usize)>,
 }
 
 /// Writes the intermediate format (spec § 7.2) from official house coordinates and OpenStreetMap extracts. Official
@@ -95,11 +105,11 @@ pub fn build(hk: &[PathBuf], osm: &[PathBuf], out: &Path) -> Result<Built, AppEr
                 birdokulo_sources::hk::read(&text, &mut write)
             }
         };
-        built.files.push((path.clone(), counts.read, counts.skipped));
+        built.files.push((path.clone(), counts.read, counts.skipped, 0));
     }
     for path in osm {
         let counts = birdokulo_sources::osm::read(path, &mut write).map_err(|e| fail(path, &e))?;
-        built.files.push((path.clone(), counts.read, counts.skipped));
+        built.files.push((path.clone(), counts.read, counts.skipped, counts.named));
     }
     drop(write);
     result.and_then(|()| writer.flush()).map_err(|e| fail(out, &e))?;
@@ -221,12 +231,29 @@ impl Workspace {
         Ok(self.index.find(&query, &options))
     }
 
+    /// Reverse geocoding (spec § 5.7): the addresses nearest to a point, the nearest first, at most `radius` metres
+    /// away (default [`RADIUS_DEFAULT`]).
+    pub fn reverse(&self, lat: f64, lon: f64, limit: usize, radius: Option<f64>) -> Result<Vec<Hit>, AppError> {
+        if !((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)) {
+            return Err(AppError::Point);
+        }
+        if !(1..=LIMIT_MAX).contains(&limit) {
+            return Err(AppError::Limit);
+        }
+        let radius = radius.unwrap_or(RADIUS_DEFAULT);
+        if !(1.0..=RADIUS_MAX).contains(&radius) {
+            return Err(AppError::Radius);
+        }
+        Ok(self.index.reverse(lat, lon, &Reverse { limit, radius }))
+    }
+
     /// What is served: the version, the files, the dates of the sources' data (spec § 6).
     pub fn data(&self) -> DataInfo {
         DataInfo {
             version: env!("CARGO_PKG_VERSION"),
             files: self.loaded.files.clone(),
             size: self.index.size(),
+            names: self.index.names(),
             dates: self.index.meta().dates,
         }
     }
@@ -281,6 +308,12 @@ mod tests {
         assert!(matches!(workspace.find(Query::Text("x"), turned), Err(AppError::Bbox)));
         assert!(matches!(bbox("1,2,3"), Err(AppError::Bbox)));
         assert!(matches!(bbox("1,2,3,nan"), Err(AppError::Bbox)));
+        let near = workspace.reverse(52.1001, 13.1001, 3, None).unwrap();
+        assert_eq!((near.len(), near[0].street.as_str(), near[0].distance), (3, "Bismarckstraße", Some(0.0)));
+        assert!(matches!(workspace.reverse(91.0, 0.0, 3, None), Err(AppError::Point)));
+        assert!(matches!(workspace.reverse(52.0, 13.0, 0, None), Err(AppError::Limit)));
+        assert!(matches!(workspace.reverse(52.0, 13.0, 3, Some(0.5)), Err(AppError::Radius)));
+        assert!(matches!(workspace.reverse(52.0, 13.0, 3, Some(20_000.0)), Err(AppError::Radius)));
     }
 
     #[test]
@@ -296,7 +329,7 @@ mod tests {
         let data = workspace.data();
         assert_eq!(data.dates.get("osm").map(String::as_str), Some("2026-12-01"));
         assert_eq!(data.files.len(), 2);
-        assert_eq!((data.files[0].layout, data.files[1].layout), (Some(2), None));
+        assert_eq!((data.files[0].layout, data.files[1].layout), (Some(3), None));
         assert!(!data.files[0].name.contains('/'), "the name only");
         let coverage = workspace.coverage();
         assert_eq!(coverage.states.iter().map(|s| s.addresses).sum::<usize>(), data.size.1);

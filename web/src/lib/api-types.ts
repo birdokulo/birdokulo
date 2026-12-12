@@ -44,6 +44,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/reverse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Reverse geocoding: the addresses nearest to a point, the nearest first, each with its distance in metres. */
+        get: operations["reverse"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/search": {
         parameters: {
             query?: never;
@@ -90,6 +107,8 @@ export interface components {
             coverage: components["schemas"]["StateView"][];
             /** @description The files loaded: index files in the order given, then files in the intermediate format. */
             files: components["schemas"]["FileView"][];
+            /** @description Named places in all – shops, sights, offices … from OpenStreetMap. */
+            names: number;
             /** @description The sources, with date, attribution and addresses. */
             sources: components["schemas"]["SourceView"][];
             /** @description Streets in all; a street in two files counts twice. */
@@ -103,11 +122,13 @@ export interface components {
             addresses: number;
             /**
              * Format: int32
-             * @description The layout of an index file (1 or 2); none for a file in the intermediate format.
+             * @description The layout of an index file (3 since 0.2.1); none for a file in the intermediate format.
              */
             layout?: number | null;
             /** @description Its name, without the directories. */
             name: string;
+            /** @description Its named places; for the intermediate format, those of all such files together. */
+            names: number;
             /** @description Its streets; for the intermediate format, those of all such files together. */
             streets: number;
         };
@@ -120,8 +141,15 @@ export interface components {
         HitView: {
             /** @description What the sources' licences ask a client to show with the result. */
             attribution: string[];
+            /** @description What a named place is, as OpenStreetMap's `key=value`: `tourism=attraction`, `shop=bakery`, `amenity=school`. */
+            category?: string | null;
             /** @description The country as an ISO 3166-1 code (`DE`), from the municipality key. */
             country?: string | null;
+            /**
+             * Format: double
+             * @description How far the address lies from the point of a reverse search, in metres; none for a search.
+             */
+            distance?: number | null;
             /** @description The district, if there is one. */
             district?: string | null;
             /** @description The house numbers found. */
@@ -145,6 +173,8 @@ export interface components {
              *     addresses share one; none where the data has none.
              */
             municipality_key?: string | null;
+            /** @description The name of a named place (quality `name`), as OpenStreetMap writes it. */
+            name?: string | null;
             /** @description The place. */
             place: string;
             /** @description The postcode, if the found addresses share one. */
@@ -189,7 +219,7 @@ export interface components {
          * @description How good a result is (spec § 5.4).
          * @enum {string}
          */
-        QualityView: "exact" | "block" | "partial_block" | "interpolated" | "street" | "place";
+        QualityView: "exact" | "block" | "partial_block" | "interpolated" | "street" | "place" | "name";
         /** @description A source of the data. */
         SourceView: {
             /** @description Its addresses; an address from two sources counts for each. */
@@ -257,6 +287,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Health"];
+                };
+            };
+        };
+    };
+    reverse: {
+        parameters: {
+            query: {
+                /** @description Latitude, WGS 84. */
+                lat: number;
+                /** @description Longitude, WGS 84. */
+                lon: number;
+                /** @description How many addresses at most, 1 to 50. */
+                limit?: number;
+                /** @description Only addresses at most this many metres away, 1 to 10,000 (default 1,000). */
+                radius?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HitView"][];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
                 };
             };
         };

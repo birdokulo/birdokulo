@@ -28,7 +28,7 @@ use birdokulo_service::{AppError, Options, Quality, Query as Asked, Structured, 
         title = "birdokulo",
         description = "The open API of birdokulo: free, self-hosted geocoding – official address data and OpenStreetMap, in Rust."
     ),
-    paths(search, structured, health, data),
+    paths(search, structured, reverse, health, data),
     components(schemas(
         Problem,
         HitView,
@@ -65,6 +65,9 @@ pub enum QualityView {
     /// Only the place or district was found – the query names nothing more; the coordinate is the mean of its
     /// addresses.
     Place,
+    /// A named place – a shop, a sight, an office – found by its name: `name` and `category` say what it is, the
+    /// address fields where it is; the coordinate is the object's.
+    Name,
 }
 
 impl From<Quality> for QualityView {
@@ -76,6 +79,7 @@ impl From<Quality> for QualityView {
             Quality::Interpolated => QualityView::Interpolated,
             Quality::Street => QualityView::Street,
             Quality::Place => QualityView::Place,
+            Quality::Name => QualityView::Name,
         }
     }
 }
@@ -120,6 +124,12 @@ pub struct HitView {
     pub state: Option<String>,
     /// The country as an ISO 3166-1 code (`DE`), from the municipality key.
     pub country: Option<String>,
+    /// The name of a named place (quality `name`), as OpenStreetMap writes it.
+    pub name: Option<String>,
+    /// What a named place is, as OpenStreetMap's `key=value`: `tourism=attraction`, `shop=bakery`, `amenity=school`.
+    pub category: Option<String>,
+    /// How far the address lies from the point of a reverse search, in metres; none for a search.
+    pub distance: Option<f64>,
 }
 
 impl From<birdokulo_core::Hit> for HitView {
@@ -142,6 +152,9 @@ impl From<birdokulo_core::Hit> for HitView {
             municipality_key: hit.municipality_key,
             state: hit.state,
             country: hit.country,
+            name: hit.name,
+            category: hit.category,
+            distance: hit.distance,
         }
     }
 }
@@ -209,6 +222,20 @@ pub struct StructuredParams {
     pub lon: Option<f64>,
     /// Only answers inside the box `west,south,east,north`, in degrees (WGS 84).
     pub bbox: Option<String>,
+}
+
+/// What a reverse search asks: a point.
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+pub struct ReverseParams {
+    /// Latitude, WGS 84.
+    pub lat: f64,
+    /// Longitude, WGS 84.
+    pub lon: f64,
+    /// How many addresses at most, 1 to 50.
+    #[serde(default = "default_limit")]
+    pub limit: usize,
+    /// Only addresses at most this many metres away, 1 to 10,000 (default 1,000).
+    pub radius: Option<f64>,
 }
 
 fn default_limit() -> usize {
@@ -289,6 +316,17 @@ async fn structured(
     Ok(Json(hits.into_iter().map(HitView::from).collect()))
 }
 
+/// Reverse geocoding: the addresses nearest to a point, the nearest first, each with its distance in metres.
+#[utoipa::path(get, path = "/api/v1/reverse", params(ReverseParams),
+    responses((status = 200, body = Vec<HitView>), (status = 422, body = Problem)))]
+async fn reverse(
+    State(workspace): State<Shared>,
+    Query(params): Query<ReverseParams>,
+) -> Result<Json<Vec<HitView>>, ApiError> {
+    let hits = workspace.reverse(params.lat, params.lon, params.limit, params.radius)?;
+    Ok(Json(hits.into_iter().map(HitView::from).collect()))
+}
+
 /// Whether the server answers.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Health {
@@ -308,12 +346,14 @@ async fn health() -> Json<Health> {
 pub struct FileView {
     /// Its name, without the directories.
     pub name: String,
-    /// The layout of an index file (1 or 2); none for a file in the intermediate format.
+    /// The layout of an index file (3 since 0.2.1); none for a file in the intermediate format.
     pub layout: Option<u8>,
     /// Its streets; for the intermediate format, those of all such files together.
     pub streets: usize,
     /// Its addresses; for the intermediate format, those of all such files together.
     pub addresses: usize,
+    /// Its named places; for the intermediate format, those of all such files together.
+    pub names: usize,
 }
 
 /// A source of the data.
@@ -353,6 +393,8 @@ pub struct DataView {
     pub streets: usize,
     /// Addresses in all; an address in two files counts twice.
     pub addresses: usize,
+    /// Named places in all – shops, sights, offices … from OpenStreetMap.
+    pub names: usize,
     /// The sources, with date, attribution and addresses.
     pub sources: Vec<SourceView>,
     /// What the data covers, per state.
@@ -379,10 +421,17 @@ async fn data(State(workspace): State<Shared>) -> Json<DataView> {
         files: info
             .files
             .into_iter()
-            .map(|f| FileView { name: f.name, layout: f.layout, streets: f.size.0, addresses: f.size.1 })
+            .map(|f| FileView {
+                name: f.name,
+                layout: f.layout,
+                streets: f.size.0,
+                addresses: f.size.1,
+                names: f.names,
+            })
             .collect(),
         streets: info.size.0,
         addresses: info.size.1,
+        names: info.names,
         sources: per_source
             .into_iter()
             .map(|(id, addresses)| SourceView {
@@ -462,6 +511,7 @@ pub fn router(workspace: Workspace, web: bool) -> Router {
         .route("/openapi.json", get(openapi_json))
         .route("/search", get(search))
         .route("/search/structured", get(structured))
+        .route("/reverse", get(reverse))
         .route("/health", get(health))
         .route("/data", get(data))
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "no such route of the API".into()) });

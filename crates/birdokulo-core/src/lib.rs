@@ -8,13 +8,16 @@ pub mod housenumber;
 pub mod index;
 pub mod intermediate;
 pub mod layers;
+pub(crate) mod names;
 pub mod normalize;
 pub mod query;
 pub mod region;
+pub mod reverse;
 
 pub use frozen::{Frozen, FrozenError};
 pub use housenumber::{HouseNumber, HouseNumbers};
 pub use index::{
-    Bbox, Coverage, Geocoder, Hit, HouseRange, Index, Meta, Options, Quality, Query, Record, StateCoverage, Structured,
+    Bbox, Coverage, Geocoder, Hit, HouseRange, Index, Meta, Options, Quality, Query, Record, Reverse, StateCoverage,
+    Structured,
 };
 pub use layers::{Layer, Layers};
