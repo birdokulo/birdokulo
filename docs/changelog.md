@@ -8,6 +8,86 @@ nav_order: 10
 What changed from release to release – newest first. A release (`.github/workflows/release.yml`) takes its notes from
 its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the code has (`scripts/release-version.py`).
 
+## [0.2.1] – 2026-12-12
+
+birdokulo can stand in for a hosted geocoder and map stack: reverse geocoding and named places, and a map engine
+that draws an app's own data, embedded without an SDK.
+
+Geocoder:
+
+- Reverse geocoding: `GET /api/v1/reverse?lat=…&lon=…&limit=…&radius=…` and `birdokulo reverse --data … LAT LON` give
+  the addresses nearest to a point, nearest first, each with its `distance` in metres (Germany: median 0.87 ms).
+- Named places from OpenStreetMap – shops, sights, offices, stations (category set in spec § 5.6) – are found by name,
+  with or without a place, with typing errors and as you type; results have quality `name`, `name` and `category`.
+  Germany: 1.77 million, index file +17 %.
+- Places rank right: a place typed in full comes before what it completes to ("Hamm" before Bochum's district
+  Hamme), its own name before a district of that name. A start of the name gives the place first for 1,060 of 1,248
+  starts of Germany's 200 largest places, instead of 243.
+- A house number block (`7-9`) is machine-readable: `range` with `from`, `to` and `step`.
+- Endpoints shaped like Photon's: `GET /api` and `GET /reverse` answer GeoJSON with Photon's property names; the
+  differences are in `docs/api.md`.
+- Data change without downtime: on SIGHUP (`systemctl reload`) `serve` loads its files again while the old data
+  answers, then swaps; a failed load keeps the old data and says why. Both are in memory for a moment.
+- `/api/v1/data` names each state's `kind` (`official` or `osm`); `docs/data.md` says per state what is delivered and
+  why.
+- Memory over a million mixed queries on 4 threads (Germany with named places): 1.6–1.9 GB, no growth.
+- Both SDKs: `reverse()`; hits carry `range`, `name`, `category` and `distance`.
+
+Map engine (C ABI 1.2):
+
+- Host layers: an app's own points, lines and polygons with holes from flat arrays, drawn under buildings, under
+  labels or over everything, in an order the app sets; styles per layer (colours by token, selection, widths by zoom,
+  opacity, visibility, zoom range); clustering with count, expansion zoom and leaves; symbols (RGBA images or shapes);
+  labels of host points in the label collision; hit testing at any pitch (`pick`); raster layers of XYZ tiles the
+  app supplies; `layer_move_point` for a dragged point; `metres_per_pixel()`. 25,000 polygons and 50,000 clustered
+  points draw in about 6 ms per frame on an M1 Max.
+- Drawing into a surface the host owns (`birdokulo_map_new_for_surface`, `_present`): CAMetalLayer, NSView, UIView,
+  ANativeWindow, HWND, Wayland, Xlib, XCB, SwapChainPanel, IDCompositionVisual – tested on macOS, the others compile
+  (OPEN); the RGBA path stays.
+- Several maps on one GPU device: `birdokulo_map_context_new`/`_new_in`; on the web `WebContext` and the TypeScript
+  option `shareDevice` (WebGL 2 cannot share).
+- Gestures and flights in the engine: `rotate_tilt_around`, inertia with `fling`, `ease_to` and
+  `fit_bounds_animated` (eased or along a fly-to arc), `cancel_animation`, `is_animating`, `tick`; formulas in
+  `docs/map.md`, "Gestures without an SDK".
+- Cache and memory limits (`set_limits`), a memory report and `trim_memory(level)`; screenshots as PNG encoded in the
+  engine.
+- Dashed lines per line class; amtlich draws dashed boundaries and black-and-white railways. Labels hidden behind
+  buildings and hills are left out when the map is tilted.
+- The WASM module is a public interface of its own (`abi_version()`), and a release asset: `birdokulo_map_wasm_bg.wasm`,
+  `birdokulo_map_wasm.js` and its types (`docs/map.md`, "Using the WASM module directly").
+- `BirdokuloMap.xcframework.zip`: static libraries for iOS and macOS with header and module map.
+- Native libraries for macOS x64, Android x64 and armv7, Windows arm64 too; every 64-bit Android library is checked
+  for 16 KB pages.
+
+Map data and serving:
+
+- Road numbers (A 100, B 1) along motorways and federal roads.
+- The sea as a water area from the coastline, for box-cut extracts; for Germany's own extract it is left out with a
+  warning, as its coast is cut where it cannot be closed (OPEN: neighbouring extracts or water polygons).
+- `--context <pbf>`: neighbouring extracts at low zoom levels; `--utilities` (power lines, pipelines) and
+  `--overlay <geojson>:<class>` (e.g. parcels) as line classes of their own.
+- `birdokulo-map-prep serve`: tile sets by format under `/v<format>/`, archives swapped by rename without downtime,
+  ETags and `--max-age`; with the feature `raster`, PNG raster tiles and static images rendered by the engine.
+- The preparation needs about 4 GB less memory (Germany without LoD2: 13.5 GB instead of 17.1 GB).
+
+Project:
+
+- An official container image, `ghcr.io/birdokulo/birdokulo:<version>` (amd64, arm64; static binary, non-root), its
+  digest in the release notes (`docs/operation.md`).
+- Build provenance attestations for every release asset and the image – `gh attestation verify`.
+- Third-party licences of every compiled crate at each release and in the SDK packages.
+- CI runs the documented systemd unit (start, health, search, reload, stop) and draws fixed views without a GPU
+  (Mesa lavapipe).
+- The workflow *Map data* builds Germany's 2D base map as a monthly release `map-YYYY-MM` in parts under 2 GiB – its
+  first run is OPEN.
+
+Breaking – data is built again for 0.2.1:
+
+- Only index layout 3 is read: index files of 0.2.0 are built again with `birdokulo index`. The intermediate format
+  has two new columns, `name` and `category`.
+- Tiles written with `--utilities` or `--overlay` need 0.2.1; without them, tiles stay readable by 0.2.0.
+- The Flutter package needs a native library with C ABI 1.2.
+
 ## [0.2.0] – 2026-12-12
 
 The geocoder can replace a hosted one, and the map can be built into apps of others.
