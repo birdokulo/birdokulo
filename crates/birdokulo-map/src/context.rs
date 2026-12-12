@@ -63,3 +63,9 @@ impl MapContext {
         )
     }
 }
+
+/// Runs a future to its end on this thread (natively; for hosts and bindings without an executor).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    pollster::block_on(future)
+}

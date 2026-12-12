@@ -32,6 +32,8 @@ pub use birdokulo_map_format as format;
 use birdokulo_map_format::{EXTENT, Source, TileId, TileView, lon_lat_to_world, world_to_lon_lat};
 pub use capture::Capture;
 pub use context::MapContext;
+#[cfg(not(target_arch = "wasm32"))]
+pub use context::block_on;
 pub use error::{MapError, request_device, required_limits};
 pub use gpu::SAMPLE_COUNT;
 use gpu::{Draw, Gpu, GpuTile};
