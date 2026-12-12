@@ -98,6 +98,23 @@ target/release/birdokulo-map-prep pack --dir ../.local/data/map/de --out ../.loc
 target/release/birdokulo-map-prep serve --archive ../.local/data/map/de.bmap --port 18098
 ```
 
+**Base map and 3D as separate sets (0.2.1).** One build makes one tile set; which layers go in is chosen at build
+time. Two documented variants (measurements in ["2D base map for Germany"](#2d-base-map-for-germany-2026-12-12)):
+
+| Variant | What | Command |
+|---|---|---|
+| **(a) base map** | OSM: land use, water and sea, roads with numbers, railways, borders, labels; OSM buildings (footprints in 2D, extruded in 3D) – no LoD2, no terrain | `build --input germany-latest.osm.pbf --out de-base --buildings --building-bands 16` |
+| **(b) full set** | (a) plus the states' LoD2 models and the terrain | `build … --buildings --building-bands 32 --terrain dgm200_utm32s.tif --lod2 by=… --lod2 bw=… …` (above) |
+
+A client switches between them by pointing at the other set (another directory, archive or `/v…` path); both are
+complete maps, so (a) alone is enough for a 2D map. **3D as a true add-on (proposal, not built):** today buildings
+and terrain live in the same z14 tiles as the base map, so (b) repeats all of (a). A cheaper split: the preparation
+writes the building stage into a second tile set of its own (only building sections and the terrain grid, same
+`z/x/y`; `build --buildings-only`), and the engine loads a second source per tile id and draws its buildings over the
+base tile's fills and lines (one more `tile_loaded` per tile, the base tile's terrain grid taken from the add-on when
+present). The format would not change (a tile with only buildings is valid today); what is missing is the engine's
+second source (`crates/birdokulo-map`, not part of the preparation – OPEN).
+
 **Headless snapshot** (PNG plus frame times; `BIRDOKULO_PITCH` and `BIRDOKULO_BEARING` tilt and turn the view,
 `BIRDOKULO_THEME` picks `cigno`, `korvo`, `amtlich` or a style file `*.json`):
 
@@ -368,6 +385,15 @@ older format.
 format change, tile sets are prepared again ([stability](stability.md): no backward compatibility before 1.0). Any
 other version is refused with the one read named – `tile format version 9 is not supported (this engine reads 8)` –
 and so is an archive whose tiles are of another version.
+
+**Line classes added in 0.2.1 (format stays 8):** an engine of 0.2.1 or later accepts any line class of the line
+range 16–47 in a line vertex (`format::is_line_class`) and draws one it has no style for not at all (its style slot
+is empty), instead of refusing the tile. The preparation writes such classes only when asked
+(`build --utilities`, `--overlay`, see "Utility lines and overlays"): 31 `power_line`, 32 `power_minor_line`,
+33 `pipeline`, 34 `parcel`, 35 `overlay` (`format::ADDED_LINE_CLASSES`; not variants of `Class` yet). An engine of
+0.2.0 refuses tiles with them (`tile has an unknown class 31`), so serve such a set only to engines of 0.2.1 or later
+– under a path of its own, see "Serving several formats". Everything else 0.2.1 adds (the sea, road numbers,
+context extracts) uses classes 0.2.0 knows.
 Formats before 8 (1: no buildings, 36-byte header; 2: 12-byte building vertices with normals; 3: a class byte instead
 of colours, no line labels; 4: 48-byte header, no line labels; 5: 52-byte header, no terrain; 6: no building colours
 from the data; 7: other fill classes) are refused.
@@ -466,6 +492,7 @@ it, at most 14):
 | square, pedestrian area | 15–17 by area (nodes 16) | `place=square`, `highway=pedestrian` + `area=yes` |
 | pharmacy, bus and tram stop | 16.5 | `amenity=pharmacy`, `highway=bus_stop`, `railway=tram_stop` |
 | house number | 17 | `addr:housenumber` on nodes and closed ways (up to 15 bytes) |
+| road number (0.2.1, along the line, street name class) | motorway 9; federal road 11 | `highway=motorway` + `ref` (`A 100`); `highway=trunk/primary/secondary` + the parts of `ref` starting with `B` (`B 1`) |
 
 Every label but house numbers needs a `name`. Areas (closed ways, multipolygons) are labelled at their centroid,
 or – when that lies outside, as in a U-shaped lake – in the middle of the widest stretch inside on the horizontal
@@ -605,6 +632,74 @@ the z14 tiles (reading each tile back with `Tile::decode`, or creating it).
   (`buildings::stand_on`); walls reach down to the ground on every side.
 - `--buildings-bbox west,south,east,north` (repeatable) restricts the buildings to boxes (quick tests).
 
+### Sea (0.2.1)
+
+The sea is a water area (fill class 7, from z0), assembled from the extract's `natural=coastline` ways
+(`crates/birdokulo-map-prep/src/sea.rs`; `--no-sea` leaves it out):
+
+1. **Join** the ways end to start in their own direction (OSM: land on the left). Closed rings are islands
+   (anticlockwise on the map) or water enclosed by land (clockwise); the rest are open chains.
+2. **Bridge gaps** of up to about 2 km where a chain ends nearer to the start of another than to the edge of the
+   box: an extract cut along a winding polygon leaves out short pieces of the coast (the Germany extract near
+   Świnoujście: 6 gaps).
+3. **Close along the box** of the data (the bounds in `meta.json`): each chain, walked backwards (sea on its left),
+   goes from its end straight to the nearest edge of the box, along the box anticlockwise to where the next chain
+   comes in, and so on until the ring closes. Islands become holes of the sea around them.
+
+4. **Check:** the ways out to the edge and in from it must pair up along the box (leave, enter, leave, …). If
+   they do not, the polygons would cross themselves and the sea is **left out** with a warning (the coastline is
+   still drawn, as in 0.2.0); `--sea-guess` draws it anyway.
+
+**Limits.** The assembly needs the coast to be cut along a box. An extract cut along a box (`osmium extract -b`)
+works: the North and Baltic Sea box 7.5–14.6° E, 53.3–55.1° N cut from `germany-latest.osm.pbf` gives 6 open
+chains, 6 gaps bridged, 199 islands, 2 sea polygons in 10 ms. Checked visually (cigno, z7–z15): Kiel and its fjord,
+Rügen and the Bodden, Sylt and the Hindenburgdamm, the Elbe from Hamburg to Cuxhaven, the Wadden Sea with the East
+Frisian islands, Usedom. Even there an end cut inside the box (the Flensburg Fjord at the Danish border, the
+Szczecin Lagoon at the Polish one) goes straight to the nearest edge, so a little land beyond the border can come
+out as sea or the other way round; the sea ends at the box's edge (a straight line at low zoom levels); tidal flats
+are sea, as OSM's coastline runs along the dikes. The log names every cut (`coast cut: lon,lat → lon,lat`).
+
+**Germany's own extract** (`germany-latest.osm.pbf`, cut by Geofabrik along the border) cuts the coast in the
+Dollart, at the Danish border on land and at sea, and in the Szczecin Lagoon: 4 open chains whose ends do not pair
+up along the box (3), so the sea is left out (checked 2026-12-12: with `--sea-guess` the North Sea came out as
+wedges from the Dollart to the box's corner). **OPEN – a sea for all of Germany needs data that is not here:**
+either the neighbours' coast (`--context` with Geofabrik's `europe/netherlands-latest.osm.pbf`,
+`denmark-latest.osm.pbf` and `poland-latest.osm.pbf`; whether their cuts then pair up is not tested), or ready-made
+sea polygons (`water-polygons-split-4326.zip` from osmdata.openstreetmap.de, ODbL, size OPEN; reading them is
+not implemented).
+
+### Context extracts (`--context`, 0.2.1)
+
+`--context <pbf>` (repeatable) adds a coarse picture of the neighbours around the main extract: land and sea (their
+coastlines join the sea assembly), water areas, rivers and canals, forest, motorways, trunk and primary roads,
+railways, country and state borders, cities, towns and villages – up to `--context-max-zoom` (default 10), no labels
+but place names, no buildings. **What the main extract has is left out by OSM id** (ways, relations, nodes), not
+cut geometrically: an extract's boundary polygon is not in the PBF (only its box), and the overlap of two Geofabrik
+extracts holds the same objects. Above the context's zoom only the main extract is drawn. The bounds in `meta.json`
+grow to cover the context (clients request nothing outside them).
+
+Tested with a Berlin box cut from `brandenburg-latest.osm.pbf` as the main extract and Brandenburg as the context
+(`osmium extract -b 13.25,52.42,13.55,52.6`; 2026-12-12): 3 246 lines, 74 354 areas, 1 956 places added in 6 s, peak
+RSS 394 MB; at z8.6 Brandenburg's roads, forests, lakes and towns surround Berlin, without it the map ends at the box.
+**Neighbours of Germany (OPEN, needs downloads):** Geofabrik's `europe/netherlands-latest.osm.pbf`,
+`belgium-latest`, `luxembourg-latest`, `france-latest` (or the regions `france/alsace-latest`, `lorraine-latest`),
+`switzerland-latest`, `austria-latest`, `czech-republic-latest`, `poland-latest` and `denmark-latest` (all under
+`download.geofabrik.de/europe/`); memory and time with them are not measured.
+
+### Utility lines and overlays (`--utilities`, `--overlay`, 0.2.1)
+
+- `--utilities`: `power=line` (class 31 `power_line`, from z12), `power=minor_line` (32 `power_minor_line`, z14),
+  `man_made=pipeline` (33 `pipeline`, z13, above and below ground alike – `location=*` is not read).
+- `--overlay <file.geojson>:<class>` (repeatable): the lines of a GeoJSON file (RFC 7946, WGS 84; FeatureCollection,
+  Feature or geometry; polygons as their outlines, points left out) in class `parcel` (34) or `overlay` (35) – or
+  one of the utility classes – in the z14 tiles. Meant for parcels: the cadastre is per state (ALKIS, mostly
+  published as WFS or as downloads per municipality under the states' own terms); a real import is OPEN, tested
+  with a synthetic file of two parcels. The whole file is read into memory.
+
+The classes are not styled by the built-in themes of this release: until a theme names them they are not drawn
+(see "Format versions"). Entries a theme needs (`classes` in `crates/birdokulo-map/themes/*.json`, and the names in
+`theme.rs`/`style.schema.json`): `power_line`, `power_minor_line`, `pipeline`, `parcel`, `overlay`.
+
 ### Archive (`.bmap`, `birdokulo-map-prep pack`)
 
 One file for a whole tile set, read with HTTP range requests from any static host (like PMTiles, simpler):
@@ -629,6 +724,91 @@ expose it, so the web demo (`?archive=<url>`) and later the Flutter plugin only 
 An archive whose tile format the engine does not read is refused when it is opened, with the range named.
 `birdokulo-map-prep serve --archive file.bmap` serves the tiles from an archive and the archive itself as
 `/archive.bmap` with range requests.
+
+## Serving tile sets (0.2.1)
+
+`birdokulo-map-prep serve` serves tile directories and archives (`--dir`, `--archive`, both repeatable): `meta.json`,
+`z/x/y.bmt`, an archive also whole as `archive.bmap` (range requests), CORS open. Any static web server or CDN can
+serve the same files; what follows is what this server adds.
+
+### Serving several formats
+
+An engine reads only its own tile format. So that apps that stay on an older engine for months (store apps) keep
+their map after the server moves on, a server can serve **one set per format**, each under `/v<format>/`:
+
+```bash
+birdokulo-map-prep serve --archive v8=de-2026-12.bmap --archive v9=de-2027-01.bmap
+```
+
+- `/v8/meta.json`, `/v8/14/8800/5373.bmt`, `/v8/archive.bmap` – format 8; `/v9/…` – format 9.
+- Paths without a version stay: they serve the set given without `v<n>=` (at most one), else the one of the
+  highest format. Every set is also reachable under its own `/v<format>/`. A set whose files hold another format
+  than its `v<n>=` says is refused at start.
+- **Clients put their engine's format into the path:** the tile URL is `<server>/v<format::VERSION>/{z}/{x}/{y}.bmt`
+  (or `…/archive.bmap`); the format is a constant of the engine they ship (`birdokulo_map::format::VERSION`, the
+  `version` in `meta.json`). A client that gets 404 on `/v<n>/meta.json` knows its format is no longer served.
+- **How long an old format is served (proposal):** at least until the next minor release after the format changed,
+  and as long as apps in stores that need it are in use – the operator decides (they know their apps' versions).
+  Preparing an old format means running the preparation of the release that writes it on the same OSM data.
+
+### Switching tile sets without downtime
+
+1. **Write beside:** build or copy the new set next to the old one on the same file system (`de.bmap.new`, or a new
+   directory).
+2. **Rename over:** `mv de.bmap.new de.bmap` (atomic on one file system). `serve` notices the replaced file within a
+   second (size, modification time or inode changed), opens it, checks its format against `v<n>=`, and serves it;
+   requests under way finish with the file they started with (on Unix the old file stays readable until closed).
+   A file that cannot be read yet is tried again a second later; the old one keeps being served. A directory is read
+   per request; its tag follows its `meta.json` – replace the directory with a rename (or a symlink switched with
+   `ln -sfn`), since `serve` keeps the path as given.
+3. **Version mark:** `meta.json`'s `data_date` (the OSM extract's timestamp) names the data; the build time is
+   `total_seconds` beside it. A host compares `data_date` to know a new set is live.
+
+No signal is needed (no `SIGHUP`: the standard library has no portable signal handling without `unsafe` or another
+dependency; watching the file does the same and also works on Windows).
+
+**Cache headers:**
+
+| Path | `Cache-Control` | `ETag` |
+|---|---|---|
+| `meta.json` | `no-cache` (revalidated on every use: it carries `data_date`) | the set's tag + `meta` |
+| tiles `z/x/y.bmt` | `public, max-age=<--max-age>` (default 3600 s) | the set's tag + the tile's place in the archive (identical tiles share it) |
+| `archive.bmap` (ranges) | `no-cache` | the set's tag; `If-Match` with another tag → `412`, so a client reading an archive never mixes two files |
+| raster images | `public, max-age=<--max-age>` | the set's tag + the view |
+
+The tag changes when the set is replaced, so `If-None-Match` gives `304 Not Modified` until then and a full answer
+after. A cached tile may still be up to `max-age` old after a switch: for an exact cut, clients add `data_date` to
+their tile URLs as a cache key (`?v=8&d=<data_date>`; the server ignores the query), or the operator lowers
+`--max-age`. Behind a CDN, purge or let `max-age` run out.
+
+### Raster images (`serve --raster`, feature `raster`)
+
+For clients that cannot draw the map (no WebGPU or WebGL 2, a permanent `MapError`): the server draws PNGs with the
+same engine, offscreen as `examples/snapshot.rs` does.
+
+```bash
+cargo build --release -p birdokulo-map-prep --features raster
+target/release/birdokulo-map-prep serve --archive de.bmap --raster
+```
+
+- `/raster/{z}/{x}/{y}.png` – a 256-pixel XYZ tile (Web Mercator, as other raster maps); `…@2x.png` 512 pixels;
+  `/raster/512/{z}/{x}/{y}.png` (and `@2x`) a 512-pixel tile of the same area one level more detailed.
+- `/static?lon=&lat=&zoom=&w=&h=&ratio=&theme=` – one image of a view (logical pixels; at most 2048 physical pixels
+  a side; ratio 1–4).
+- `theme=cigno|korvo|amtlich` on both; the set of the engine's own format is drawn (`/v8/raster/…` too).
+- One drawing thread; tiles are drawn with a margin of 64 pixels and cut, so roads and areas meet exactly. Labels
+  are placed per tile, so a label at a tile's edge can be cut or appear in one tile only (OPEN: metatiles, several
+  tiles drawn at once). Images are cached in memory (`--raster-cache-mb`, default 256), keyed by the set's tag.
+- **Without a GPU** the server takes wgpu's fallback adapter (`force_fallback_adapter`): a software rasteriser such
+  as lavapipe (Vulkan) or llvmpipe (GL) on Linux, WARP on Windows; `--raster-software` forces it. Tested only on
+  macOS with Metal (M1 Max): there wgpu has no fallback adapter, and `--raster-software` fails with "metal had no
+  fallback adapters". Linux with lavapipe, render times on a CPU, and whether the release's static musl builds can
+  load a Vulkan driver at all, are OPEN – the feature is off in the release builds for now.
+- Render time per image, `Server-Timing` header (M1 Max, Metal, Germany set with LoD2 and terrain, machine shared
+  with other jobs, load average 36–53; tile reading and PNG encoding included, 64 distinct tiles each): 256 px z9
+  median 9.9 ms (p90 14.5), z13 12.3 ms (p90 16.3), z15 11.9 ms (p90 37.5); `@2x` z15 29.1 ms (p90 45.0), z16
+  19.6 ms (p90 23.6); the first image after start about 1 s (glyphs, first tiles); from the cache 0 ms. A
+  1600 × 1000 `static` image (z15, korvo, ratio 2) 291 ms on first use of that ratio.
 
 ## Renderer (`birdokulo-map`)
 
@@ -1020,6 +1200,32 @@ the new areas and ways); buildings unchanged (54 944 418 LoD2, 60 519 432 drawn)
 macOS app (3570 × 1956, outlines and shadows on): München Altstadt z16.4 pitch 55 GPU 5.9 ms (1 422 k triangles),
 Hamburg z16.3 korvo GPU 4.4 ms, Köln z16.6 pitch 60 with lit windows (the night theme of that day) GPU 7.4 ms (1 268 k), Berlin Mitte z16.2
 GPU 6.7 ms. Web demo checked in WebGPU and WebGL 2 (the Claude desktop app's browser pane, M1 Max; on the Berlin test set): shadows, outlines, windows, footways.
+
+### 2D base map for Germany (2026-12-12)
+
+Variant (a): `build --input germany-latest.osm.pbf --out de-2d --buildings --building-bands 16` – OSM only, no LoD2,
+no terrain; M1 Max, `/usr/bin/time -l`, the machine shared with other jobs (load average 25–55), RSS sampled every
+2 s besides.
+
+| Run | Time | Peak RSS | Peak footprint | Output |
+|---|---|---|---|---|
+| 0.2.0 code | 990 s (user 4 596 s) | 17.6 GB | 17.1 GB | 213 696 tiles, 7 578 MB |
+| 0.2.1, first run (sea still guessed) | 983 s | **11.9 GB** | 13.0 GB | 243 172 tiles, 7 597 MB |
+| 0.2.1, final | 761 s (user 4 529 s) | 15.4 GB | **13.5 GB** | 213 715 tiles, 7 593 MB; `pack` 7 597 MB in 15.7 s |
+
+Reading 85–123 s (pass 3 with 187 M node positions about 30 s), z0–z14 without buildings 56 s (z14 159 080 tiles,
+2.27 GB), buildings 16 bands 613–842 s (39.8 M drawn, +3.67 GB). The node positions are now written straight into
+a packed table (8 bytes per needed node) instead of a list of (index, position) pairs, and the ways' node lists
+are moved, not copied – that lowered the peak footprint by about 4 GB. RSS varies between runs by more than that
+(macOS keeps freed pages while there is no pressure); the footprint is the steadier number. The peaks are while
+the node positions and labels are read (about 13 GB sampled) and when z14 is written (11–14 GB) – all lines,
+areas and labels of Germany are in memory together then; the building bands stay at 5–7 GB.
+
+**8 GB is not reached (OPEN).** More `--building-bands` lower only the building stage, which is below 8 GB already.
+What would: writing z14 (and z13) in column strips instead of all pieces at once, and keeping way node lists on
+disk between passes (both in `crates/birdokulo-map-prep`, not done). The tile set itself is unchanged by this:
+`.local/data/map/de-2d` and `de-2d.bmap` beside the repository. The 3D variant (b) was not built again; its last
+measurement is above (1 931 s, 16.7 GB, 11.15 GB).
 
 ## OPEN / next
 
