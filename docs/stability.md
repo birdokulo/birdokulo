@@ -31,10 +31,12 @@ interface's keys – may change in any release.
   break `v1` comes as `/api/v2`, with `v1` kept for at least one more minor release.
 - **File formats – the current one and the one before (N-1):** a release reads files of its own layout and of the
   layout before it, so data built for the last release keeps working while the new one is built. The index file:
-  0.2 writes layout 2 and reads 1 and 2. The map's archive: the engine reads the current format and the one before it
-  ([map](map.md)). An older file is refused with a message that names the versions read.
-- **C ABI:** `birdokulo_map_abi_version()` rises with every change that breaks a host built against an older header;
-  adding a function does not raise it. A host checks it once at start.
+  0.2 writes layout 2 and reads 1 and 2. The map's tiles: 0.2 reads format 8, as 0.1 did; from the next format
+  on, the engine reads it and 8 ([map](map.md)). An older file is refused with a message that names the
+  versions read.
+- **C ABI:** `birdokulo_map_abi_version()` gives major and minor (0.2: 1.1). The major rises with every change that
+  breaks a host built against an older header; adding a function raises the minor. A host checks it once at start –
+  the Flutter package refuses a library with another major or an older minor.
 - **SDKs:** follow birdokulo's version; a breaking change in them only in a minor release, as above.
 
 From 1.0 on: [semantic versioning](https://semver.org/) for everything listed above.

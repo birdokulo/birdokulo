@@ -27,8 +27,16 @@ void main(List<String> args) async {
     final File library;
     if (crate.existsSync()) {
       library = await _cargo(repo, target, input.config.code);
+      // Every file of the crates the library is built from: a directory counts as changed only when an entry is
+      // added or removed, not when a file in it changes.
+      for (final name in ['birdokulo-map', 'birdokulo-map-format', 'birdokulo-map-ffi']) {
+        final dir = Directory.fromUri(repo.resolve('crates/$name/'));
+        for (final entity in dir.listSync(recursive: true)) {
+          if (entity is File) output.dependencies.add(entity.uri);
+        }
+      }
       output.dependencies
-        ..add(repo.resolve('crates/'))
+        ..add(repo.resolve('Cargo.toml'))
         ..add(repo.resolve('Cargo.lock'));
     } else {
       library = await _download(input.packageRoot, input.outputDirectoryShared, target);
