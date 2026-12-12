@@ -244,7 +244,7 @@ function (CI checks that it compiles as C99 and matches the library's symbols). 
 and byte buffers; strings the library returns stay valid until the next call of the same function on the same map;
 the library owns its buffers (tile bytes, points), so a host needs no allocator. One map is used from one thread.
 
-**ABI version:** `birdokulo_map_abi_version()` returns `major << 16 | minor` – today **1.1** (`BIRDOKULO_MAP_ABI_MAJOR`,
+**ABI version:** `birdokulo_map_abi_version()` returns `major << 16 | minor` – today **1.2** (`BIRDOKULO_MAP_ABI_MAJOR`,
 `_MINOR` in the header). A minor version only adds functions; a major version changes or removes one. Check it
 before the first call: the same major and at least the minor the host was written for. The ABI version is separate
 from the release version (0.2.0 ships ABI 1.1).
@@ -826,6 +826,143 @@ already taken, so a test costs a few boxes, not all of them.
 - **Style:** size, colour, halo, capitals and zoom range per class from the theme (`Theme::label`); the
   symbols' colours are the same in every theme (`style.rs`, `icon_look`; OPEN: symbol colours in themes), and
   the marker takes the theme's colours.
+
+## Host layers
+
+An app draws its own data on the map – points, lines, polygons with holes, raster tiles – without building tiles:
+the engine takes plain arrays, cuts and triangulates them, clusters points, places their labels among the map's own
+and answers which feature is under a finger. Everything lives in `birdokulo-map` (`src/layers/`); the C ABI, wasm and
+both SDKs pass it on 1:1. Each layer is its own source with an id the engine assigns (from 1).
+
+**Input** (GeoArrow-like: flat arrays and offsets, no GeoJSON parser in the engine):
+
+- points: `ids[n]` (`u64`), `lon_lat[2n]` (degrees), `tokens[n]` (`u32`, or none: all 0);
+- lines: `offsets[n + 1]` from 0 into the points – line `i` is points `offsets[i]..offsets[i + 1]`;
+- polygons: `polygon_offsets[n + 1]` into rings, `ring_offsets[r + 1]` into points; the first ring of a polygon is
+  its outline, the others are holes (filled even-odd; a closing point is optional).
+
+Setting features replaces those with the same ids; a feature of several parts (a multipolygon) is several features
+with the same id – it is hit, selected and removed as one. Tokens are the host's classes (a status, a kind): they
+pick a colour from the layer's table and, for points, a symbol, so changing the colours or symbols never needs the
+data again. Limits: 65 536 tokens; labels at most 64 characters.
+
+**Drawing.** Features are bucketed by z10 tiles (by the centre of their box) in f32 tile units – no precision loss
+at any zoom –, polygons triangulated with earcutr. Lines and outlines are segments widened on the screen (so their
+width is in pixels at every pitch). Points are discs, rings or symbols, projected on the CPU each frame and drawn as
+quads of a fixed pixel size. Everything is lifted onto the terrain (heights looked up on the CPU per vertex, again
+when terrain tiles arrive). Order, from below:
+
+| Stage | Where | What |
+|---|---|---|
+| ground | after the map's lines, before buildings | rasters, polygons, lines (3D buildings cover them) |
+| points | after buildings, before the map's labels | point layers |
+| top | after the map's labels | every layer with `above_labels` |
+
+Within a stage the layers' order applies (`layer_set_order`; later is on top), within a layer the input order.
+Host layers do not test depth: hills do not hide them (OPEN).
+
+**Style** – a JSON object; keys left out keep their value, unknown keys are refused with their path:
+
+| Key | Value | Default |
+|---|---|---|
+| `visible`, `min_zoom`, `max_zoom` | bool, zoom levels | `true`, 0, 24 |
+| `above_labels` | draw over the map's labels | `false` |
+| `color`, `colors` | colour; colours by token (`#rgb`, `#rrggbb`, `#rrggbbaa`) | `#2563eb`, none |
+| `opacity` | polygon fill, raster image | 1 |
+| `width`, `radius` | line width, point radius in logical pixels: a number or `[[zoom, px], …]` | 2, 5 |
+| `stroke`, `stroke_width` | outline of polygons and points | `#ffffff`, 1 |
+| `selected` | `{color, stroke, width, radius}` of the selected features | amber, 4, 7 |
+| `symbol`, `symbols` | a symbol id for all points, per token (`null`: a disc) | none |
+| `anchor`, `symbol_scale` | `center` or `bottom` (pins); scale | `center`, 1 |
+| `cluster` | `true`, `false`/`null`, or `{radius, max_zoom, shape: disc\|ring, color, text, size}` | off; 50 px, z14, disc, 26 px |
+| `label` | `{size, color, halo, priority: over\|under, min_zoom}` | 12 px, `under` |
+
+`layer_set_colors` sets the token table as numbers (`0xRRGGBBAA`) without JSON; `layer_select` replaces the
+selection; `layer_set_visible` is the same as `{"visible": …}`.
+
+**Clusters** (per point layer): greedy, like supercluster – for each level from `max_zoom` down, each point or cluster not
+taken yet (in input order) gathers the untaken ones within `radius` pixels; drawn as a disc or ring with the count. A cluster's
+expansion zoom is the level at which it splits; `cluster_leaves` lists its points. Rebuilt when the points change
+(also after `layer_move_point`).
+
+**Symbols** (per map, by id): an image (RGBA with straight alpha, a pixel ratio, at most 256 × 256) or a shape –
+circle, square, triangle, diamond, pin, star, cross – with fill, outline and size, drawn with 4 × 4 samples. A shape
+whose fill has alpha 0 is tinted per feature: its fill takes the feature's colour, its outline the layer's stroke.
+They live in an atlas of their own (1024², repacked when full or when the pixel ratio changes). Fixed pixel size,
+anchored at the centre or the bottom.
+
+**Labels of host points** (`layer_set_labels`) take part in the map's collision grid. Priority `over`: they are placed
+before the map's labels, which make room; `under` (default): after them, so they only fill gaps. They never collide
+with the host's own symbols (OPEN). At most 400 host label candidates per frame (the first visible ones in drawing order).
+
+**Hit testing** – `pick(x, y, radius, max_leaves)` in logical pixels: every visible feature of the host's layers whose
+drawn shape lies within `radius`, topmost first (stage, then layer order, then input order backwards). Points by their
+drawn disc or symbol, lines by distance to the drawn segments, polygons by containment (holes excluded) or distance
+to their outline. It works on the projected shapes, so pitch, bearing and terrain are taken into account. A cluster
+is one hit with its id, count, expansion zoom and up to `max_leaves` point ids. Measured: 0.3–3 ms with 50 000 points
+and 25 000 polygons loaded (below).
+
+**Raster layers**: XYZ tiles the host fetches. `raster_add(min_level, max_level)`; after each frame
+`raster_requests()` names the tiles to fetch (12 at a time per layer); the host answers with
+`raster_loaded(layer, z, x, y, rgba, width, height)` – **raw RGBA, straight alpha, rows from the top** (a decoded
+PNG; the engine premultiplies it), at most 4096 a side – or `raster_missing`. The engine decodes no image formats.
+Until a tile arrives an ancestor (up to 6 levels up) stands in; 256 tiles are kept. Opacity, zoom range and order
+come from the style. The TypeScript SDK fetches and decodes tiles itself from a URL template or a function.
+
+**A point the user drags**: `layer_move_point(layer, id, lon, lat)` moves one point in O(1) (a cluster layer is
+re-clustered) – best in a small layer of its own, moved on every pointer event. Several markers are a point layer
+with symbols.
+
+**Scale**: `metres_per_pixel()` – metres per logical pixel at the centre of the view, across the screen.
+
+**C ABI** (1.2, `birdokulo_map.h`): `birdokulo_map_layer_add(map, kind)` (0 points, 1 lines, 2 polygons, 3 raster)
+→ id, `_layer_remove`, `_layer_set_order`, `_layer_info` (kind, count, position), `_layer_set_points`,
+`_layer_set_lines`, `_layer_set_polygons`, `_layer_remove_features`, `_layer_clear`, `_layer_set_style(json, len)`,
+`_layer_set_colors`, `_layer_select`, `_layer_set_visible`, `_layer_set_labels` (UTF-8 bytes and offsets),
+`_layer_move_point`, `_layer_error` (why the last call returned -1), `_layer_buffer(map, words)` (a buffer the
+library lends, for hosts without an allocator); `birdokulo_map_cluster_expansion_zoom`, `_cluster_leaves`;
+`birdokulo_map_symbol_add_image`, `_symbol_add_shape`, `_symbol_remove`; `birdokulo_map_raster_add`,
+`_raster_requests` (`n, then layer, z, x, y` each), `_raster_loaded`, `_raster_missing`; `birdokulo_map_pick` → count,
+`birdokulo_map_pick_result` → 7 numbers per hit (layer, id, kind 0 point/1 line/2 polygon/3 cluster, count, expansion
+zoom or `UINT64_MAX`, index and number of its leaf ids, which follow the table); `birdokulo_map_metres_per_pixel`.
+Input arrays are copied. wasm: the same names on `WebMap` with typed arrays; TypeScript: `addLayer`, `setPoints`,
+`setLines`, `setPolygons`, `setLayerStyle`, `setLayerColors`, `select`, `setLabels`, `movePoint`, `addShapeSymbol`,
+`addImageSymbol`, `addRasterLayer(urlTemplate | fn)`, `pick`, `metresPerPixel`; Flutter: the same on `MapEngine`
+(extension `MapLayers`), the app answers `rasterRequests()` itself.
+
+**Recipe** (TypeScript; the Solid example does this with `?layers`):
+
+```ts
+const sites = map.addLayer("points", {
+  colors: ["#dc2626", "#16a34a"],
+  cluster: { radius: 50, max_zoom: 15 },
+  symbols: [null, 1],
+  anchor: "bottom",
+});
+map.addShapeSymbol(1, "pin", 22); // transparent fill: takes each point's colour
+map.setPoints(sites, ids, lonLat, status); // status 0 or 1 per point
+map.setLabels(sites, ids, names);
+canvas.addEventListener("click", (e) => {
+  const [hit] = map.pick(e.offsetX, e.offsetY, 6, 10);
+  if (hit?.kind === "cluster") map.setView(lon, lat, hit.expansion_zoom!);
+  else if (hit) map.select(hit.layer, [hit.id]);
+});
+```
+
+**Measured** (M1 Max, Metal, 1200 × 800 at ratio 2, Berlin, `cargo run --release -p birdokulo-map --example layers`
+with 25 000 polygons – every fifth with a hole –, 200 lines, 50 000 points, 2 000 labels; 2026-12-12):
+
+| | Frame (draw + read back) | CPU | GPU |
+|---|---|---|---|
+| no host data, z11.5 | 8.1 ms | 0.46 ms | 1.5 ms |
+| clustered, z11.5 | 5.3–6.5 ms | 0.5–1.4 ms | 3–4 ms |
+| not clustered, z11.5 | 16 ms | 7–9 ms | 6–7 ms |
+| z16.3, pitch 55, bearing 30, with a raster layer | 9.5 ms | 2.4 ms | 2.0 ms |
+
+Handing over all of it: 11–12 ms; the first frame (bucketing, triangulation, clusters, upload): 105–146 ms against
+31 ms without host data; a pick 1.7–3 ms (44 or 165 hits). 50 000 points drawn unclustered cost about 8 ms of CPU
+per frame (projection on the CPU) – smooth with clustering, borderline without (OPEN: projection on the GPU). In the
+browser pane (WebGPU and WebGL 2) the Solid example with 5 000 points and 300 polygons ran and picked (0.3–0.9 ms).
 
 ## Measurements
 

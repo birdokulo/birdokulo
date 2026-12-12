@@ -18,7 +18,7 @@ export type FeatureId = number | bigint;
 /** A width or size in CSS pixels: one value, or `[[zoom, px], …]` (exponential between the stops). */
 export type LayerSize = number | [number, number][];
 
-/** A colour: CSS hex (`#rgb`, `#rrggbb`, `#rrggbbaa`) or `rgb(…)`/`rgba(…)`. */
+/** A colour: hex, `#rgb`, `#rrggbb` or `#rrggbbaa` (`setLayerColors` and `rgba()` also take `rgb(…)`/`rgba(…)`). */
 export type LayerColor = string;
 
 /** A layer's look; keys left out keep their value (`BirdokuloMap.setLayerStyle`). */
