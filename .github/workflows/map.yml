@@ -63,6 +63,8 @@ jobs:
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: stable
+          # The version we develop with (nixpkgs); newer ones may deprecate what we use – bump it on purpose.
+          flutter-version: 3.47.4
       - name: Package – analyze
         working-directory: packages/flutter
         run: |

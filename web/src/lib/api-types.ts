@@ -75,7 +75,7 @@ export interface components {
          * @description How good a result is (spec § 5.4).
          * @enum {string}
          */
-        QualityView: "exact" | "block" | "partial_block" | "interpolated" | "street";
+        QualityView: "exact" | "block" | "partial_block" | "interpolated" | "street" | "place";
     };
     responses: never;
     parameters: never;

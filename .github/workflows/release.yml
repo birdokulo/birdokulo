@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# A release, from a version tag (v0.1.0 …) on a commit of main – modelled on omaflake's release.yml. It checks nothing
+# that CI has checked: the gate asks whether CI passed for exactly this commit (and waits for a run still going – a tag
+# may be pushed together with its commit), and then
+#   – every crate goes to crates.io as it is (Trusted Publishing, no stored token),
+#   – a draft release with the changelog's section as its notes.
+# No test, lint or build runs here. Environment `crates-io`: crates.io's trusted publisher of each crate names this
+# repository, this workflow (release.yml) and this environment; an approval there is the maintainer's. By hand
+# (workflow_dispatch) only from a tag: repeats what is not done yet.
+#
+# OPEN before the first release:
+#   – `publish = false` in Cargo.toml's [workspace.package] goes (birdokulo-map-ffi and -map-wasm keep their own
+#     `publish = false`: the Flutter package and the npm SDK ship them built).
+#   – birdokulo-http embeds `../../web/dist`, outside the crate: cargo does not pack it, so the crate would not build
+#     from crates.io. The web app's build has to move into the crate (or be copied there) first.
+#   – The Flutter package (pub.dev) and the TypeScript SDK (npm) are not released here yet.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One release of a tag at a time; a second start waits
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: The tag – on main, the code's version, checked by CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Started from a version tag
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/v*) ;;
+            *) echo "::error::a release starts from a version tag, not from $GITHUB_REF"; exit 1 ;;
+          esac
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: The tag is on main
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_REF_NAME is not on main: release a commit of main"; exit 1; }
+      - name: The tag names the code's version and has its changelog section
+        id: version
+        run: |
+          version=$(python3 scripts/release-version.py --tag="$GITHUB_REF_NAME" --notes=notes.md)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: notes.md
+          retention-days: 7
+          if-no-files-found: error
+      # CI's run for this commit (a push to main, or started by hand for it): passed – go on; still running – wait;
+      # failed, cancelled or none – no release. The newest run counts.
+      - name: CI passed for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in $(seq 1 160); do
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=50" \
+              --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")
+                     | select(.head_branch == "main")] | sort_by(.run_started_at) | last
+                    | if . == null then "none" else "\(.id) \(.status) \(.conclusion)" end')
+            read -r id status conclusion <<< "$run"
+            case "$id ${status:-} ${conclusion:-}" in
+              "none  ")
+                echo "No CI run for $GITHUB_SHA yet"; sleep 30 ;;
+              *" completed success")
+                echo "CI run $id passed for $GITHUB_SHA"
+                exit 0 ;;
+              *" completed "*)
+                echo "::error::CI run $id for $GITHUB_SHA ended as $conclusion: fix main, or run CI again for this commit, then start this release again"
+                exit 1 ;;
+              *)
+                echo "CI run $id is $status"; sleep 30 ;;
+            esac
+          done
+          echo "::error::no finished CI run for $GITHUB_SHA: run CI for this commit of main (Actions → CI → Run workflow), then start this release again"
+          exit 1
+
+  # Every crate on crates.io, in the order they depend on each other; a version already there is skipped, so the job
+  # can be repeated. Not built again (--no-verify): CI built and tested exactly these sources.
+  crates:
+    name: Crates on crates.io
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18 # v1.0.5
+        id: auth
+      - name: Publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          there() {
+            curl -fsS -A "birdokulo release (https://github.com/birdokulo/birdokulo)" \
+              "https://crates.io/api/v1/crates/$1/$VERSION" >/dev/null 2>&1
+          }
+          for name in birdokulo-core birdokulo-store birdokulo-sources birdokulo-service birdokulo-http \
+                      birdokulo-tui birdokulo birdokulo-map-format birdokulo-map birdokulo-map-prep; do
+            if there "$name"; then echo "$name $VERSION is on crates.io already"; continue; fi
+            cargo publish --locked --no-verify -p "$name"
+          done
+
+  draft:
+    name: A draft release
+    needs: [gate, crates]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+      - name: Draft release, with the changelog's section as its notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+                 --title "birdokulo $GITHUB_REF_NAME" --notes-file notes.md

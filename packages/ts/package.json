@@ -2,6 +2,7 @@
   "name": "@birdokulo/sdk",
   "description": "The birdokulo SDK for the web, for now the map: vector tiles and 3D buildings drawn with WebGPU or WebGL 2, from Rust via WebAssembly",
   "private": true,
+  "packageManager": "pnpm@12.13.0",
   "version": "0.0.0",
   "license": "MIT",
   "type": "module",

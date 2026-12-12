@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 [package]
 name = "birdokulo-service"
-description = "The workspace of birdokulo: every command and query, the one layer the interfaces use"
+description = "The service layer of birdokulo: every command and query, the one layer the interfaces use"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
