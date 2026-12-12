@@ -3,4 +3,14 @@
 // with WebGL 2 as fallback) and a framework-free map class around it. Build the core first: `pnpm wasm`.
 export { BirdokuloMap, type MapOptions, type MapState } from "./map.js";
 export { archiveSource, serverSource, type TileMeta, type TileSource } from "./sources.js";
-export { Geocoder, GeocoderError, type GeocoderOptions, type Hit, type Quality, type SearchOptions } from "./geocoder.js";
+export {
+  type Data,
+  type Fields,
+  Geocoder,
+  GeocoderError,
+  type GeocoderOptions,
+  type Hit,
+  type Quality,
+  type SearchOptions,
+  type TextSearchOptions,
+} from "./geocoder.js";

@@ -4,6 +4,46 @@
  */
 
 export interface paths {
+    "/api/v1/data": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What the server serves: version, files, each source with the date of its data and its attribution, and the
+         *     addresses per state and source. The first call after a start reads every address (about a second for Germany).
+         */
+        get: operations["data"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whether the server is ready: it listens only once its data is loaded, so any answer means ready – for a reverse
+         *     proxy or a service manager to wait for after a restart (docs/operation.md).
+         */
+        get: operations["health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/search": {
         parameters: {
             query?: never;
@@ -21,14 +61,67 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/search/structured": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Forward geocoding of an address in fields: no splitting into readings, each field is what it says. */
+        get: operations["structured"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description What the server serves. */
+        DataView: {
+            /** @description Addresses in all; an address in two files counts twice. */
+            addresses: number;
+            /** @description What the data covers, per state. */
+            coverage: components["schemas"]["StateView"][];
+            /** @description The files loaded: index files in the order given, then files in the intermediate format. */
+            files: components["schemas"]["FileView"][];
+            /** @description The sources, with date, attribution and addresses. */
+            sources: components["schemas"]["SourceView"][];
+            /** @description Streets in all; a street in two files counts twice. */
+            streets: number;
+            /** @description The version of birdokulo. */
+            version: string;
+        };
+        /** @description A file served. */
+        FileView: {
+            /** @description Its addresses; for the intermediate format, those of all such files together. */
+            addresses: number;
+            /**
+             * Format: int32
+             * @description The layout of an index file (1 or 2); none for a file in the intermediate format.
+             */
+            layout?: number | null;
+            /** @description Its name, without the directories. */
+            name: string;
+            /** @description Its streets; for the intermediate format, those of all such files together. */
+            streets: number;
+        };
+        /** @description Whether the server answers. */
+        Health: {
+            /** @description Always `ok`: the server listens only once its data is loaded. */
+            status: string;
+        };
         /** @description One result of a search (spec § 6). */
         HitView: {
             /** @description What the sources' licences ask a client to show with the result. */
             attribution: string[];
+            /** @description The country as an ISO 3166-1 code (`DE`), from the municipality key. */
+            country?: string | null;
             /** @description The district, if there is one. */
             district?: string | null;
             /** @description The house numbers found. */
@@ -47,6 +140,11 @@ export interface components {
             lon: number;
             /** @description House numbers asked for and not found. */
             missing: string[];
+            /**
+             * @description The municipality's official key – in Germany the *Amtlicher Gemeindeschlüssel*, 8 digits – where the found
+             *     addresses share one; none where the data has none.
+             */
+            municipality_key?: string | null;
             /** @description The place. */
             place: string;
             /** @description The postcode, if the found addresses share one. */
@@ -63,6 +161,8 @@ export interface components {
              *     estimated from neighbouring houses.
              */
             sources: string[];
+            /** @description The state as an ISO 3166-2 code (`DE-BE`), from the municipality key. */
+            state?: string | null;
             /** @description The street as the source writes it. */
             street: string;
         };
@@ -76,6 +176,30 @@ export interface components {
          * @enum {string}
          */
         QualityView: "exact" | "block" | "partial_block" | "interpolated" | "street" | "place";
+        /** @description A source of the data. */
+        SourceView: {
+            /** @description Its addresses; an address from two sources counts for each. */
+            addresses: number;
+            /** @description What its licence asks a client to show; none where none is on record. */
+            attribution?: string | null;
+            /** @description The date of its data (`YYYY-MM-DD`), as the index file says; none where the build was not told. */
+            date?: string | null;
+            /** @description Its code: `osm`, or the official source (`be`, `bb`, …). */
+            id: string;
+        };
+        /** @description What the data covers in one state. */
+        StateView: {
+            /** @description Its addresses. */
+            addresses: number;
+            /** @description Of them, those with an official coordinate. */
+            official: number;
+            /** @description Its addresses per source; an address from two sources counts for each. */
+            sources: {
+                [key: string]: number;
+            };
+            /** @description The state as an ISO 3166-2 code; none for addresses without a municipality key. */
+            state?: string | null;
+        };
     };
     responses: never;
     parameters: never;
@@ -85,6 +209,44 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    data: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataView"];
+                };
+            };
+        };
+    };
+    health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Health"];
+                };
+            };
+        };
+    };
     search: {
         parameters: {
             query: {
@@ -92,6 +254,61 @@ export interface operations {
                 q: string;
                 /** @description How many results at most, 1 to 50. */
                 limit?: number;
+                /**
+                 * @description Search as you type: the last word may be unfinished – the start of a street or place name, or after a house
+                 *     number the start of a postcode. For a search box that asks with every key.
+                 */
+                complete?: boolean;
+                /** @description With `lon`: a point – among equally good answers the closer comes first (namesake streets). */
+                lat?: number | null;
+                /** @description With `lat`: a point – among equally good answers the closer comes first. */
+                lon?: number | null;
+                /** @description Only answers inside the box `west,south,east,north`, in degrees (WGS 84). */
+                bbox?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HitView"][];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    structured: {
+        parameters: {
+            query?: {
+                /** @description The street. */
+                street?: string;
+                /** @description The house number, a block (`7-9`) or a list (`72/74`). */
+                housenumber?: string;
+                /** @description Five digits. */
+                postcode?: string;
+                /** @description The place or district. */
+                place?: string;
+                /** @description How many results at most, 1 to 50. */
+                limit?: number;
+                /** @description With `lon`: a point – among equally good answers the closer comes first (namesake streets). */
+                lat?: number | null;
+                /** @description With `lat`: a point – among equally good answers the closer comes first. */
+                lon?: number | null;
+                /** @description Only answers inside the box `west,south,east,north`, in degrees (WGS 84). */
+                bbox?: string | null;
             };
             header?: never;
             path?: never;
