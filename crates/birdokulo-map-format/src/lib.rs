@@ -115,6 +115,16 @@ pub enum Class {
     Primary = 28,
     Trunk = 29,
     Motorway = 30,
+    /// `power=line` (`build --utilities`).
+    PowerLine = 31,
+    /// `power=minor_line` (`build --utilities`).
+    PowerMinorLine = 32,
+    /// `man_made=pipeline` (`build --utilities`).
+    Pipeline = 33,
+    /// Parcel outlines from an overlay file (`build --overlay <file>:parcel`).
+    Parcel = 34,
+    /// Other lines from an overlay file (`build --overlay <file>:overlay`).
+    OverlayLine = 35,
     // Labels.
     State = 48,
     City = 49,
@@ -141,7 +151,7 @@ pub enum Class {
 
 impl Class {
     /// Every class, in drawing order within its kind.
-    pub const ALL: [Class; 44] = [
+    pub const ALL: [Class; 49] = [
         Class::Residential,
         Class::Industrial,
         Class::Grass,
@@ -173,6 +183,11 @@ impl Class {
         Class::Primary,
         Class::Trunk,
         Class::Motorway,
+        Class::PowerLine,
+        Class::PowerMinorLine,
+        Class::Pipeline,
+        Class::Parcel,
+        Class::OverlayLine,
         Class::State,
         Class::City,
         Class::Town,
@@ -209,6 +224,9 @@ impl Class {
             Class::Minor | Class::Grass => 12,
             Class::Service | Class::Pitch | Class::Pedestrian => 13,
             Class::Path => 14,
+            Class::PowerLine => 12,
+            Class::Pipeline => 13,
+            Class::PowerMinorLine | Class::Parcel | Class::OverlayLine => 14,
             Class::Stream | Class::Hamlet => 13,
             // Each label carries its own minimum zoom; these are the lowest levels any of them has in the tiles.
             Class::Station | Class::WaterName | Class::WaterwayName => 10,
@@ -283,15 +301,15 @@ pub const ADDED_LINE_CLASSES: [(u8, &str, u8); 5] = [
     (OVERLAY_LINE, "overlay", 14),
 ];
 /// `power=line` (and `power=cable` above ground is not drawn).
-pub const POWER_LINE: u8 = 31;
+pub const POWER_LINE: u8 = Class::PowerLine as u8;
 /// `power=minor_line`.
-pub const POWER_MINOR_LINE: u8 = 32;
+pub const POWER_MINOR_LINE: u8 = Class::PowerMinorLine as u8;
 /// `man_made=pipeline`.
-pub const PIPELINE: u8 = 33;
+pub const PIPELINE: u8 = Class::Pipeline as u8;
 /// Outlines of parcels (cadastre) from an overlay file (`birdokulo-map-prep build --overlay <file>:parcel`).
-pub const PARCEL: u8 = 34;
+pub const PARCEL: u8 = Class::Parcel as u8;
 /// Other lines from an overlay file (`--overlay <file>:overlay`).
-pub const OVERLAY_LINE: u8 = 35;
+pub const OVERLAY_LINE: u8 = Class::OverlayLine as u8;
 
 /// Whether `class` may be stored in a line vertex: a known class (as before 0.2.1), or any number of the line range
 /// `16..48`, so that line classes added later do not make an engine refuse whole tiles (it draws what it has no
@@ -1398,7 +1416,7 @@ mod tests {
         let tile = Tile { line_vertices: vec![LineVertex { x: 0, y: 0, ex: 0, ey: 0, class: 64 }], ..Tile::default() };
         assert_eq!(TileView::parse(&tile.encode(id)), Err(Error::Class(64)));
         for (class, name, zoom) in ADDED_LINE_CLASSES {
-            assert!(Class::from_u8(class).is_none() && is_line_class(class), "{name}");
+            assert!(Class::from_u8(class).is_some() && is_line_class(class), "{name}");
             assert_eq!(line_min_zoom(class), Some(zoom));
         }
         assert_eq!(line_min_zoom(Class::Motorway as u8), Some(5));

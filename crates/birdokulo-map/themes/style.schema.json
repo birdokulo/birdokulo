@@ -234,6 +234,21 @@
         "motorway": {
           "$ref": "#/$defs/line"
         },
+        "power_line": {
+          "$ref": "#/$defs/line"
+        },
+        "power_minor_line": {
+          "$ref": "#/$defs/line"
+        },
+        "pipeline": {
+          "$ref": "#/$defs/line"
+        },
+        "parcel": {
+          "$ref": "#/$defs/line"
+        },
+        "overlay": {
+          "$ref": "#/$defs/line"
+        },
         "state": {
           "$ref": "#/$defs/label"
         },
