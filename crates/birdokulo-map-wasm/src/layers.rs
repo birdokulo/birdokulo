@@ -43,7 +43,13 @@ impl WebMap {
         self.map.layer_len(layer) as u32
     }
 
-    pub fn layer_set_points(&mut self, layer: u32, ids: &[u64], lon_lat: &[f64], tokens: &[u32]) -> Result<(), JsValue> {
+    pub fn layer_set_points(
+        &mut self,
+        layer: u32,
+        ids: &[u64],
+        lon_lat: &[f64],
+        tokens: &[u32],
+    ) -> Result<(), JsValue> {
         self.map.layer_set_points(layer, ids, lon_lat, tokens).map_err(js)
     }
 
@@ -114,7 +120,14 @@ impl WebMap {
     }
 
     /// An image symbol: RGBA (straight alpha), `ratio` pixels per logical pixel.
-    pub fn symbol_add_image(&mut self, id: u32, rgba: &[u8], width: u32, height: u32, ratio: f32) -> Result<(), JsValue> {
+    pub fn symbol_add_image(
+        &mut self,
+        id: u32,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+        ratio: f32,
+    ) -> Result<(), JsValue> {
         self.map.symbol_add_image(id, rgba, width, height, ratio).map_err(js)
     }
 
