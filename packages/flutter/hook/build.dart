@@ -6,8 +6,8 @@
 // downloads the library of this version from the GitHub release (v<version>) and checks it against the SHA-256 in
 // hook/hashes.json, which the release writes into the package; a file that does not match is never used.
 //
-// Platforms (as falkOSS builds them): macOS arm64, iOS arm64 (device and simulator), Android arm64, Windows x64,
-// Linux x64 and arm64.
+// Platforms: macOS arm64 and x64, iOS arm64 (device and simulator), Android arm64, x64 and armv7, Windows x64 and
+// arm64, Linux x64 and arm64.
 
 import 'dart:convert';
 import 'dart:io';
@@ -53,14 +53,15 @@ void main(List<String> args) async {
   });
 }
 
-/// One platform the library is built for: its name in the release (`macos-arm64`), Rust's target triple and the
-/// library's file name.
+/// One platform the library is built for: its name in the release (`macos-arm64`), Rust's target triple, the
+/// library's file name and, for Android, the prefix of the NDK's clang (`aarch64-linux-android` + API level).
 class _Target {
   final String name;
   final String triple;
   final String file;
+  final String? ndk;
 
-  const _Target(this.name, this.triple, this.file);
+  const _Target(this.name, this.triple, this.file, [this.ndk]);
 
   static _Target of(CodeConfig code) {
     final os = code.targetOS;
@@ -70,16 +71,28 @@ class _Target {
     if (os == OS.macOS && arch == Architecture.arm64) {
       return const _Target('macos-arm64', 'aarch64-apple-darwin', dylib);
     }
+    if (os == OS.macOS && arch == Architecture.x64) {
+      return const _Target('macos-x64', 'x86_64-apple-darwin', dylib);
+    }
     if (os == OS.iOS && arch == Architecture.arm64) {
       return code.iOS.targetSdk == IOSSdk.iPhoneSimulator
           ? const _Target('ios-sim-arm64', 'aarch64-apple-ios-sim', dylib)
           : const _Target('ios-arm64', 'aarch64-apple-ios', dylib);
     }
     if (os == OS.android && arch == Architecture.arm64) {
-      return const _Target('android-arm64', 'aarch64-linux-android', so);
+      return const _Target('android-arm64', 'aarch64-linux-android', so, 'aarch64-linux-android');
+    }
+    if (os == OS.android && arch == Architecture.x64) {
+      return const _Target('android-x64', 'x86_64-linux-android', so, 'x86_64-linux-android');
+    }
+    if (os == OS.android && arch == Architecture.arm) {
+      return const _Target('android-armv7', 'armv7-linux-androideabi', so, 'armv7a-linux-androideabi');
     }
     if (os == OS.windows && arch == Architecture.x64) {
       return const _Target('windows-x64', 'x86_64-pc-windows-msvc', 'birdokulo_map_ffi.dll');
+    }
+    if (os == OS.windows && arch == Architecture.arm64) {
+      return const _Target('windows-arm64', 'aarch64-pc-windows-msvc', 'birdokulo_map_ffi.dll');
     }
     if (os == OS.linux && arch == Architecture.x64) {
       return const _Target('linux-x64', 'x86_64-unknown-linux-gnu', so);
@@ -88,8 +101,8 @@ class _Target {
       return const _Target('linux-arm64', 'aarch64-unknown-linux-gnu', so);
     }
     throw UnsupportedError(
-      'birdokulo_sdk has no map engine for $os on $arch: it is built for macOS arm64, iOS arm64, Android arm64, '
-      'Windows x64 and Linux x64/arm64 – ask at https://github.com/birdokulo/birdokulo/issues',
+      'birdokulo_sdk has no map engine for $os on $arch: it is built for macOS arm64/x64, iOS arm64, Android '
+      'arm64/x64/armv7, Windows x64/arm64 and Linux x64/arm64 – ask at https://github.com/birdokulo/birdokulo/issues',
     );
   }
 
@@ -98,16 +111,19 @@ class _Target {
 }
 
 /// In the repository: cargo builds the library for the target (its Rust target must be installed: `rustup target add`).
-/// For Android it links with the NDK's clang that Flutter names, for the API level Flutter asks for.
+/// For Android it links with the NDK's clang that Flutter names, for the API level Flutter asks for (the 16 KB page
+/// alignment of 64-bit Android comes from the repository's .cargo/config.toml).
 Future<File> _cargo(Uri repo, _Target target, CodeConfig code) async {
   final environment = <String, String>{};
   final cc = code.cCompiler;
-  if (code.targetOS == OS.android && cc != null) {
+  final ndk = target.ndk;
+  if (code.targetOS == OS.android && cc != null && ndk != null) {
     final bin = File.fromUri(cc.compiler).parent.path;
-    final clang = '$bin/aarch64-linux-android${code.android.targetNdkApi}-clang';
-    environment['CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER'] = clang;
-    environment['CC_aarch64_linux_android'] = clang;
-    environment['AR_aarch64_linux_android'] = cc.archiver.toFilePath();
+    final clang = '$bin/$ndk${code.android.targetNdkApi}-clang';
+    final triple = target.triple.replaceAll('-', '_');
+    environment['CARGO_TARGET_${triple.toUpperCase()}_LINKER'] = clang;
+    environment['CC_$triple'] = clang;
+    environment['AR_$triple'] = cc.archiver.toFilePath();
   }
   final result = await Process.run(
     'cargo',
