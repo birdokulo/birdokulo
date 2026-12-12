@@ -130,6 +130,9 @@ jobs:
         run: |
           flutter build apk --debug --target-platform android-arm64
           unzip -l build/app/outputs/flutter-apk/app-debug.apk | grep 'lib/arm64-v8a/libbirdokulo_map_ffi.so'
+          # The build hook's library, too, is aligned for 16 KB pages (.cargo/config.toml).
+          unzip -o -q build/app/outputs/flutter-apk/app-debug.apk 'lib/arm64-v8a/libbirdokulo_map_ffi.so' -d apk
+          python3 ../../../scripts/check-page-size.py apk/lib/arm64-v8a/libbirdokulo_map_ffi.so
       - name: iOS – simulator build
         if: matrix.platform == 'ios-simulator'
         run: packages/flutter/example/scripts/build-ios-simulator.sh debug
