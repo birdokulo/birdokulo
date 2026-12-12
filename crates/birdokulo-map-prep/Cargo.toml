@@ -22,13 +22,20 @@ pkg-fmt = "tgz"
 [package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
 pkg-fmt = "zip"
 
+[features]
+# `serve --raster`: raster images drawn on the server by the map engine (wgpu; a GPU or a software adapter).
+raster = ["dep:birdokulo-map", "dep:png", "dep:pollster"]
+
 [dependencies]
 anyhow.workspace = true
+birdokulo-map = { workspace = true, optional = true }
 clap.workspace = true
 earcutr = "=0.5.0"
 flate2 = "=1.1.11"
 birdokulo-map-format.workspace = true
 osmpbf.workspace = true
+png = { version = "=0.18.1", optional = true }
+pollster = { version = "=1.0.1", optional = true }
 rayon = "=1.12.0"
 serde_json.workspace = true
 

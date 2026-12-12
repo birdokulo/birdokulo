@@ -8,6 +8,8 @@ mod lod2;
 mod osm;
 mod overlay;
 mod pack;
+#[cfg(feature = "raster")]
+mod raster;
 mod roofs;
 mod sea;
 mod serve;
@@ -114,18 +116,40 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Serves a tile directory or an archive over HTTP (CORS open for any origin): `/meta.json`, `/z/x/y.bmt`,
-    /// and with `--archive` the file itself as `/archive.bmap` (with range requests).
+    /// Serves tile directories or archives over HTTP (CORS open for any origin): `/meta.json`, `/z/x/y.bmt`,
+    /// and for an archive the file itself as `/archive.bmap` (with range requests); every set also under
+    /// `/v<format>/…`. An archive replaced on disk (renamed over) is opened again.
     Serve {
-        #[arg(long, required_unless_present = "archive", conflicts_with = "archive")]
-        dir: Option<PathBuf>,
-        #[arg(long)]
-        archive: Option<PathBuf>,
+        /// A tile directory: `<path>` or `v<format>=<path>` (repeatable, one per format).
+        #[arg(long, value_parser = serve::parse_set, required_unless_present = "archive")]
+        dir: Vec<(Option<u16>, PathBuf)>,
+        /// An archive: `<path>` or `v<format>=<path>` (repeatable, one per format). The paths without a version
+        /// serve the set given without one, else the one of the highest format.
+        #[arg(long, value_parser = serve::parse_set)]
+        archive: Vec<(Option<u16>, PathBuf)>,
         #[arg(long, default_value_t = 18098)]
         port: u16,
         /// Address to listen on.
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
+        /// `Cache-Control: max-age` of tiles and raster images, in seconds (`meta.json` and the archive are
+        /// revalidated every time).
+        #[arg(long, default_value_t = 3600)]
+        max_age: u32,
+        /// Also draws raster images on the server with the engine (needs a GPU, or a software adapter such as
+        /// lavapipe): `/raster/{z}/{x}/{y}.png` (256 px, `@2x`), `/raster/512/{z}/{x}/{y}.png`, and
+        /// `/static?lon=&lat=&zoom=&w=&h=&ratio=&theme=`.
+        #[cfg(feature = "raster")]
+        #[arg(long)]
+        raster: bool,
+        /// Megabytes of raster images kept in memory.
+        #[cfg(feature = "raster")]
+        #[arg(long, default_value_t = 256)]
+        raster_cache_mb: usize,
+        /// Draws raster images on wgpu's fallback (software) adapter even where a GPU is there.
+        #[cfg(feature = "raster")]
+        #[arg(long)]
+        raster_software: bool,
     },
 }
 
@@ -177,13 +201,26 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Pack { dir, out } => pack::run(&dir, &out),
-        Command::Serve { dir, archive, port, host } => {
-            let source = match (dir, archive) {
-                (_, Some(a)) => serve::Source::archive(&a)?,
-                (Some(d), None) => serve::Source::dir(&d)?,
-                (None, None) => anyhow::bail!("--dir or --archive"),
-            };
-            serve::run(source, &host, port)
+        Command::Serve {
+            dir,
+            archive,
+            port,
+            host,
+            max_age,
+            #[cfg(feature = "raster")]
+            raster,
+            #[cfg(feature = "raster")]
+            raster_cache_mb,
+            #[cfg(feature = "raster")]
+            raster_software,
+        } => {
+            #[allow(unused_mut)]
+            let mut server = serve::Server::new(dir.into_iter().chain(archive).collect(), max_age)?;
+            #[cfg(feature = "raster")]
+            if raster {
+                server.raster = Some(raster::Raster::start(raster_cache_mb << 20, raster_software)?);
+            }
+            serve::run(server, &host, port)
         }
     }
 }
