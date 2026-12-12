@@ -144,6 +144,20 @@ birdokulo serve --data ../.local/data/de.birdokulo
 open packages/flutter/example/build/macos/Build/Products/Release/birdokulo_map_demo.app
 ```
 
+On **iOS and Android** the example reads tiles from a tile server (`birdokulo-map-prep serve`, port 18098) and searches
+the geocoder (18095) on the development machine; other addresses via `--dart-define=BIRDOKULO_TILES=…` and
+`BIRDOKULO_GEOCODER=…`. The iOS simulator (Apple Silicon, iOS 27 or later):
+
+```bash
+rustup target add aarch64-apple-ios-sim
+nix shell nixpkgs#flutter nixpkgs#rustup -c packages/flutter/example/scripts/build-ios-simulator.sh
+xcrun simctl install booted packages/flutter/example/build/ios/iphonesimulator/Runner.app
+```
+
+Android 13 or later, arm64 (the build hook links with the NDK's clang that Flutter brings along): `rustup target add
+aarch64-linux-android`, then `flutter run` in `packages/flutter/example` – the emulator reaches the development
+machine as `10.0.2.2`, the only address besides localhost that may use plain HTTP.
+
 Without it the map works and the search box says the geocoder is not reachable. Settings live in the bundle
 (`Contents/Resources/birdokulo.json`); the environment overrides them: `BIRDOKULO_ARCHIVE`, `BIRDOKULO_TILES` (a tile server
 instead of the archive), `BIRDOKULO_GEOCODER`. Demo: `BIRDOKULO_DEMO_QUERY`, `BIRDOKULO_DEMO_VIEW=lon,lat,zoom`,

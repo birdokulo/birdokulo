@@ -89,6 +89,40 @@ jobs:
           flutter pub get
           flutter analyze
 
+  # The example as a phone app: an Android APK (arm64, the hook links with the NDK) and an iOS simulator build.
+  flutter-mobile:
+    name: flutter example / ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: android, runner: ubuntu-latest, target: aarch64-linux-android }
+          - { platform: ios-simulator, runner: macos-latest, target: aarch64-apple-ios-sim }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: 3.47.4
+      - name: Rust toolchain from rust-toolchain.toml, with the target
+        run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          key: flutter-${{ matrix.platform }}
+      - name: Android – APK
+        if: matrix.platform == 'android'
+        working-directory: packages/flutter/example
+        run: |
+          flutter build apk --debug --target-platform android-arm64
+          unzip -l build/app/outputs/flutter-apk/app-debug.apk | grep 'lib/arm64-v8a/libbirdokulo_map_ffi.so'
+      - name: iOS – simulator build
+        if: matrix.platform == 'ios-simulator'
+        run: packages/flutter/example/scripts/build-ios-simulator.sh debug
+
   # The engine's native library for every platform of the Flutter package – as the release builds it.
   native:
     uses: ./.github/workflows/map-native.yml

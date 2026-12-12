@@ -5,7 +5,8 @@
 // Configuration: `Contents/Resources/birdokulo.json` in the app bundle (written by scripts/build-macos.sh: `archive`,
 // `geocoder`), overridden by the environment: BIRDOKULO_ARCHIVE (path of a .bmap), BIRDOKULO_TILES (a tile server, used
 // when there is no archive; default http://127.0.0.1:18098), BIRDOKULO_GEOCODER (default http://127.0.0.1:18095, the
-// port of `birdokulo serve`). For a scripted demo: BIRDOKULO_DEMO_QUERY (searches, picks the first hit), BIRDOKULO_SCREENSHOT
+// port of `birdokulo serve`). On iOS and Android the same names go in as `--dart-define=…`; the defaults reach the
+// development machine (the Android emulator as 10.0.2.2). For a scripted demo: BIRDOKULO_DEMO_QUERY (searches, picks the first hit), BIRDOKULO_SCREENSHOT
 // (writes a PNG of the window once the map is idle), BIRDOKULO_DEMO_EXIT=1 (quits afterwards), BIRDOKULO_DEMO_VIEW
 // (`lon,lat,zoom` instead of a search), BIRDOKULO_DEMO_PITCH and BIRDOKULO_DEMO_BEARING (degrees), BIRDOKULO_DEMO_LABELS
 // (label layers, see `MapEngine.setLabelMask`), BIRDOKULO_DEMO_FOOTPRINTS=1 (buildings as 2D footprints). BIRDOKULO_THEME: a built-in theme id or a style file (theme_picker.dart).
@@ -19,6 +20,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -37,13 +39,27 @@ final Map<String, dynamic> _bundled = () {
   }
 }();
 
-String? _setting(String env, String key) => Platform.environment[env] ?? _bundled[key] as String?;
+/// Settings given at build time (`flutter run --dart-define=BIRDOKULO_TILES=…`) – on iOS and Android, where the app has
+/// no environment of its own.
+const _defines = {
+  'BIRDOKULO_ARCHIVE': String.fromEnvironment('BIRDOKULO_ARCHIVE'),
+  'BIRDOKULO_TILES': String.fromEnvironment('BIRDOKULO_TILES'),
+  'BIRDOKULO_GEOCODER': String.fromEnvironment('BIRDOKULO_GEOCODER'),
+};
 
-final String? archivePath = Platform.environment['BIRDOKULO_TILES'] != null && Platform.environment['BIRDOKULO_ARCHIVE'] == null
+String? _env(String name) => Platform.environment[name] ?? (_defines[name]!.isEmpty ? null : _defines[name]);
+
+String? _setting(String env, String key) => _env(env) ?? _bundled[key] as String?;
+
+/// The development machine as the app reaches it: the Android emulator knows it as 10.0.2.2, everything else as
+/// 127.0.0.1 (the iOS simulator shares the Mac's network).
+final String _host = Platform.isAndroid ? '10.0.2.2' : '127.0.0.1';
+
+final String? archivePath = _env('BIRDOKULO_TILES') != null && _env('BIRDOKULO_ARCHIVE') == null
     ? null
     : _setting('BIRDOKULO_ARCHIVE', 'archive');
-final String tilesUrl = Platform.environment['BIRDOKULO_TILES'] ?? 'http://127.0.0.1:18098';
-final String geocoderUrl = _setting('BIRDOKULO_GEOCODER', 'geocoder') ?? 'http://127.0.0.1:18095';
+final String tilesUrl = _env('BIRDOKULO_TILES') ?? 'http://$_host:18098';
+final String geocoderUrl = _setting('BIRDOKULO_GEOCODER', 'geocoder') ?? 'http://$_host:18095';
 
 void main() => runApp(const DemoApp());
 
@@ -182,6 +198,9 @@ class _MapPageState extends State<MapPage> {
   @override
   Widget build(BuildContext context) {
     final dark = _dark;
+    // On phones: below the status bar and the camera, and narrow enough to leave the theme picker free.
+    final safe = MediaQuery.paddingOf(context);
+    final searchWidth = min(380.0, MediaQuery.sizeOf(context).width - safe.left - 12 - 64 - 120);
     return RepaintBoundary(
       key: _boundary,
       child: Theme(
@@ -193,12 +212,12 @@ class _MapPageState extends State<MapPage> {
           Positioned.fill(
               child: MapView(key: _map, http: _http, archivePath: archivePath, tilesUrl: tilesUrl, attribution: _attribution, onEngine: _engineReady,
                   onError: (e) => setState(() => _error = e))),
-          Positioned(right: 64, top: 12, child: ThemePicker(key: _themes, engine: () => _map.currentState?.engine,
+          Positioned(right: 64 + safe.right, top: 12 + safe.top, child: ThemePicker(key: _themes, engine: () => _map.currentState?.engine,
               changed: _themeChanged)),
           Positioned(
-            left: 12,
-            top: 12,
-            width: 380,
+            left: 12 + safe.left,
+            top: 12 + safe.top,
+            width: searchWidth,
             child: Material(
               elevation: 3,
               borderRadius: BorderRadius.circular(8),
@@ -239,7 +258,7 @@ class _MapPageState extends State<MapPage> {
               alignment: Alignment.bottomRight,
               child: Container(
                 color: dark ? const Color(0xcc16181b) : const Color(0xccffffff),
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                padding: EdgeInsets.fromLTRB(6, 2, 6 + safe.right, 2 + safe.bottom),
                 child: ValueListenableBuilder<String>(
                   valueListenable: _attribution,
                   builder: (context, text, _) => Text(text,

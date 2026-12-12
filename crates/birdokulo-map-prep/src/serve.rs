@@ -6,7 +6,6 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
@@ -14,6 +13,30 @@ use std::thread;
 use anyhow::{Context, Result};
 use birdokulo_map_format::TileId;
 use birdokulo_map_format::archive::{Archive, FIRST_FETCH, Lookup};
+
+/// Reads `buf.len()` bytes at `offset` without moving a shared cursor (threads read the same file at once).
+#[cfg(unix)]
+fn read_exact_at(file: &fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
+}
+
+/// Windows: `seek_read` may return fewer bytes; read until the buffer is full.
+#[cfg(windows)]
+fn read_exact_at(file: &fs::File, mut buf: &mut [u8], mut offset: u64) -> std::io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        match file.seek_read(buf, offset) {
+            Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => {
+                buf = &mut buf[n..];
+                offset += n as u64;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
 
 pub enum Source {
     Dir(PathBuf),
@@ -31,7 +54,7 @@ impl Source {
         let len = file.metadata()?.len();
         let read = |offset: u64, n: usize| -> Result<Vec<u8>> {
             let mut buf = vec![0; n];
-            file.read_exact_at(&mut buf, offset)?;
+            read_exact_at(&file, &mut buf, offset)?;
             Ok(buf)
         };
         let start = read(0, (FIRST_FETCH as u64).min(len) as usize)?;
@@ -74,7 +97,7 @@ impl Source {
                     }
                 };
                 let mut buf = vec![0; len as usize];
-                file.read_exact_at(&mut buf, offset).ok()?;
+                read_exact_at(file, &mut buf, offset).ok()?;
                 Some(buf)
             }
         }
@@ -159,7 +182,7 @@ fn handle(mut stream: TcpStream, source: &Source) -> Result<()> {
             match range_header.as_deref().map(|r| range(r, *len)) {
                 Some(Some((a, b))) if b - a < MAX_RANGE => {
                     let mut buf = vec![0; (b - a + 1) as usize];
-                    file.read_exact_at(&mut buf, a)?;
+                    read_exact_at(file, &mut buf, a)?;
                     extra.push_str(&format!("Content-Range: bytes {a}-{b}/{len}\r\n"));
                     ("206 Partial Content", "application/octet-stream", buf)
                 }

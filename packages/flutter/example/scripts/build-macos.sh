@@ -20,49 +20,8 @@ geocoder="${3:-http://127.0.0.1:18095}"
 archive_dir="$(cd "$(dirname "$archive")" && pwd)"
 archive="$archive_dir/$(basename "$archive")"
 
-# A Flutter from the Nix store is read-only, and with macOS 27 as the deployment target Xcode builds for arm64 only,
-# so Flutter thins its framework in place – which fails on a read-only file. Then build with a shadow SDK: links to
-# the original, with a writable copy of the macOS engine artifacts (made once, under .local/tools/ beside the repo).
-flutter_root="${FLUTTER_ROOT:-$(flutter --version --machine 2>/dev/null |
-  python3 -I -c 'import json, sys; print(json.load(sys.stdin)["flutterRoot"])')}"
-flutter_bin=flutter
-if [ ! -w "$flutter_root/bin/cache/artifacts/engine" ]; then
-  shadow="$root/../.local/tools/flutter-sdk-$(basename "$flutter_root")"
-  shadow_dir() { # source, target, then the path to descend into; links everything else
-    local src="$1" dst="$2" e n
-    shift 2
-    mkdir -p "$dst"
-    for e in "$src"/* "$src"/.[!.]*; do
-      [ -e "$e" ] || [ -L "$e" ] || continue
-      n="$(basename "$e")"
-      if [ $# -gt 0 ] && [ "$n" = "$1" ]; then
-        shadow_dir "$e" "$dst/$n" "${@:2}"
-      elif [ $# -eq 0 ] && [[ "$n" == darwin-x64* ]]; then
-        # A real copy: links into the store become files and folders, a framework's own (relative) links stay.
-        cp -R "$e/" "$dst/$n"
-        chmod -R u+w "$dst/$n"
-        local more=1 l t
-        while [ "$more" = 1 ]; do
-          more=0
-          while IFS= read -r -d '' l; do
-            t="$(readlink "$l")"
-            [[ "$t" == /* ]] || continue
-            rm "$l"
-            if [ -d "$t" ]; then cp -R "$t/" "$l"; else cp "$t" "$l"; fi
-            chmod -R u+w "$l"
-            more=1
-          done < <(find "$dst/$n" -type l -print0)
-        done
-        chmod -R u+w "$dst/$n"
-      else
-        ln -s "$e" "$dst/$n"
-      fi
-    done
-  }
-  [ -d "$shadow" ] || shadow_dir "$flutter_root" "$shadow" bin cache artifacts engine
-  export FLUTTER_ROOT="$shadow"
-  flutter_bin="$shadow/bin/flutter"
-fi
+# Flutter from a writable shadow of the SDK where the Nix store's is read-only (scripts/flutter-sdk.sh).
+. "$app_dir/scripts/flutter-sdk.sh"
 
 (cd "$app_dir" && "$flutter_bin" build macos "--$mode")
 config="$(tr '[:lower:]' '[:upper:]' <<< "${mode:0:1}")${mode:1}"

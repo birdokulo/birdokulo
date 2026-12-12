@@ -15,6 +15,9 @@ its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the cod
   geocoder – typed results, the server's message on errors. The examples use it.
 - Ready-to-run programs at every release: `birdokulo` (with `birdo`) and `birdokulo-map-prep` for macOS arm64,
   Windows x64 and Linux x64/arm64 (static, musl), with `SHA256SUMS`; `cargo binstall` finds them.
+- The Flutter example runs on iOS and Android too (safe area, settings via `--dart-define`); CI builds an Android APK
+  and an iOS simulator app. The build hook links Android with the NDK's clang.
+- `birdokulo-map-prep serve` builds on Windows.
 
 ## [0.1.1] – 2026-12-12
 

@@ -1,5 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Tiles and search come over the network; plain HTTP only to the development machine (network_security_config). -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <application
+        android:networkSecurityConfig="@xml/network_security_config"
         android:label="birdokulo_map_demo"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">

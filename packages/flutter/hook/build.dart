@@ -26,7 +26,7 @@ void main(List<String> args) async {
     final crate = File.fromUri(repo.resolve('crates/birdokulo-map-ffi/Cargo.toml'));
     final File library;
     if (crate.existsSync()) {
-      library = await _cargo(repo, target);
+      library = await _cargo(repo, target, input.config.code);
       output.dependencies
         ..add(repo.resolve('crates/'))
         ..add(repo.resolve('Cargo.lock'));
@@ -89,15 +89,27 @@ class _Target {
   String get asset => 'birdokulo_map_ffi-$name${file.substring(file.lastIndexOf('.'))}';
 }
 
-/// In the repository: cargo builds the library for the target (its Rust target must be installed).
-Future<File> _cargo(Uri repo, _Target target) async {
+/// In the repository: cargo builds the library for the target (its Rust target must be installed: `rustup target add`).
+/// For Android it links with the NDK's clang that Flutter names, for the API level Flutter asks for.
+Future<File> _cargo(Uri repo, _Target target, CodeConfig code) async {
+  final environment = <String, String>{};
+  final cc = code.cCompiler;
+  if (code.targetOS == OS.android && cc != null) {
+    final bin = File.fromUri(cc.compiler).parent.path;
+    final clang = '$bin/aarch64-linux-android${code.android.targetNdkApi}-clang';
+    environment['CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER'] = clang;
+    environment['CC_aarch64_linux_android'] = clang;
+    environment['AR_aarch64_linux_android'] = cc.archiver.toFilePath();
+  }
   final result = await Process.run(
     'cargo',
     ['build', '--release', '--locked', '-p', 'birdokulo-map-ffi', '--target', target.triple],
     workingDirectory: repo.toFilePath(),
+    environment: environment,
   );
   if (result.exitCode != 0) {
-    throw Exception('cargo could not build birdokulo-map-ffi for ${target.triple}:\n${result.stderr}');
+    throw Exception('cargo could not build birdokulo-map-ffi for ${target.triple} '
+        '(rustup target add ${target.triple}?):\n${result.stderr}');
   }
   return File.fromUri(repo.resolve('target/${target.triple}/release/${target.file}'));
 }

@@ -27,5 +27,5 @@ arm64, Windows x64, Linux x64 and arm64. Inside the birdokulo repository the hoo
 instead.
 
 Early (0.x): the API may still change. MIT. Design, tile format and themes:
-[docs/map.md](https://github.com/birdokulo/birdokulo/blob/main/docs/map.md). The example (macOS, with search and a
-theme menu) is in [example/](https://github.com/birdokulo/birdokulo/tree/main/packages/flutter/example).
+[docs/map.md](https://github.com/birdokulo/birdokulo/blob/main/docs/map.md). The example (macOS, iOS and Android, with
+search and a theme menu) is in [example/](https://github.com/birdokulo/birdokulo/tree/main/packages/flutter/example).

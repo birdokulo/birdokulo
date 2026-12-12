@@ -6,6 +6,9 @@ The changes of all of birdokulo, this package's among them: [docs/changelog.md](
 
 - `Geocoder`: the client of a birdokulo geocoder – `search` returns typed `Hit`s, `GeocoderException` carries the
   server's message.
+- The map view keeps its buttons inside the safe area (status bar, camera).
+- In the repository, the build hook links the Android library with the NDK's clang.
+- The example runs on iOS and Android.
 
 ## 0.1.1
 

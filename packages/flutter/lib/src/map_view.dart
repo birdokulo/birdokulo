@@ -385,9 +385,10 @@ class MapViewState extends State<MapView> {
                   ? const ColoredBox(color: Color(0xfff3f1ec))
                   : RawImage(image: _image, fit: BoxFit.fill, filterQuality: FilterQuality.none),
             ),
+            // Below the status bar and beside the camera on phones (the view's safe area).
             Positioned(
-              right: 12,
-              top: 12,
+              right: 12 + MediaQuery.paddingOf(context).right,
+              top: 12 + MediaQuery.paddingOf(context).top,
               child: Column(children: [
                 _button(
                   context,
@@ -416,8 +417,8 @@ class MapViewState extends State<MapView> {
               ]),
             ),
             Positioned(
-              left: 8,
-              bottom: 24,
+              left: 8 + MediaQuery.paddingOf(context).left,
+              bottom: 24 + MediaQuery.paddingOf(context).bottom,
               child: Text(_status, style: const TextStyle(fontSize: 10, color: Color(0xff555555))),
             ),
           ]),
