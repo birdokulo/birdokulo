@@ -30,7 +30,8 @@ SPDX-License-Identifier = "CC-BY-ND-4.0"
 # The SDK and the Flutter package: manifests and READMEs that cannot carry a header, under the packages' licence.
 [[annotations]]
 path = ["packages/flutter/README.md", "packages/ts/README.md", "packages/ts/package.json", "packages/ts/tsconfig.json",
-  "packages/ts/tsconfig.build.json", "packages/ts/pnpm-lock.yaml"]
+  "packages/ts/tsconfig.build.json", "packages/ts/pnpm-lock.yaml",
+  "packages/ts/src/api-types.ts"]
 SPDX-FileCopyrightText = "falkOSS – Falcon Lake Open Source Software gUG (haftungsbeschränkt) i. G. and the birdokulo contributors"
 SPDX-License-Identifier = "MIT"
 

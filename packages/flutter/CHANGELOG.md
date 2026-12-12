@@ -2,6 +2,11 @@
 
 The changes of all of birdokulo, this package's among them: [docs/changelog.md](https://github.com/birdokulo/birdokulo/blob/main/docs/changelog.md).
 
+## 0.1.2
+
+- `Geocoder`: the client of a birdokulo geocoder – `search` returns typed `Hit`s, `GeocoderException` carries the
+  server's message.
+
 ## 0.1.1
 
 The first release on pub.dev: the map – `MapView`, `MapEngine`, `TileArchive` – with the Rust core as a native

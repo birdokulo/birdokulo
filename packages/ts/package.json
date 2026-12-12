@@ -1,12 +1,15 @@
 {
   "name": "@birdokulo/sdk",
-  "description": "The birdokulo SDK for the web, for now the map: vector tiles and 3D buildings drawn with WebGPU or WebGL 2, from Rust via WebAssembly",
+  "description": "The birdokulo SDK for the web: the geocoder's client, and the map – vector tiles and 3D buildings drawn with WebGPU or WebGL 2, from Rust via WebAssembly",
   "packageManager": "pnpm@12.13.0",
   "version": "0.1.1",
   "license": "MIT",
   "homepage": "https://birdokulo.github.io/birdokulo/map.html",
   "bugs": "https://github.com/birdokulo/birdokulo/issues",
   "keywords": [
+    "geocoding",
+    "geocoder",
+    "address",
     "map",
     "maps",
     "vector-tiles",
@@ -35,6 +38,7 @@
   ],
   "sideEffects": false,
   "scripts": {
+    "api": "cp ../../web/src/lib/api-types.ts src/api-types.ts",
     "wasm": "sh scripts/build-wasm.sh",
     "build": "sh scripts/build.sh",
     "check": "tsc --noEmit -p tsconfig.json && pnpm -r check"

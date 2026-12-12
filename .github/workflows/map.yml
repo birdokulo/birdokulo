@@ -10,6 +10,7 @@ on:
     paths:
       - "crates/birdokulo-map*/**"
       - "packages/**"
+      - "web/src/lib/api-types.ts"
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - ".github/workflows/map.yml"
@@ -18,6 +19,7 @@ on:
     paths:
       - "crates/birdokulo-map*/**"
       - "packages/**"
+      - "web/src/lib/api-types.ts"
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - ".github/workflows/map.yml"
@@ -55,6 +57,7 @@ jobs:
         working-directory: packages/ts
         run: |
           pnpm install --frozen-lockfile
+          cmp src/api-types.ts ../../web/src/lib/api-types.ts || { echo "::error::src/api-types.ts is not the web app's: pnpm api"; exit 1; }
           pnpm wasm
           pnpm build
           pnpm check
@@ -70,11 +73,16 @@ jobs:
           channel: stable
           # The version we develop with (nixpkgs); newer ones may deprecate what we use – bump it on purpose.
           flutter-version: 3.47.4
-      - name: Package – analyze
+      # The tests run the build hook, which builds the engine with cargo inside the repository.
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+      - name: Package – analyze, test
         working-directory: packages/flutter
         run: |
           flutter pub get
           flutter analyze
+          flutter test
       - name: Example – analyze
         working-directory: packages/flutter/example
         run: |

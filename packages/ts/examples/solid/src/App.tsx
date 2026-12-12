@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Demo of the birdokulo map engine on the web: the map from the Rust core (WASM), search via the birdokulo geocoder
-// (`GET /api/v1/search`), search as you type. `?q=…` searches on load and shows the first hit (for screenshots).
+// (the SDK's `Geocoder`, `GET /api/v1/search`), search as you type. `?q=…` searches on load and shows the first hit (for screenshots).
+import { Geocoder, type Hit } from "@birdokulo/sdk";
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import MapView, { type MapHandle } from "./MapView";
 import ThemePicker from "./ThemePicker";
 
-interface Hit {
-  label: string;
-  lat: number;
-  lon: number;
-  quality: string;
-  sources: string[];
-}
+const geocoder = new Geocoder("/");
 
 const ATTRIBUTION = "© OpenStreetMap contributors, ODbL 1.0";
 
@@ -34,10 +29,7 @@ export default function App() {
     }
     controller = new AbortController();
     try {
-      const params = new URLSearchParams({ q: text, limit: "8" });
-      const r = await fetch(`/api/v1/search?${params}`, { signal: controller.signal });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const found = (await r.json()) as Hit[];
+      const found = await geocoder.search(text, { limit: 8, signal: controller.signal });
       setHits(found);
       setActive(0);
       setError(undefined);

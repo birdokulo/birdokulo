@@ -11,6 +11,8 @@ its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the cod
 ## [Unreleased]
 
 - `birdo` – Esperanto for bird – the short alias of `birdokulo`: `cargo install birdokulo` installs both.
+- The SDKs search: `Geocoder` in `birdokulo_sdk` (Flutter) and `@birdokulo/sdk` (web), the client of a birdokulo
+  geocoder – typed results, the server's message on errors. The examples use it.
 
 ## [0.1.1] – 2026-12-12
 

@@ -1,9 +1,19 @@
 # birdokulo_sdk
 
-The birdokulo SDK for Flutter. For now it is the map (a client for the birdokulo API follows): `MapEngine` binds the
-Rust core's C ABI with `dart:ffi`, `TileArchive` reads a tile archive (`.bmap`) from disk, and `MapView` is the map
-widget – it fetches the tiles, turns drag, scroll, pinch and twist into pan, zoom, rotation and tilt, and has buttons
-for 2D/3D, north up and looking straight down.
+The birdokulo SDK for Flutter: `Geocoder`, the client of a birdokulo geocoder (`birdokulo serve`), and the map.
+
+```dart
+final geocoder = Geocoder(Uri.parse('https://geo.example.org'));
+final hits = await geocoder.search('Bismarckstraße 27, 50672 Köln', limit: 5);
+print('${hits.first.label} ${hits.first.lat} ${hits.first.lon} ${hits.first.quality}');
+```
+
+Results come best first; a refused or failed request throws `GeocoderException` with the HTTP status and the server's
+message. Show each hit's `attribution` – the sources' licences ask for it.
+
+The map: `MapEngine` binds the Rust core's C ABI with `dart:ffi`, `TileArchive` reads a tile archive (`.bmap`) from
+disk, and `MapView` is the map widget – it fetches the tiles, turns drag, scroll, pinch and twist into pan, zoom,
+rotation and tilt, and has buttons for 2D/3D, north up and looking straight down.
 
 ```dart
 MapView(http: HttpClient(), archivePath: '/path/to/de.bmap')

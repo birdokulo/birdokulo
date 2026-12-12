@@ -59,25 +59,6 @@ class DemoApp extends StatelessWidget {
       );
 }
 
-/// A hit of the geocoder (`GET /api/v1/search`).
-class Hit {
-  final String label;
-  final double lat;
-  final double lon;
-  final String quality;
-  final List<String> sources;
-
-  Hit(this.label, this.lat, this.lon, this.quality, this.sources);
-
-  factory Hit.fromJson(Map<String, dynamic> j) => Hit(
-        j['label'] as String,
-        (j['lat'] as num).toDouble(),
-        (j['lon'] as num).toDouble(),
-        j['quality'] as String? ?? '',
-        [for (final s in (j['sources'] as List<dynamic>? ?? const [])) s as String],
-      );
-}
-
 class MapPage extends StatefulWidget {
   const MapPage({super.key});
 
@@ -87,6 +68,7 @@ class MapPage extends StatefulWidget {
 
 class _MapPageState extends State<MapPage> {
   final _http = HttpClient()..maxConnectionsPerHost = 8;
+  late final _geocoder = Geocoder(Uri.parse(geocoderUrl), http: _http);
   final _query = TextEditingController();
   final _boundary = GlobalKey();
   final _map = GlobalKey<MapViewState>();
@@ -134,26 +116,21 @@ class _MapPageState extends State<MapPage> {
       return;
     }
     try {
-      final uri = Uri.parse('$geocoderUrl/api/v1/search').replace(queryParameters: {'q': text, 'limit': '8'});
-      final response = await (await _http.getUrl(uri)).close();
-      final body = await response.transform(utf8.decoder).join();
+      final hits = await _geocoder.search(text, limit: 8);
       if (seq != _searchSeq || !mounted) return;
-      if (response.statusCode != 200) {
-        setState(() => _error = 'geocoder: HTTP ${response.statusCode}');
-        return;
-      }
-      final hits = [for (final j in jsonDecode(body) as List<dynamic>) Hit.fromJson(j as Map<String, dynamic>)];
       setState(() {
         _hits = hits;
         _error = null;
       });
+    } on GeocoderException catch (e) {
+      if (seq == _searchSeq && mounted) setState(() => _error = 'geocoder: ${e.message}');
     } catch (e) {
       if (mounted) setState(() => _error = 'geocoder not reachable ($geocoderUrl)');
     }
   }
 
   void _select(Hit hit) {
-    _map.currentState?.showPlace(hit.lon, hit.lat, hit.quality == 'place' ? 13 : 16.5);
+    _map.currentState?.showPlace(hit.lon, hit.lat, hit.quality == Quality.place ? 13 : 16.5);
     setState(() => _hits = []);
   }
 
@@ -169,7 +146,7 @@ class _MapPageState extends State<MapPage> {
       final hits = _hits;
       if (hits.isNotEmpty) {
         final hit = hits.first;
-        _map.currentState?.showPlace(hit.lon, hit.lat, hit.quality == 'place' ? 13 : 16.5);
+        _map.currentState?.showPlace(hit.lon, hit.lat, hit.quality == Quality.place ? 13 : 16.5);
         // Keep the result list visible in the screenshot, as after typing.
         setState(() => _hits = hits);
       }
@@ -247,7 +224,7 @@ class _MapPageState extends State<MapPage> {
                   ListTile(
                     dense: true,
                     title: Text(hit.label),
-                    subtitle: Text('${hit.quality} · ${hit.sources.join(', ')}'),
+                    subtitle: Text('${hit.quality.name} · ${hit.sources.join(', ')}'),
                     onTap: () => _select(hit),
                   ),
               ]),
