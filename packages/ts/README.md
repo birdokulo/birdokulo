@@ -11,6 +11,9 @@ const map = await BirdokuloMap.create(document.getElementById("map")!, { archive
 map.setTheme("korvo");
 ```
 
-Status: prototype, not published (`private`). Build the core first: `pnpm wasm` (needs `wasm-bindgen-cli` 0.2.130).
+Install: `npm install @birdokulo/sdk` (or pnpm, yarn). The package ships the WASM core beside its JavaScript; bundlers
+such as Vite pick it up as an asset. Early (0.x): the API may still change.
+
+From the source: `pnpm wasm` builds the core (needs `wasm-bindgen-cli` 0.2.130), `pnpm build` the package (`dist/`).
 MIT. Design, tile format and themes: [docs/map.md](../../docs/map.md). An example with SolidJS, search and a theme menu
 is in [examples/solid](examples/solid/).

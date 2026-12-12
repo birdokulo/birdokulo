@@ -3,13 +3,15 @@
 # that CI has checked: the gate asks whether CI passed for exactly this commit (and waits for a run still going – a tag
 # may be pushed together with its commit), and then
 #   – every crate goes to crates.io as it is (Trusted Publishing, no stored token),
+#   – the TypeScript SDK goes to npm (@birdokulo/sdk, Trusted Publishing, with provenance),
 #   – a draft release with the changelog's section as its notes.
-# No test or lint runs here; only the web app is built again, which birdokulo-http packs. Environment `crates-io`:
-# crates.io's trusted publisher of each crate names this repository, this workflow (release.yml) and this environment;
-# an approval there is the maintainer's. By hand (workflow_dispatch) only from a tag: repeats what is not done yet.
+# No test or lint runs here; only what a package ships built is built again: the web app (birdokulo-http packs it) and
+# the SDK with its WASM core. Environments `crates-io` and `npm`: the trusted publisher on crates.io (each crate) and on
+# npm names this repository, this workflow (release.yml) and the environment; an approval there is the maintainer's.
+# By hand (workflow_dispatch) only from a tag: repeats what is not done yet.
 #
-# Not released here yet (OPEN): the Flutter package (pub.dev) and the TypeScript SDK (npm); birdokulo-map-ffi and
-# -map-wasm stay off crates.io (`publish = false`) – those packages ship them built.
+# Not released here yet (OPEN): the Flutter package (pub.dev); birdokulo-map-ffi and -map-wasm stay off crates.io
+# (`publish = false`) – the SDKs ship them built.
 name: Release
 
 on:
@@ -133,9 +135,54 @@ jobs:
             cargo publish --locked --no-verify -p "$name"
           done
 
+  # The SDK on npm: the WASM core built as in CI (map.yml), the package built and published with npm – the npm CLI does
+  # the OIDC exchange with npm itself (11.5.1 or later). A version already there is skipped.
+  npm:
+    name: The SDK on npm
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain from rust-toolchain.toml, with the WASM target
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+      # Exactly the version of the wasm-bindgen crate (Cargo.lock).
+      - run: cargo install wasm-bindgen-cli --version =0.2.130 --locked
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: packages/ts/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          registry-url: https://registry.npmjs.org
+      - name: SDK – WASM core and package
+        working-directory: packages/ts
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm wasm
+          pnpm build
+      - name: Publish
+        working-directory: packages/ts
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          npm --version
+          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); process.exit(a>11||(a==11&&(b>5||(b==5&&c>=1)))?0:1)' "$(npm --version)" \
+            || { echo "::error::npm $(npm --version) cannot publish with OIDC: 11.5.1 or later"; exit 1; }
+          if npm view "@birdokulo/sdk@$VERSION" version >/dev/null 2>&1; then
+            echo "@birdokulo/sdk $VERSION is on npm already"; exit 0
+          fi
+          npm publish
+
   draft:
     name: A draft release
-    needs: [gate, crates]
+    needs: [gate, crates, npm]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

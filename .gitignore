@@ -10,6 +10,8 @@
 /packages/ts/examples/*/node_modules
 /packages/ts/examples/*/dist
 /packages/ts/src/pkg
+/packages/ts/dist
+/packages/ts/LICENSE
 /packages/flutter/.dart_tool
 /packages/flutter/build
 /packages/flutter/pubspec.lock

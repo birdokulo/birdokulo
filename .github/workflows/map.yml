@@ -48,13 +48,16 @@ jobs:
           node-version: 26
           cache: pnpm
           cache-dependency-path: packages/ts/pnpm-lock.yaml
-      - name: SDK and example – install, WASM core, check, build
+      # The example uses the package as built (dist/), as an app from npm would; the package must ship the WASM core.
+      - name: SDK and example – install, WASM core, package, check, build
         working-directory: packages/ts
         run: |
           pnpm install --frozen-lockfile
           pnpm wasm
+          pnpm build
           pnpm check
           pnpm --dir examples/solid build
+          npm pack --dry-run --json | grep -q '"dist/pkg/birdokulo_map_wasm_bg.wasm"'
 
   flutter:
     runs-on: ubuntu-latest

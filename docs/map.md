@@ -109,8 +109,10 @@ cd packages/ts && nix shell nixpkgs#rustup -c bash scripts/build-wasm.sh
 ```
 
 ```bash
-cd packages/ts && nix shell nixpkgs#nodejs_26 nixpkgs#pnpm -c bash -c 'pnpm install && pnpm --dir examples/solid dev'
+cd packages/ts && nix shell nixpkgs#nodejs_26 nixpkgs#pnpm -c bash -c 'pnpm install && pnpm build && pnpm --dir examples/solid dev'
 ```
+
+The example uses the SDK as it is built (`dist/`, as an app from npm would): after changing the SDK, `pnpm build` again.
 
 The dev server (port 8096) proxies `/tiles` to the tile server (18098) and `/api` to the birdokulo geocoder (18097).
 `?gl` forces WebGL 2; `?q=…` searches and picks the first hit; `?theme=korvo` (or `amtlich`) picks a theme.

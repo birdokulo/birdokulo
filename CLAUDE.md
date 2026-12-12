@@ -69,7 +69,7 @@ repository of their own.
 ```sh
 cargo fmt --check && cargo clippy --all-targets && cargo test && cargo deny check
 (cd web && pnpm check && pnpm build)
-(cd packages/ts && pnpm wasm && pnpm check && pnpm --dir examples/solid build)   # needs wasm-bindgen-cli 0.2.130
+(cd packages/ts && pnpm wasm && pnpm build && pnpm check && pnpm --dir examples/solid build)   # needs wasm-bindgen-cli 0.2.130
 (cd packages/flutter && flutter analyze && cd example && flutter analyze)
 ```
 
