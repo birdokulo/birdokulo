@@ -22,7 +22,7 @@ struct Globals {
 struct Style {
     color: array<vec4<f32>, 64>,
     casing: array<vec4<f32>, 64>,
-    // x: width of the line, y: width with casing (physical pixels).
+    // x: width of the line, y: width with casing, z: dash, w: gap after it (physical pixels; 0: solid).
     width: array<vec4<f32>, 64>,
 };
 
@@ -146,6 +146,9 @@ struct GroundOut {
     @location(2) @interpolate(flat) shaded: u32,
     // Metres above sea level (exaggerated), for the shadows.
     @location(3) metres: f32,
+    // Lines: physical pixels along the line (at the centre of the screen), and the dash and gap (0: solid).
+    @location(4) along: f32,
+    @location(5) @interpolate(flat) dash: vec2<f32>,
 };
 
 // The ground mesh, shared by all tiles: grid points (tile units) and, around the edge, a skirt reaching down
@@ -163,6 +166,8 @@ fn vs_ground(@location(0) v: vec4<i32>) -> GroundOut {
     out.local = p;
     out.shaded = 1u;
     out.metres = h;
+    out.along = 0.0;
+    out.dash = vec2<f32>(0.0);
     return out;
 }
 
@@ -175,11 +180,13 @@ fn vs_fill(@location(0) pos: vec2<i32>, @location(1) cls: vec2<u32>) -> GroundOu
     out.local = p;
     out.shaded = 1u;
     out.metres = terrain(p);
+    out.along = 0.0;
+    out.dash = vec2<f32>(0.0);
     return out;
 }
 
 @vertex
-fn vs_line(@location(0) pos: vec2<i32>, @location(1) extra: vec4<i32>) -> GroundOut {
+fn vs_line(@location(0) pos: vec2<i32>, @location(1) extra: vec4<i32>, @location(2) along: f32) -> GroundOut {
     let cls = u32(extra.z);
     let w = style.width[cls];
     var width = w.x;
@@ -203,12 +210,21 @@ fn vs_line(@location(0) pos: vec2<i32>, @location(1) extra: vec4<i32>) -> Ground
     out.local = p;
     out.shaded = 0u;
     out.metres = terrain(p);
+    // Dashes on the line, not on its casing.
+    out.along = along * tile.params.x;
+    out.dash = vec2<f32>(0.0);
+    if (tile.params.y >= 0.5) {
+        out.dash = w.zw;
+    }
     return out;
 }
 
 @fragment
 fn fs_ground(in: GroundOut) -> @location(0) vec4<f32> {
     if (any(in.local < tile.clip.xy) || any(in.local > tile.clip.zw)) {
+        discard;
+    }
+    if (in.dash.x > 0.0 && in.dash.y > 0.0 && in.along % (in.dash.x + in.dash.y) >= in.dash.x) {
         discard;
     }
     // Hillshade per pixel: per vertex, large triangles would smear it.

@@ -25,7 +25,7 @@ pub(crate) fn interpolate(stops: &[(f32, f32)], zoom: f32) -> f32 {
 }
 
 /// The style table the shaders index by class: fill colour, casing colour, and widths (physical pixels: `x` the
-/// line, `y` the line with its casing); plus the background the frame is cleared with and the mix of data colours
+/// line, `y` the line with its casing, `z` and `w` a dash and the gap after it, 0 for a solid line); plus the background the frame is cleared with and the mix of data colours
 /// into building colours (neither in the uploaded table).
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
@@ -79,7 +79,11 @@ impl StyleTable {
             t.casing[i] = look.casing;
             let w = interpolate(&look.width, zoom) * pixel_ratio;
             let extra = interpolate(&look.casing_width, zoom) * pixel_ratio;
-            t.width[i] = [w, if extra > 0.0 { w + 2.0 * extra } else { 0.0 }, 0.0, 0.0];
+            // Dashes (physical pixels at the centre of the screen), stretched with the zoom between integer levels so
+            // that they stay put on the ground while zooming and jump back at each level.
+            let stretch = (zoom - zoom.floor()).exp2();
+            let [on, off] = look.dash.map(|d| d * pixel_ratio * stretch);
+            t.width[i] = [w, if extra > 0.0 { w + 2.0 * extra } else { 0.0 }, on, off];
         }
         t
     }

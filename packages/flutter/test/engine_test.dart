@@ -47,4 +47,27 @@ void main() {
     expect(engine.render(), isNotNull);
     engine.dispose();
   });
+
+  test('ABI 1.2: a context, flights, memory, a screenshot', () {
+    final MapContext context;
+    try {
+      context = MapContext.create();
+    } on MapError catch (e) {
+      markTestSkipped('no GPU: $e');
+      return;
+    }
+    expect(context.adapter, isNotEmpty);
+    final engine = MapEngine.createIn(context, 200, 100, 1);
+    context.dispose();
+    engine.easeTo(lon: 13.4, lat: 52.5, zoom: 12, durationMs: 100);
+    expect(engine.isAnimating, isTrue);
+    expect(engine.tick(200), isFalse);
+    expect(engine.view.zoom, 12);
+    engine.setLimits(cacheTiles: 50);
+    expect(engine.memory.fixedBytes, greaterThan(0));
+    final png = engine.screenshotPng()!;
+    expect(png.sublist(1, 4), 'PNG'.codeUnits);
+    expect(engine.setLabelOcclusion(false), isFalse);
+    engine.dispose();
+  });
 }

@@ -67,7 +67,9 @@ int32_t birdokulo_map_tile_loaded(BirdokuloMap *map, uint32_t z, uint32_t x, uin
 void birdokulo_map_tile_missing(BirdokuloMap *map, uint32_t z, uint32_t x, uint32_t y);
 int32_t birdokulo_map_needs_redraw(BirdokuloMap *map);
 const uint8_t *birdokulo_map_render(BirdokuloMap *map); // RGBA, width × height × 4
-double birdokulo_map_stat(BirdokuloMap *map, uint32_t what); // 0 frame ms, 1 CPU ms, 2 tiles, 3 draws, 4 triangles, 5 labels, 6 loading, 7 GPU ms
+// 0 frame ms (surface maps: CPU ms of present), 1 CPU ms, 2 tiles, 3 draws, 4 triangles, 5 labels, 6 loading, 7 GPU ms,
+// 8 labels hidden by buildings or hills (1.2), 9 ms placing labels (1.2)
+double birdokulo_map_stat(BirdokuloMap *map, uint32_t what);
 
 
 // Tile archives (.bmap): the host reads the byte ranges these name (file or HTTP range requests).
@@ -138,5 +140,41 @@ int32_t birdokulo_map_raster_missing(BirdokuloMap *map, uint32_t layer, uint32_t
 uint32_t birdokulo_map_pick(BirdokuloMap *map, double x, double y, double radius, uint32_t max_leaves);
 const uint64_t *birdokulo_map_pick_result(BirdokuloMap *map);
 double birdokulo_map_metres_per_pixel(BirdokuloMap *map); // at the centre of the view, across the screen
+
+// 1.2 (birdokulo 0.2.1) – docs/map.md, "Embedding".
+// Several maps on one GPU device.
+typedef struct BirdokuloContext BirdokuloContext;
+BirdokuloContext *birdokulo_map_context_new(void); // null: birdokulo_map_error(NULL) says why
+void birdokulo_map_context_free(BirdokuloContext *context); // maps made in it live on
+const char *birdokulo_map_context_adapter(const BirdokuloContext *context);
+BirdokuloMap *birdokulo_map_new_in(const BirdokuloContext *context, uint32_t width, uint32_t height, double pixel_ratio, uint8_t max_zoom);
+// Drawing into a surface the host owns (no RGBA copy). kind and handle (display where named, else NULL):
+//  1 CAMetalLayer*  2 NSView*  3 UIView*  4 ANativeWindow*  5 HWND (display: HINSTANCE or NULL)
+//  6 wl_surface* (display: wl_display*)  7 Xlib Window id (display: Display*)  8 XCB window id (display:
+//  xcb_connection_t*)  9 SwapChainPanel  10 IDCompositionVisual*. Window ids are passed cast to a pointer.
+// context may be NULL (a device of its own for this surface). The handles must outlive the map. Such a map draws
+// with birdokulo_map_present; birdokulo_map_render returns NULL for it; birdokulo_map_resize reconfigures it.
+BirdokuloMap *birdokulo_map_new_for_surface(const BirdokuloContext *context, uint32_t kind, void *handle, void *display,
+                                            uint32_t width, uint32_t height, double pixel_ratio, uint8_t max_zoom);
+int32_t birdokulo_map_present(BirdokuloMap *map); // 0 drawn, 1 surface busy or outdated (draw again), -1 error
+// Gestures and flights (logical pixels, degrees, milliseconds).
+void birdokulo_map_rotate_tilt_around(BirdokuloMap *map, double bearing, double pitch, double x, double y);
+void birdokulo_map_fling(BirdokuloMap *map, double vx, double vy); // pointer velocity in px/s at release
+// duration 0: at once; < 0: from the distance. Long moves fly along an arc. Direct camera calls cancel it.
+void birdokulo_map_ease_to(BirdokuloMap *map, double lon, double lat, double zoom, double pitch, double bearing, double duration_ms);
+double birdokulo_map_fit_bounds_animated(BirdokuloMap *map, double west, double south, double east, double north, double padding, double duration_ms);
+void birdokulo_map_cancel_animation(BirdokuloMap *map);
+int32_t birdokulo_map_is_animating(BirdokuloMap *map);
+// Advances animations (from then on the host's clock rules; else each frame advances them); 1 while running
+int32_t birdokulo_map_tick(BirdokuloMap *map, double dt_ms);
+// Memory. 0 keeps a default (400 tiles cached, no byte limit, 160 drawn).
+void birdokulo_map_set_limits(BirdokuloMap *map, uint32_t cache_tiles, double cache_mb, uint32_t max_tiles);
+// 0 tiles loaded, 1 empty, 2 in flight, 3 tile bytes, 4 fixed bytes, 5 cache tiles, 6 cache bytes, 7 max tiles,
+// 8 bytes of the library's buffers for the host
+double birdokulo_map_memory(BirdokuloMap *map, uint32_t what);
+double birdokulo_map_trim_memory(BirdokuloMap *map, uint32_t level); // 1 unused tiles, 2 everything; bytes freed
+// The current view as PNG; *len bytes, valid until the next call; NULL on error
+const uint8_t *birdokulo_map_screenshot_png(BirdokuloMap *map, size_t *len);
+int32_t birdokulo_map_set_label_occlusion(BirdokuloMap *map, int32_t on); // 1 hide labels behind buildings/hills (default)
 
 #endif

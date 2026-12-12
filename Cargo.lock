@@ -236,6 +236,7 @@ dependencies = [
  "birdokulo-map-format",
  "earcutr",
  "fontdue",
+ "miniz_oxide 0.9.1",
  "naga",
  "png",
  "pollster",

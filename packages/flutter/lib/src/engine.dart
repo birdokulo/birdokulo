@@ -173,6 +173,82 @@ external void _archiveMeta(Pointer<Void> a0, Pointer<Uint64> a1);
 @Native<Int32 Function(Pointer<Void>, Uint64, Pointer<Uint8>, Size)>(symbol: 'birdokulo_archive_add_directory')
 external int _archiveAddDirectory(Pointer<Void> a0, int a1, Pointer<Uint8> a2, int a3);
 
+// C ABI 1.2 (birdokulo 0.2.1).
+@Native<Pointer<Void> Function()>(symbol: 'birdokulo_map_context_new')
+external Pointer<Void> _contextNew();
+
+@Native<Void Function(Pointer<Void>)>(symbol: 'birdokulo_map_context_free')
+external void _contextFree(Pointer<Void> a0);
+
+@Native<Pointer<Uint8> Function(Pointer<Void>)>(symbol: 'birdokulo_map_context_adapter')
+external Pointer<Uint8> _contextAdapter(Pointer<Void> a0);
+
+@Native<Pointer<Void> Function(Pointer<Void>, Uint32, Uint32, Double, Uint8)>(symbol: 'birdokulo_map_new_in')
+external Pointer<Void> _mapNewIn(Pointer<Void> a0, int a1, int a2, double a3, int a4);
+
+@Native<Pointer<Void> Function(Pointer<Void>, Uint32, Pointer<Void>, Pointer<Void>, Uint32, Uint32, Double, Uint8)>(
+  symbol: 'birdokulo_map_new_for_surface',
+)
+external Pointer<Void> _mapNewForSurface(
+  Pointer<Void> a0,
+  int a1,
+  Pointer<Void> a2,
+  Pointer<Void> a3,
+  int a4,
+  int a5,
+  double a6,
+  int a7,
+);
+
+@Native<Int32 Function(Pointer<Void>)>(symbol: 'birdokulo_map_present')
+external int _mapPresent(Pointer<Void> a0);
+
+@Native<Void Function(Pointer<Void>, Double, Double, Double, Double)>(symbol: 'birdokulo_map_rotate_tilt_around')
+external void _mapRotateTiltAround(Pointer<Void> a0, double a1, double a2, double a3, double a4);
+
+@Native<Void Function(Pointer<Void>, Double, Double)>(symbol: 'birdokulo_map_fling')
+external void _mapFling(Pointer<Void> a0, double a1, double a2);
+
+@Native<Void Function(Pointer<Void>, Double, Double, Double, Double, Double, Double)>(symbol: 'birdokulo_map_ease_to')
+external void _mapEaseTo(Pointer<Void> a0, double a1, double a2, double a3, double a4, double a5, double a6);
+
+@Native<Double Function(Pointer<Void>, Double, Double, Double, Double, Double, Double)>(
+  symbol: 'birdokulo_map_fit_bounds_animated',
+)
+external double _mapFitBoundsAnimated(
+  Pointer<Void> a0,
+  double a1,
+  double a2,
+  double a3,
+  double a4,
+  double a5,
+  double a6,
+);
+
+@Native<Void Function(Pointer<Void>)>(symbol: 'birdokulo_map_cancel_animation')
+external void _mapCancelAnimation(Pointer<Void> a0);
+
+@Native<Int32 Function(Pointer<Void>)>(symbol: 'birdokulo_map_is_animating')
+external int _mapIsAnimating(Pointer<Void> a0);
+
+@Native<Int32 Function(Pointer<Void>, Double)>(symbol: 'birdokulo_map_tick')
+external int _mapTick(Pointer<Void> a0, double a1);
+
+@Native<Void Function(Pointer<Void>, Uint32, Double, Uint32)>(symbol: 'birdokulo_map_set_limits')
+external void _mapSetLimits(Pointer<Void> a0, int a1, double a2, int a3);
+
+@Native<Double Function(Pointer<Void>, Uint32)>(symbol: 'birdokulo_map_memory')
+external double _mapMemory(Pointer<Void> a0, int a1);
+
+@Native<Double Function(Pointer<Void>, Uint32)>(symbol: 'birdokulo_map_trim_memory')
+external double _mapTrimMemory(Pointer<Void> a0, int a1);
+
+@Native<Pointer<Uint8> Function(Pointer<Void>, Pointer<Size>)>(symbol: 'birdokulo_map_screenshot_png')
+external Pointer<Uint8> _mapScreenshotPng(Pointer<Void> a0, Pointer<Size> a1);
+
+@Native<Int32 Function(Pointer<Void>, Int32)>(symbol: 'birdokulo_map_set_label_occlusion')
+external int _mapSetLabelOcclusion(Pointer<Void> a0, int a1);
+
 
 String _cString(Pointer<Uint8> p) {
   if (p.address == 0) return '';
@@ -259,18 +335,136 @@ class MapEngine {
     return (v >> 16, v & 0xffff);
   }
 
-  /// A map of `width` × `height` physical pixels. Throws a [MapError] if the GPU cannot draw it.
-  static MapEngine create(int width, int height, double pixelRatio, {int maxZoom = 14}) {
+  static void _checkAbi() {
     final (major, minor) = abiVersion;
     if (major != abiMajor || minor < abiMinor) {
-      throw MapError(MapErrorKind.device, 3, 'the native library has C ABI $major.$minor, this package needs $abiMajor.$abiMinor');
+      throw MapError(
+        MapErrorKind.device,
+        3,
+        'the native library has C ABI $major.$minor, this package needs $abiMajor.$abiMinor',
+      );
     }
-    final p = _mapNew(width, height, pixelRatio, maxZoom);
+  }
+
+  static MapEngine _made(Pointer<Void> p, int width, int height) {
     if (p.address != 0) return MapEngine._(p, width, height);
     final none = Pointer<Void>.fromAddress(0);
     throw MapError._of(_mapError(none), _cString(_mapErrorText(none))) ??
         const MapError(MapErrorKind.noAdapter, 1, 'no GPU adapter');
   }
+
+  /// A map of `width` × `height` physical pixels. Throws a [MapError] if the GPU cannot draw it.
+  static MapEngine create(int width, int height, double pixelRatio, {int maxZoom = 14}) {
+    _checkAbi();
+    return _made(_mapNew(width, height, pixelRatio, maxZoom), width, height);
+  }
+
+  /// Like [create], on the context's GPU device (shared with its other maps; docs/map.md, "Several maps on one
+  /// device").
+  static MapEngine createIn(MapContext context, int width, int height, double pixelRatio, {int maxZoom = 14}) {
+    _checkAbi();
+    return _made(_mapNewIn(context._context, width, height, pixelRatio, maxZoom), width, height);
+  }
+
+  /// A map that draws straight into a surface the host owns – `kind` and `handle` (and `display` where the
+  /// platform needs one) as in the C ABI (`birdokulo_map_new_for_surface`, docs/map.md "Drawing into a surface"):
+  /// 1 CAMetalLayer, 2 NSView, 3 UIView, 4 ANativeWindow, 5 HWND, 6 Wayland, 7 Xlib, 8 XCB, 9 SwapChainPanel,
+  /// 10 IDCompositionVisual. Draw with [present]; [render] returns null for such a map.
+  static MapEngine createForSurface(
+    int kind,
+    Pointer<Void> handle,
+    int width,
+    int height,
+    double pixelRatio, {
+    Pointer<Void>? display,
+    MapContext? context,
+    int maxZoom = 14,
+  }) {
+    _checkAbi();
+    final p = _mapNewForSurface(
+      context?._context ?? Pointer.fromAddress(0),
+      kind,
+      handle,
+      display ?? Pointer.fromAddress(0),
+      width,
+      height,
+      pixelRatio,
+      maxZoom,
+    );
+    return _made(p, width, height);
+  }
+
+  /// Draws a frame into the surface and presents it: 0 drawn, 1 the surface was busy or outdated (draw again), -1
+  /// the map cannot draw ([error]) or has no surface.
+  int present() => _mapPresent(_map);
+
+  /// Turns by `bearing` and tilts by `pitch` degrees around a point (logical pixels): the ground under it stays.
+  void rotateTiltAround(double bearing, double pitch, double x, double y) =>
+      _mapRotateTiltAround(_map, bearing, pitch, x, y);
+
+  /// Lets the map glide on after a drag: the pointer's velocity in logical pixels per second when it was lifted.
+  void fling(double vx, double vy) => _mapFling(_map, vx, vy);
+
+  /// Moves the camera in `durationMs` (0 at once, negative: from the distance): eased, or along a fly-to arc for
+  /// long moves. Left-out values stay. Any direct camera call cancels it.
+  void easeTo({double? lon, double? lat, double? zoom, double? pitch, double? bearing, double durationMs = -1}) {
+    final (v, o) = (view, orientation);
+    _mapEaseTo(_map, lon ?? v.lon, lat ?? v.lat, zoom ?? v.zoom, pitch ?? o.pitch, bearing ?? o.bearing, durationMs);
+  }
+
+  /// [fitBounds], animated as [easeTo]; returns the zoom it ends at.
+  double fitBoundsAnimated(
+    double west,
+    double south,
+    double east,
+    double north, {
+    double padding = 0,
+    double durationMs = -1,
+  }) => _mapFitBoundsAnimated(_map, west, south, east, north, padding, durationMs);
+
+  void cancelAnimation() => _mapCancelAnimation(_map);
+  bool get isAnimating => _mapIsAnimating(_map) != 0;
+
+  /// Advances animations by `dtMs` (from then on frames no longer advance them by themselves); true while one runs.
+  bool tick(double dtMs) => _mapTick(_map, dtMs) != 0;
+
+  /// Cache and drawing limits: tiles kept (0: the default 400), megabytes for loaded tiles (0: no limit), tiles drawn
+  /// at once (0: the default 160).
+  void setLimits({int cacheTiles = 0, double cacheMegabytes = 0, int maxTiles = 0}) =>
+      _mapSetLimits(_map, cacheTiles, cacheMegabytes, maxTiles);
+
+  /// What the map holds (bytes are estimates from buffer sizes).
+  ({int tilesLoaded, int tilesEmpty, int tilesInFlight, int tileBytes, int fixedBytes, int hostBytes}) get memory => (
+    tilesLoaded: _mapMemory(_map, 0).toInt(),
+    tilesEmpty: _mapMemory(_map, 1).toInt(),
+    tilesInFlight: _mapMemory(_map, 2).toInt(),
+    tileBytes: _mapMemory(_map, 3).toInt(),
+    fixedBytes: _mapMemory(_map, 4).toInt(),
+    hostBytes: _mapMemory(_map, 8).toInt(),
+  );
+
+  /// Gives memory back (on the platform's memory warning, say): 1 the tiles not on screen, 2 every tile and the
+  /// library's buffers. Returns the bytes freed.
+  int trimMemory(int level) => _mapTrimMemory(_map, level).toInt();
+
+  /// The current view as a PNG file, or null on error ([error]).
+  Uint8List? screenshotPng() {
+    final len = TileArchive._malloc(8).cast<Size>();
+    try {
+      final p = _mapScreenshotPng(_map, len);
+      if (p.address == 0) return null;
+      return Uint8List.fromList(p.asTypedList(len.value));
+    } finally {
+      TileArchive._freeMem(len.cast());
+    }
+  }
+
+  /// Leave out labels hidden behind buildings and hills (true, the default) or draw them anyway; returns the setting.
+  bool setLabelOcclusion(bool on) => _mapSetLabelOcclusion(_map, on ? 1 : 0) != 0;
+
+  /// Of the last frame: labels hidden by buildings or hills, and milliseconds placing labels.
+  ({int hidden, double placeMs}) get labelOcclusionStats =>
+      (hidden: _mapStat(_map, 8).toInt(), placeMs: _mapStat(_map, 9));
 
   /// Why the map cannot draw any more (device lost, frame failed), or null.
   MapError? get error => MapError._of(_mapError(_map), _cString(_mapErrorText(_map)));
@@ -461,6 +655,30 @@ class MapEngine {
         triangles: _mapStat(_map, 4).toInt(),
         labels: _mapStat(_map, 5).toInt(),
       );
+}
+
+/// One GPU device for several maps ([MapEngine.createIn]). Maps made in it live on after [dispose].
+class MapContext {
+  Pointer<Void> _context;
+
+  MapContext._(this._context);
+
+  /// Throws a [MapError] when there is no GPU.
+  static MapContext create() {
+    MapEngine._checkAbi();
+    final p = _contextNew();
+    if (p.address != 0) return MapContext._(p);
+    final none = Pointer<Void>.fromAddress(0);
+    throw MapError._of(_mapError(none), _cString(_mapErrorText(none))) ??
+        const MapError(MapErrorKind.noAdapter, 1, 'no GPU adapter');
+  }
+
+  String get adapter => _cString(_contextAdapter(_context));
+
+  void dispose() {
+    _contextFree(_context);
+    _context = Pointer.fromAddress(0);
+  }
 }
 
 typedef _MallocC = Pointer<Void> Function(Size);

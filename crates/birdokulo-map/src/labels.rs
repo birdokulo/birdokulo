@@ -100,7 +100,8 @@ impl Grid {
 pub type TileLabels<'a> = (TileId, &'a [LabelView], &'a [LineLabelView], Option<&'a TerrainGrid>);
 
 enum Candidate<'a> {
-    Point(&'a LabelView, f32, f32),
+    /// A label, where it is on the screen and in the world.
+    Point(&'a LabelView, f32, f32, (f64, f64)),
     Line(TileId, &'a LineLabelView, Option<&'a TerrainGrid>),
 }
 
@@ -119,6 +120,10 @@ struct Placer<'a> {
     seen: HashMap<(Class, &'a str), Vec<(f32, f32)>>,
     ratio: f32,
     pad: f32,
+    /// What may hide labels from the camera (buildings, hills); none: nothing hides them.
+    surface: Option<&'a crate::occlusion::Surface<'a>>,
+    /// Labels left out because something hides them.
+    hidden: u32,
 }
 
 /// A label of the host's layers ([`crate::layers`]): two places to try (right of its point, then left), whether
@@ -130,8 +135,8 @@ pub struct HostBox {
     pub placed: Option<usize>,
 }
 
-/// Places the labels of the drawn tiles and the marker in the theme's looks; returns the quads and the number of
-/// labels.
+/// Places the labels of the drawn tiles and the marker in the theme's looks; returns the quads, the number of
+/// labels, and how many were left out because buildings or hills hide them from the camera.
 #[allow(clippy::too_many_arguments)]
 pub fn place(
     camera: &Camera,
@@ -142,7 +147,8 @@ pub fn place(
     mask: u32,
     max_labels: usize,
     host: &mut [HostBox],
-) -> (Vec<TextVertex>, u32) {
+    surface: Option<&crate::occlusion::Surface<'_>>,
+) -> (Vec<TextVertex>, u32, u32) {
     let r = camera.pixel_ratio as f32;
     let (w, h) = (camera.width as f32, camera.height as f32);
     let zoom10 = (camera.zoom * 10.0 + 1e-6) as u32;
@@ -160,7 +166,7 @@ pub fn place(
             let (x, y) = (x as f32, y as f32);
             if x > -200.0 && y > -50.0 && x < w + 200.0 && y < h + 50.0 {
                 let key = (style::label_priority(l.class), std::cmp::Reverse(l.population));
-                candidates.push((key, Candidate::Point(l, x, y)));
+                candidates.push((key, Candidate::Point(l, x, y, (wx, wy))));
             }
         }
         for l in lines.iter().filter(|l| shown(l.class, l.min_zoom)) {
@@ -179,6 +185,8 @@ pub fn place(
         seen: HashMap::new(),
         ratio: r,
         pad: 3.0 * r,
+        surface: surface.filter(|s| s.can_hide()),
+        hidden: 0,
     };
     // The marker first, so labels keep clear of it.
     if let Some((sx, sy)) = marker.and_then(|(mx, my)| camera.to_screen(mx, my)) {
@@ -199,14 +207,14 @@ pub fn place(
             break;
         }
         count += match c {
-            Candidate::Point(l, x, y) => p.point(l, x, y) as u32,
+            Candidate::Point(l, x, y, world) => p.point(l, x, y, world) as u32,
             Candidate::Line(id, l, terrain) => p.line(id, l, terrain),
         };
     }
     for b in host.iter_mut().filter(|b| !b.over) {
         p.host(b);
     }
-    (p.out, count)
+    (p.out, count, p.hidden)
 }
 
 impl Placer<'_> {
@@ -232,8 +240,15 @@ impl<'a> Placer<'a> {
         self.seen.entry((class, name)).or_default().push(at);
     }
 
+    /// Whether something stands between the camera and a point on the ground (world units); counts it.
+    fn hides(&mut self, (x, y): (f64, f64)) -> bool {
+        let hidden = self.surface.is_some_and(|s| s.hidden(self.camera, x, y));
+        self.hidden += hidden as u32;
+        hidden
+    }
+
     /// A label at a point (with its symbol, if any); whether it was placed.
-    fn point(&mut self, l: &'a LabelView, x: f32, y: f32) -> bool {
+    fn point(&mut self, l: &'a LabelView, x: f32, y: f32, world: (f64, f64)) -> bool {
         let (w, h) = (self.camera.width as f32, self.camera.height as f32);
         let r = self.ratio;
         let Some(look) = self.theme.label(l.class, self.camera.zoom as f32) else { return false };
@@ -251,7 +266,7 @@ impl<'a> Placer<'a> {
                 return false;
             }
             let (quads, bbox) = text::layout(self.atlas, &name, px, spacing, x, y, look.color, look.halo);
-            if self.grid.hits(&bbox, self.pad) {
+            if self.grid.hits(&bbox, self.pad) || self.hides(world) {
                 return false;
             }
             self.grid.insert(bbox);
@@ -281,6 +296,9 @@ impl<'a> Placer<'a> {
         else {
             return false;
         };
+        if self.hides(world) {
+            return false;
+        }
         let (Some(bg), Some(symbol)) = (
             self.atlas.icon(l.icon, IconPart::Background, 2.0 * half),
             self.atlas.icon(l.icon, IconPart::Symbol, 2.0 * half),
@@ -354,6 +372,11 @@ impl<'a> Placer<'a> {
                 continue;
             }
             let centre = (arc[i - 1] + (arc[i] - arc[i - 1]) * t).clamp(width / 2.0, total - width / 2.0);
+            if self.surface.is_some()
+                && self.hides(((id.x as f64 + au as f64 / e) / n, (id.y as f64 + av as f64 / e) / n))
+            {
+                continue;
+            }
             if let Some(quads) = self.along(&screen, &arc, centre, &glyphs, width, px, look, l) {
                 self.out.extend(quads);
                 placed += 1;

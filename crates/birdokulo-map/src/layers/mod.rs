@@ -832,7 +832,7 @@ impl Map {
             }
         }
         out.sort_by(|a, b| a.0.total_cmp(&b.0));
-        out.truncate(crate::MAX_TILES);
+        out.truncate(crate::memory::DEFAULT_MAX_TILES);
         out.into_iter().map(|(_, t)| t).collect()
     }
 

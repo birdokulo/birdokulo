@@ -64,7 +64,7 @@ impl Kind {
     fn properties(self) -> &'static [&'static str] {
         match self {
             Kind::Fill | Kind::Building => &["color", "visible", "min_zoom", "max_zoom"],
-            Kind::Line => &["color", "casing", "width", "casing_width", "visible", "min_zoom", "max_zoom"],
+            Kind::Line => &["color", "casing", "width", "casing_width", "dash", "visible", "min_zoom", "max_zoom"],
             Kind::Label => &["color", "halo", "size", "caps", "visible", "min_zoom", "max_zoom"],
         }
     }
@@ -144,6 +144,9 @@ pub struct Look {
     pub width: Vec<(f32, f32)>,
     /// Casing beyond the line on each side, same stops.
     pub casing_width: Vec<(f32, f32)>,
+    /// Lines: a dash and the gap after it in logical pixels (at integer zoom levels), `[0, 0]` solid. Only the
+    /// line is dashed; its casing stays solid (so a white dashed line on a dark casing draws a railway).
+    pub dash: [f32; 2],
     pub visible: bool,
     /// Shown while `min_zoom <= zoom < max_zoom`.
     pub min_zoom: f32,
@@ -161,6 +164,7 @@ impl Default for Look {
             casing: [0.0, 0.0, 0.0, 1.0],
             width: Vec::new(),
             casing_width: Vec::new(),
+            dash: [0.0, 0.0],
             visible: true,
             min_zoom: 0.0,
             max_zoom: MAX_ZOOM,
@@ -307,6 +311,23 @@ fn stops(v: &Value, path: &str) -> Result<Vec<(f32, f32)>, StyleError> {
     Ok(out)
 }
 
+/// A dash pattern: `[dash, gap]` in logical pixels (each 0–256; both above 0 for dashes, `[0, 0]` or `[]` solid).
+fn dash(v: &Value, path: &str) -> Result<[f32; 2], StyleError> {
+    let Value::Array(items) = v else { return err(path, format!("expected [dash, gap], found {}", v.kind())) };
+    match items.as_slice() {
+        [] => Ok([0.0, 0.0]),
+        [on, off] => {
+            let on = number(on, &format!("{path}[0]"), 0.0, MAX_WIDTH)?;
+            let off = number(off, &format!("{path}[1]"), 0.0, MAX_WIDTH)?;
+            if (on > 0.0) != (off > 0.0) {
+                return err(path, "dash and gap must both be above 0 (or both 0: solid)");
+            }
+            Ok([on, off])
+        }
+        _ => err(path, "expected [dash, gap]"),
+    }
+}
+
 /// Applies one class or group entry to the looks of `classes` (all of kind `kind`).
 fn apply(looks: &mut [Look], classes: &[Class], kind: Kind, entry: &Value, path: &str) -> Result<(), StyleError> {
     for (key, v) in object(entry, path)? {
@@ -317,6 +338,7 @@ fn apply(looks: &mut [Look], classes: &[Class], kind: Kind, entry: &Value, path:
                 "casing",
                 "width",
                 "casing_width",
+                "dash",
                 "halo",
                 "size",
                 "caps",
@@ -340,6 +362,7 @@ fn apply(looks: &mut [Look], classes: &[Class], kind: Kind, entry: &Value, path:
                 "halo" => look.halo = color(v, &p)?,
                 "width" => look.width = stops(v, &p)?,
                 "casing_width" => look.casing_width = stops(v, &p)?,
+                "dash" => look.dash = dash(v, &p)?,
                 "visible" => look.visible = boolean(v, &p)?,
                 "min_zoom" => look.min_zoom = number(v, &p, 0.0, MAX_ZOOM)?,
                 "max_zoom" => look.max_zoom = number(v, &p, 0.0, MAX_ZOOM)?,
@@ -1020,5 +1043,20 @@ mod tests {
             let e = Theme::from_json(&format!(r#"{{"birdokulo_style": 1, "extends": "cigno", {bad}}}"#)).unwrap_err();
             assert!(e.to_string().starts_with(msg), "{e}");
         }
+    }
+
+    #[test]
+    fn dashes() {
+        let t = Theme::builtin("amtlich").unwrap();
+        assert_eq!(t.look(Class::Rail).dash, [8.0, 8.0]);
+        assert_eq!(t.look(Class::Motorway).dash, [0.0, 0.0]);
+        let base = r#""birdokulo_style": 1, "extends": "cigno""#;
+        let parse = |c: &str| Theme::from_json(&format!(r#"{{{base}, "classes": {{{c}}}}}"#));
+        assert_eq!(parse(r#""path": {"dash": [2, 3]}"#).unwrap().look(Class::Path).dash, [2.0, 3.0]);
+        assert_eq!(parse(r#""path": {"dash": []}"#).unwrap().look(Class::Path).dash, [0.0, 0.0]);
+        let e = parse(r#""path": {"dash": [2, 0]}"#).unwrap_err().to_string();
+        assert!(e.contains("classes.path.dash"), "{e}");
+        assert!(parse(r#""path": {"dash": [2]}"#).is_err());
+        assert!(parse(r#""forest": {"dash": [2, 2]}"#).is_err());
     }
 }

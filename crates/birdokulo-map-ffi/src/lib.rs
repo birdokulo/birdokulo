@@ -13,6 +13,8 @@
 //! functions are added (`docs/map.md`, "Using the C ABI directly").
 #![allow(unsafe_code)] // The C ABI needs raw pointers; every use is checked and commented.
 
+pub mod v12;
+
 use std::cell::RefCell;
 use std::ffi::{CString, c_char};
 
@@ -69,6 +71,10 @@ pub struct BirdokuloMap {
     points: Vec<f64>,
     /// What the host layer functions hand out (`layers`).
     layers: layers::Buffers,
+    /// The host's surface the map draws into (`birdokulo_map_new_for_surface`), instead of `target`.
+    surface: Option<v12::SurfaceTarget>,
+    /// The last screenshot (`birdokulo_map_screenshot_png`).
+    png: Vec<u8>,
 }
 
 /// Turns the host's pointer back into the map. `None` for null.
@@ -115,6 +121,8 @@ pub extern "C" fn birdokulo_map_new(width: u32, height: u32, pixel_ratio: f64, m
         meta_error: CString::default(),
         points: Vec::new(),
         layers: layers::Buffers::default(),
+        surface: None,
+        png: Vec::new(),
     }))
 }
 
@@ -197,7 +205,9 @@ pub unsafe extern "C" fn birdokulo_map_attribution_now(map: *mut BirdokuloMap) -
 pub unsafe extern "C" fn birdokulo_map_resize(map: *mut BirdokuloMap, width: u32, height: u32, pixel_ratio: f64) {
     // SAFETY: see `get`.
     let Some(m) = (unsafe { get(map) }) else { return };
-    if m.target.size() != (width.max(1), height.max(1)) {
+    if let Some(s) = m.surface.as_mut() {
+        s.resize(m.map.device(), width, height);
+    } else if m.target.size() != (width.max(1), height.max(1)) {
         m.target = Offscreen::new(m.map.device(), width, height);
     }
     m.map.resize(width, height, pixel_ratio);
@@ -621,6 +631,9 @@ pub unsafe extern "C" fn birdokulo_map_needs_redraw(map: *mut BirdokuloMap) -> i
 pub unsafe extern "C" fn birdokulo_map_render(map: *mut BirdokuloMap) -> *const u8 {
     // SAFETY: see `get`.
     let Some(m) = (unsafe { get(map) }) else { return std::ptr::null() };
+    if m.surface.is_some() {
+        return std::ptr::null();
+    }
     match m.target.render(&mut m.map) {
         Ok(()) => m.target.pixels.as_ptr(),
         Err(_) => std::ptr::null(),
@@ -629,7 +642,8 @@ pub unsafe extern "C" fn birdokulo_map_render(map: *mut BirdokuloMap) -> *const 
 
 /// Statistics of the last frame: 0 = total ms (draw and read back), 1 = CPU ms, 2 = tiles, 3 = draw calls,
 /// 4 = triangles, 5 = labels, 6 = 1 while tiles are being fetched, 7 = GPU ms of an earlier frame (NaN without
-/// timestamp queries).
+/// timestamp queries), 8 = labels left out because buildings or hills hide them, 9 = ms placing labels. For a
+/// surface map, 0 is the CPU time of `birdokulo_map_present` (the GPU works on after it).
 ///
 /// # Safety
 /// `map` as for every function here.
@@ -639,7 +653,7 @@ pub unsafe extern "C" fn birdokulo_map_stat(map: *mut BirdokuloMap, what: u32) -
     let Some(m) = (unsafe { get(map) }) else { return f64::NAN };
     let s = m.map.stats();
     match what {
-        0 => m.target.frame_ms,
+        0 => m.surface.as_ref().map_or(m.target.frame_ms, |s| s.frame_ms),
         1 => s.cpu_ms,
         2 => s.tiles as f64,
         3 => s.draw_calls as f64,
@@ -647,6 +661,8 @@ pub unsafe extern "C" fn birdokulo_map_stat(map: *mut BirdokuloMap, what: u32) -
         5 => s.labels as f64,
         6 => m.map.loading() as u8 as f64,
         7 => s.gpu_ms.unwrap_or(f64::NAN),
+        8 => m.map.occlusion_stats().0 as f64,
+        9 => m.map.occlusion_stats().1,
         _ => f64::NAN,
     }
 }

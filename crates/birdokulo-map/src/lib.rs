@@ -18,17 +18,31 @@ pub mod offscreen;
 pub mod style;
 pub mod text;
 pub mod theme;
+// 0.2.1: embedding and platform features.
+mod capture;
+pub mod context;
+mod dash;
+pub mod memory;
+pub mod motion;
+mod occlusion;
+pub mod png;
 
 use std::collections::HashMap;
 
 pub use birdokulo_map_format as format;
 use birdokulo_map_format::{EXTENT, Source, TileId, TileView, lon_lat_to_world, world_to_lon_lat};
+pub use capture::Capture;
+pub use context::MapContext;
+#[cfg(not(target_arch = "wasm32"))]
+pub use context::block_on;
 pub use error::{MapError, request_device, required_limits};
 pub use gpu::SAMPLE_COUNT;
 use gpu::{Draw, Gpu, GpuTile};
 pub use labels::{LABELS_ALL, LABELS_HOUSE_NUMBERS, LABELS_PLACES, LABELS_POIS, LABELS_ROADS, LABELS_WATER};
 pub use layers::{Anchor, Hit, HitKind, LayerError, LayerKind, LayerStyle, Shape};
+pub use memory::{Limits, MemoryReport};
 pub use meta::TileSetMeta;
+pub use motion::CameraTarget;
 use text::Atlas;
 pub use text::TextVertex;
 pub use theme::{Library, StyleError, Theme};
@@ -45,8 +59,6 @@ pub const DEFAULT_ZOOM_RANGE: (f64, f64) = (2.0, 19.0);
 pub const ZOOM_LIMITS: (f64, f64) = (0.0, 22.0);
 /// Tiles fetched at the same time.
 const MAX_IN_FLIGHT: usize = 12;
-/// Tiles kept on the GPU before the least recently used go.
-const CACHE_TILES: usize = 400;
 const MAX_LABELS: usize = 600;
 
 /// Vertical field of view: the camera is 1.5 viewport heights above the centre (as in other web maps).
@@ -56,8 +68,6 @@ pub const MAX_PITCH: f64 = 60.0;
 /// Buildings grow from nothing between these zoom levels.
 const BUILDINGS_FROM: f64 = 14.8;
 const BUILDINGS_FULL: f64 = 15.3;
-/// Tiles drawn at once, at most (when the map is tilted, far tiles come from lower zoom levels).
-const MAX_TILES: usize = 160;
 
 /// Where the map looks: centre in world coordinates (`0..1`), zoom, pitch (degrees from straight down) and bearing
 /// (degrees clockwise from north: the compass direction at the top of the screen), viewport in physical pixels.
@@ -361,6 +371,17 @@ pub struct Map {
     styles: Library,
     /// The host's own layers and symbols (`layers`).
     host: layers::Host,
+    /// A running flight or fling ([`Map::ease_to`], [`Map::fling`]).
+    motion: motion::Motion,
+    /// Cache and drawing limits ([`Map::set_limits`]).
+    limits: Limits,
+    /// The device's loss and unexpected errors, shared by every map on the device ([`MapContext`]); `fault` keeps
+    /// what went wrong with this map's own frames.
+    device_fault: error::Fault,
+    /// Labels hidden behind buildings and hills are left out ([`Map::set_label_occlusion`]); of the last frame:
+    /// how many, and the milliseconds label placement took with the test.
+    occlusion: bool,
+    occlusion_stats: (u32, f64),
 }
 
 impl std::fmt::Debug for Map {
@@ -396,6 +417,22 @@ impl Map {
         pixel_ratio: f64,
         max_zoom: u8,
     ) -> Map {
+        let fault = error::Fault::watch(&device);
+        Map::new_in(device, queue, format, width, height, pixel_ratio, max_zoom, fault)
+    }
+
+    /// [`Map::new`] on a device whose faults are watched already (by a [`MapContext`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_in(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        pixel_ratio: f64,
+        max_zoom: u8,
+        device_fault: error::Fault,
+    ) -> Map {
         let (x, y) = lon_lat_to_world(10.45, 51.16);
         let camera = Camera {
             x,
@@ -409,7 +446,6 @@ impl Map {
             elevation: 0.0,
             exaggeration: 1.0,
         };
-        let fault = error::Fault::watch(&device);
         Map {
             gpu: Gpu::new(device, queue, format, camera.width, camera.height),
             camera,
@@ -431,10 +467,15 @@ impl Map {
             zoom_range: DEFAULT_ZOOM_RANGE,
             revision: 0,
             two_d: false,
-            fault,
+            fault: error::Fault::default(),
             meta: None,
             styles: Library::default(),
             host: layers::Host::default(),
+            motion: motion::Motion::default(),
+            limits: Limits::default(),
+            device_fault,
+            occlusion: true,
+            occlusion_stats: (0, 0.0),
         }
     }
 
@@ -454,7 +495,7 @@ impl Map {
     /// Why the map cannot draw (any more): its device was lost, or a frame failed. A map with an error draws
     /// nothing; a host creates a new one or falls back to something else ([`MapError::is_permanent`]).
     pub fn error(&self) -> Option<MapError> {
-        self.fault.get()
+        self.fault.get().or_else(|| self.device_fault.get())
     }
 
     /// Records why a frame could not be drawn (for hosts that present the frame themselves).
@@ -468,7 +509,7 @@ impl Map {
 
     /// Whether something changed since the last frame (hosts that draw on demand ask this).
     pub fn needs_redraw(&self) -> bool {
-        self.dirty
+        self.dirty || self.motion.active()
     }
 
     pub fn stats(&self) -> FrameStats {
@@ -498,6 +539,7 @@ impl Map {
     }
 
     pub fn set_view(&mut self, lon: f64, lat: f64, zoom: f64) {
+        self.motion.stop();
         let (x, y) = lon_lat_to_world(lon, lat);
         self.camera.x = x;
         self.camera.y = y;
@@ -528,6 +570,7 @@ impl Map {
     /// edge, at the current pitch and bearing (a tilted view shows the box's near side larger: the box is fitted as
     /// it appears, not as seen from above). The zoom stays within the zoom range; returns the zoom chosen.
     pub fn fit_bounds(&mut self, west: f64, south: f64, east: f64, north: f64, padding: f64) -> f64 {
+        self.motion.stop();
         let (west, east) = (west.min(east), west.max(east));
         let (south, north) = (south.min(north), south.max(north));
         let r = self.camera.pixel_ratio;
@@ -585,6 +628,7 @@ impl Map {
 
     /// Moves the map by logical pixels (the ground under the pointer follows it).
     pub fn pan(&mut self, dx: f64, dy: f64) {
+        self.motion.stop();
         let r = self.camera.pixel_ratio;
         let (cx, cy) = (self.camera.width as f64 / 2.0, self.camera.height as f64 / 2.0);
         if let (Some(a), Some(b)) = (self.camera.to_world(cx, cy), self.camera.to_world(cx - dx * r, cy - dy * r)) {
@@ -596,6 +640,7 @@ impl Map {
 
     /// Zooms by `delta` levels keeping the point under `(x, y)` (logical pixels) where it is.
     pub fn zoom_around(&mut self, delta: f64, x: f64, y: f64) {
+        self.motion.stop();
         let r = self.camera.pixel_ratio;
         let before = self.camera.to_world(x * r, y * r);
         self.camera.zoom = (self.camera.zoom + delta).clamp(self.zoom_range.0, self.zoom_range.1);
@@ -613,6 +658,7 @@ impl Map {
 
     /// Ignored in 2D ([`Map::set_2d`]): the map then looks straight down with north up.
     pub fn set_orientation(&mut self, pitch: f64, bearing: f64) {
+        self.motion.stop();
         if self.two_d {
             return;
         }
@@ -833,7 +879,7 @@ impl Map {
             }
         }
         out.sort_by(|a, b| a.0.total_cmp(&b.0));
-        out.truncate(MAX_TILES);
+        out.truncate(self.limits.max_tiles);
         out.into_iter().map(|(_, t)| t).collect()
     }
 
@@ -902,7 +948,9 @@ impl Map {
     }
 
     fn evict(&mut self) {
-        if self.tiles.len() <= CACHE_TILES {
+        let (count, budget) = (self.limits.cache_tiles, self.limits.cache_bytes);
+        let mut bytes = if budget > 0 { self.tile_bytes() } else { 0 };
+        if self.tiles.len() <= count && bytes <= budget {
             return;
         }
         let mut old: Vec<(u64, TileId)> = self
@@ -916,9 +964,15 @@ impl Map {
             .filter(|(used, _)| *used + 2 < self.frame)
             .collect();
         old.sort();
-        let excess = self.tiles.len() - CACHE_TILES;
-        for (_, id) in old.into_iter().take(excess) {
-            self.tiles.remove(&id);
+        let mut excess = self.tiles.len().saturating_sub(count);
+        for (_, id) in old {
+            if excess == 0 && bytes <= budget {
+                break;
+            }
+            if let Some(Slot::Ready(t)) = self.tiles.remove(&id) {
+                bytes = bytes.saturating_sub(t.bytes);
+            }
+            excess = excess.saturating_sub(1);
         }
     }
 
@@ -959,7 +1013,9 @@ impl Map {
     /// Draws a frame into `target` (a view of a texture of the map's format and size).
     /// Draws nothing once the device is lost ([`Map::error`]).
     pub fn render(&mut self, target: &wgpu::TextureView) -> FrameStats {
-        if self.fault.get().is_some() {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.advance_with_frame(now_ms());
+        if self.error().is_some() {
             self.dirty = false;
             return FrameStats::default();
         }
@@ -1045,7 +1101,8 @@ impl Map {
         stats
     }
 
-    /// Labels of the drawn tiles, most important first, none overlapping another; plus the marker.
+    /// Labels of the drawn tiles, most important first, none overlapping another; plus the marker. Labels hidden
+    /// behind buildings or hills are left out ([`Map::set_label_occlusion`]).
     fn place_labels(
         &mut self,
         tiles: &[TileId],
@@ -1059,7 +1116,19 @@ impl Map {
                 _ => None,
             })
             .collect();
-        let (out, count) = labels::place(
+        let started = now_ms();
+        let buildings = if self.footprints { 0.0 } else { self.building_factor() as f64 };
+        let surface = (self.occlusion && self.camera.pitch > 1.0).then(|| {
+            occlusion::Surface::new(
+                tiles.iter().filter_map(|id| match self.tiles.get(id) {
+                    Some(Slot::Ready(t)) => Some((*id, t.terrain.as_ref(), t.roofs.as_ref())),
+                    _ => None,
+                }),
+                self.camera.exaggeration,
+                buildings,
+            )
+        });
+        let (out, count, hidden) = labels::place(
             &self.camera,
             &self.theme,
             &inputs,
@@ -1068,9 +1137,28 @@ impl Map {
             self.label_mask,
             MAX_LABELS,
             host,
+            surface.as_ref(),
         );
         stats.labels = count;
+        self.occlusion_stats = (hidden, now_ms() - started);
         out
+    }
+
+    /// Labels whose anchor is hidden from the camera by buildings or hills are left out (`true`, the default) or
+    /// drawn anyway.
+    pub fn set_label_occlusion(&mut self, on: bool) {
+        self.occlusion = on;
+        self.dirty = true;
+    }
+
+    pub fn label_occlusion(&self) -> bool {
+        self.occlusion
+    }
+
+    /// Of the last frame: labels left out because something hid them, and the milliseconds placing labels took
+    /// (with the test when it is on).
+    pub fn occlusion_stats(&self) -> (u32, f64) {
+        self.occlusion_stats
     }
 }
 

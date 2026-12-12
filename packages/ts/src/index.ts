@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The birdokulo SDK for the web: the geocoder's client (geocoder.ts) and the map engine – the Rust core (WASM, WebGPU
 // with WebGL 2 as fallback) and a framework-free map class around it. Build the core first: `pnpm wasm`.
-export { BirdokuloMap, type MapOptions, type MapState } from "./map.js";
+export { BirdokuloMap, type CameraTarget, type MapOptions, type MapState, type MemoryReport } from "./map.js";
 export {
   type FeatureId,
   type Hit as LayerHit,

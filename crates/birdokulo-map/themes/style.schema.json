@@ -361,6 +361,16 @@
             "maxItems": 2
           }
         },
+        "dash": {
+          "type": "array",
+          "description": "[dash, gap] in logical pixels (at integer zoom levels): the line is drawn in dashes, its casing stays solid; [] or [0, 0] solid.",
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 256
+          },
+          "maxItems": 2
+        },
         "visible": {
           "type": "boolean"
         },
