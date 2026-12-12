@@ -274,7 +274,7 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
     let labelled = context.is_none();
     // Pass 1: tagged ways and relations.
     let t = Instant::now();
-    let pass1 = blobs(path)?
+    let mut pass1 = blobs(path)?
         .map(|block| {
             let mut out = Pass1::default();
             for element in block.elements() {
@@ -503,21 +503,22 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
     }
     let mut data = Data { places, ids: data_ids, ..Data::default() };
     let mut lines: Vec<(u8, u8, Vec<i64>)> = Vec::new();
-    for (id, class, is_area, min_zoom, refs) in &pass1.ways {
-        if *is_area {
-            let class = Class::from_u8(*class).expect("a fill class");
-            if let Some(points) = resolve(refs) {
+    // Taken, not cloned: the node lists of all ways are one of the largest blocks.
+    for (id, class, is_area, min_zoom, refs) in std::mem::take(&mut pass1.ways) {
+        if is_area {
+            let class = Class::from_u8(class).expect("a fill class");
+            if let Some(points) = resolve(&refs) {
                 let mut area = AreaFeature::new(class, vec![points]);
                 area.max_zoom = max_zoom(area.max_zoom);
                 data.areas.push(area);
             }
         } else {
-            if *class == Class::Coastline as u8
-                && let Some(points) = resolve(refs)
+            if class == Class::Coastline as u8
+                && let Some(points) = resolve(&refs)
             {
-                data.coast.push((*id, points));
+                data.coast.push((id, points));
             }
-            lines.push((*class, *min_zoom, refs.clone()));
+            lines.push((class, min_zoom, refs));
         }
     }
     let member_refs: HashMap<i64, (bool, &Vec<i64>)> = members.iter().map(|(id, m, r)| (*id, (*m, r))).collect();
