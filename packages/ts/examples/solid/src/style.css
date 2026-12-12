@@ -53,3 +53,4 @@ html, body, #root { margin: 0; height: 100%; overflow: hidden; background: var(-
 :root[data-shade="dark"] .search .meta, :root[data-shade="dark"] .stats { color: #9a9893; }
 :root[data-shade="dark"] .attribution { background: rgb(22 24 27 / 0.8); color: #c8c6c0; }
 :root[data-shade="dark"] .themes .error { color: #f2a097; }
+.hits { position: absolute; left: 8px; bottom: 40px; padding: 4px 8px; font-size: 12px; background: #fffd; border-radius: 4px; pointer-events: none; }

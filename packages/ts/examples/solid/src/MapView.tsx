@@ -3,9 +3,10 @@
 // look straight down) and the line of measurements, and takes the first view from the address:
 // `?lon=&lat=&zoom=&pitch=&bearing=`, `?labels=` (label layers), `?terrain=` (exaggeration), `?gl` (WebGL 2),
 // `?archive=<url>` (one archive read with range requests instead of the tile server under /tiles), `?2d` (a flat map
-// with north up, no turning or tilting).
+// with north up, no turning or tilting), `?layers` (host layers: random points and polygons, hit test on click).
 import { BirdokuloMap, MapError } from "@birdokulo/sdk";
 import { createSignal, onCleanup, onMount } from "solid-js";
+import { showHostLayers } from "./hostLayers";
 
 export interface MapHandle {
   showPlace(lon: number, lat: number, zoom: number): void;
@@ -60,6 +61,7 @@ export default function MapView(props: { ref?: (h: MapHandle) => void; onAttribu
       return;
     }
     const m = map;
+    if (params.has("layers")) showHostLayers(m, host, Number(params.get("layers")) || 5000);
     props.ref?.({
       showPlace: (lon, lat, zoom) => m.showPlace(lon, lat, zoom),
       idle: () => m.idle(),
