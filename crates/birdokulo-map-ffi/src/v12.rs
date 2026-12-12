@@ -731,4 +731,51 @@ mod tests {
             send(layer, c"release");
         }
     }
+
+    fn rss_mb() -> f64 {
+        let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output();
+        out.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<f64>().ok()).unwrap_or(f64::NAN)
+            / 1024.0
+    }
+
+    /// What further maps cost: on devices of their own (`BIRDOKULO_SHARED` unset) or on one device shared through a
+    /// context (`BIRDOKULO_SHARED=1`) – time to create one and draw its first frame, and the growth of the process's
+    /// resident memory per map (on Apple's unified memory that includes GPU allocations). Run each mode in a
+    /// process of its own.
+    #[test]
+    #[ignore]
+    fn further_map_cost() {
+        let shared = std::env::var("BIRDOKULO_SHARED").is_ok();
+        let (w, h) = (1200, 800);
+        // SAFETY: live maps and context, used by this thread only.
+        unsafe {
+            let c = if shared { birdokulo_map_context_new() } else { std::ptr::null_mut() };
+            let new = || {
+                if shared { birdokulo_map_new_in(c, w, h, 2.0, 14) } else { crate::birdokulo_map_new(w, h, 2.0, 14) }
+            };
+            let first = new();
+            crate::birdokulo_map_render(first);
+            let before = rss_mb();
+            let mut maps = Vec::new();
+            let mut times = Vec::new();
+            for _ in 0..6 {
+                let t = std::time::Instant::now();
+                let m = new();
+                crate::birdokulo_map_render(m);
+                times.push(t.elapsed().as_secs_f64() * 1000.0);
+                maps.push(m);
+            }
+            eprintln!(
+                "further maps {}: median {:.1} ms to create and draw one, +{:.1} MB resident per map",
+                if shared { "in one context" } else { "on devices of their own" },
+                median(times),
+                (rss_mb() - before) / maps.len() as f64
+            );
+            for m in maps {
+                crate::birdokulo_map_free(m);
+            }
+            crate::birdokulo_map_free(first);
+            birdokulo_map_context_free(c);
+        }
+    }
 }
