@@ -378,8 +378,10 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
   measured 2026-12-11: 1.8 GB.
 - **Index files are built in CI**, not by operators: reading all sources needs far more memory (§ 7.2; Germany
   2026-12-11: 11.7 GB peak) and some sources need an account. A release carries the index files beside the binary.
-- Changing data: stop, swap the file, start (0.4 s for Germany). Running old and new side by side would need twice
-  the memory and is not a goal at the minimum size.
+- Changing data: stop, swap the file, start (0.4 s for Germany) – or, since 0.2.1, swap the file and send `SIGHUP`:
+  the server loads it while the old data answers and swaps them at once; a failed load keeps the old data. That
+  needs the memory of both for a moment ([operation](operation.md#changing-the-data)); without it only a memory map
+  (§ 11).
 - Measured 2026-12-10 on an Apple Silicon laptop (release build), Berlin official + OpenStreetMap Brandenburg:
   `birdokulo build` 26 s, 690 MB peak; intermediate format 115 MB; `birdokulo serve` loads 1,232,435 addresses in 52,352
   streets in 4.6 s and holds 710 MB; answers in 2–19 ms. `birdokulo index` writes a 54 MB index file in 4 s; served
@@ -458,7 +460,8 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
 
 - Official house coordinates of the other states ([sources](sources.md): open in 15 of 16, mostly without postcodes; Bayern only for a fee); the quality field (A/B/C) of HK-DE.
 - Memory-mapping the index file (needs `unsafe` in `birdokulo-store`): not needed for 4 GB as of 2026-12-11; again when
-  the server grows. Why it grows beyond the file: § 9 (2026-12-12).
+  the server grows. Why it grows beyond the file: § 9 (2026-12-12). It would also let a reload on `SIGHUP` (0.2.1)
+  do without twice the memory – a decision for the maintainer.
 - CI build (workflow *Data*, 2026-12-11, not yet run): one job per source keeps each small; the largest is
   OpenStreetMap Germany – 5 GB extract, about 2 GB intermediate format, 1 GB index file. Whether a hosted runner's memory
   and disk suffice is checked on the first run (OPEN); how sources that need an account (Brandenburg via GEOBROKER) or

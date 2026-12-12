@@ -405,8 +405,8 @@ pub struct DataView {
 /// addresses per state and source. The first call after a start reads every address (about a second for Germany).
 #[utoipa::path(get, path = "/api/v1/data", responses((status = 200, body = DataView)))]
 async fn data(State(workspace): State<Shared>) -> Json<DataView> {
-    let info = workspace.data();
-    let coverage = workspace.coverage();
+    let (info, coverage) = workspace.data_and_coverage();
+    let coverage = &coverage;
     let mut per_source: BTreeMap<String, usize> = BTreeMap::new();
     for state in &coverage.states {
         for (source, n) in &state.sources {
@@ -508,6 +508,10 @@ async fn no_web() -> ApiError {
 /// The router: the API under `/api/v1`, endpoints shaped like Photon's at `/api` and `/reverse`, and – with `web` –
 /// the web app around them.
 pub fn router(workspace: Workspace, web: bool) -> Router {
+    shared_router(Arc::new(workspace), web)
+}
+
+fn shared_router(workspace: Shared, web: bool) -> Router {
     let api = Router::new()
         .route("/openapi.json", get(openapi_json))
         .route("/search", get(search))
@@ -524,20 +528,46 @@ pub fn router(workspace: Workspace, web: bool) -> Router {
         .route("/reverse", get(photon::reverse))
         .route("/reverse/", get(photon::reverse));
     let router = if web { router.fallback(web_app) } else { router.fallback(no_web) };
-    router.with_state(Arc::new(workspace))
+    router.with_state(workspace)
 }
 
 /// Serves a workspace at `address` until interrupted or terminated (SIGTERM, as a service manager stops it); `ready`
-/// is told the address. Without `web`, the API alone.
+/// is told the address. Without `web`, the API alone. On Unix, SIGHUP loads the data files again while the old data
+/// serves, and swaps them once loaded; if loading fails, the old data stays (docs/operation.md).
 pub async fn serve(
     workspace: Workspace,
     address: SocketAddr,
     web: bool,
     ready: impl FnOnce(SocketAddr),
 ) -> std::io::Result<()> {
+    let workspace = Arc::new(workspace);
     let listener = tokio::net::TcpListener::bind(address).await?;
     ready(listener.local_addr()?);
-    axum::serve(listener, router(workspace, web)).with_graceful_shutdown(stopped()).await
+    #[cfg(unix)]
+    tokio::spawn(reload_on_hangup(workspace.clone()));
+    axum::serve(listener, shared_router(workspace, web)).with_graceful_shutdown(stopped()).await
+}
+
+/// Loads the data again on every SIGHUP, one load at a time, and says on stderr what came of it – the files, never a
+/// query.
+#[cfg(unix)]
+async fn reload_on_hangup(workspace: Shared) {
+    let Ok(mut hangup) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) else { return };
+    while hangup.recv().await.is_some() {
+        let started = std::time::Instant::now();
+        let workspace = workspace.clone();
+        match tokio::task::spawn_blocking(move || workspace.reload()).await {
+            Ok(Ok(info)) => eprintln!(
+                "birdokulo: reloaded – {} addresses in {} streets, {} named places, in {:.1?}",
+                info.size.1,
+                info.size.0,
+                info.names,
+                started.elapsed()
+            ),
+            Ok(Err(e)) => eprintln!("birdokulo: reload failed, the old data stays: {e}"),
+            Err(e) => eprintln!("birdokulo: reload failed, the old data stays: {e}"),
+        }
+    }
 }
 
 /// Until Ctrl-C, or on Unix SIGTERM.

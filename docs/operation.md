@@ -58,7 +58,8 @@ server {
 ## Service manager
 
 birdokulo needs no root and writes nothing: it reads its index files and listens (checked 2026-12-12 with a
-read-only index file and a read-only working directory). It stops on SIGTERM and Ctrl-C. A systemd unit that says
+read-only index file and a read-only working directory). It stops on SIGTERM and Ctrl-C, and loads its data again on
+SIGHUP (below). A systemd unit that says
 so – **OPEN: written from the systemd documentation, not yet run on a Linux host**:
 
 ```ini
@@ -69,6 +70,7 @@ After=network.target
 
 [Service]
 ExecStart=/usr/local/bin/birdokulo serve --data /var/lib/birdokulo/de.birdokulo --no-web
+ExecReload=/bin/kill -HUP $MAINPID
 DynamicUser=yes
 ReadOnlyPaths=/var/lib/birdokulo
 ProtectSystem=strict
@@ -84,11 +86,28 @@ WantedBy=multi-user.target
 
 ## Changing the data
 
-A new index file replaces the old one while the server is stopped – running old and new side by side would need
-twice the memory ([spec § 9](spec.md#9-operation)):
+**Without a pause (0.2.1, Unix):** move the new index file over the old one and send the server `SIGHUP`. It loads
+the files given with `--data` again while the old data answers, then swaps them at once; a query that started before
+keeps the data it started with. If loading fails – a damaged file, one of another layout – the old data stays and
+stderr says why (`birdokulo: reload failed, the old data stays: …`); after a reload it says
+`birdokulo: reloaded – … addresses …`. `GET /api/v1/data` then shows the new files, the date of each source's data and
+what they cover.
+
+```sh
+mv de.birdokulo.new /var/lib/birdokulo/de.birdokulo    # on the same file system: no reader sees half a file
+systemctl reload birdokulo                             # with ExecReload=/bin/kill -HUP $MAINPID in the unit
+```
+
+**Memory is doubled for a moment:** while the new file is read, the old one is still in memory, and queries that
+started on the old data hold it until they end – for Germany about 1 GB more for about a second (measured below). Leave
+that room under `MemoryMax`. Without it – a memory map of the index file would let the operating system share the
+pages instead – birdokulo would need `unsafe` code in `birdokulo-store`, which the workspace forbids: **OPEN**, a
+decision for the maintainer ([spec § 11](spec.md#11-open)).
+
+**With a pause**, where the memory does not allow twice the index:
 
 1. stop the server;
-2. move the new file over the old one (`mv` on the same file system, so no reader sees half a file);
+2. move the new file over the old one;
 3. start the server;
 4. wait until `GET /api/v1/health` answers – it listens only once the data is loaded; for Germany 0.45 s from start
    to the first answer (2026-12-12).
@@ -100,9 +119,7 @@ systemctl start birdokulo
 until curl -fs http://127.0.0.1:18095/api/v1/health; do sleep 0.2; done
 ```
 
-Behind a reverse proxy, requests in that half second get an error from the proxy; where the memory allows twice the
-index, a second server on another port can answer meanwhile. `GET /api/v1/data` then shows the new files, the
-date of each source's data and what they cover.
+Behind a reverse proxy, requests in that half second get an error from the proxy.
 
 ## Memory
 
