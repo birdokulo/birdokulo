@@ -16,6 +16,11 @@ cargo install birdokulo            # the geocoder: command line, terminal interf
 cargo install birdokulo-map-prep   # the map's tiles: prepare, pack, serve
 ```
 
+Ready-to-run programs for macOS (Apple Silicon), Windows (x64) and Linux (x64, arm64; static) are attached to every
+[release](https://github.com/birdokulo/birdokulo/releases) – with `SHA256SUMS` – and `cargo binstall birdokulo`
+fetches them for you. For apps: `flutter pub add birdokulo_sdk` and `npm install @birdokulo/sdk` – the geocoder's
+client and the map.
+
 Rust 1.99 or later. Then load data and serve it – the sources and where to get them are in
 [the specification](docs/spec.md#71-sources):
 
@@ -30,7 +35,7 @@ birdokulo tui --data bb-be.birdokulo         # or search in the terminal
 |---|---|
 | [crates/](crates/) | the Rust core: `birdokulo-core` (the domain), `-store`, `-service` (the one layer every interface uses), `-http` (HTTP/JSON), `-tui` (terminal), `birdokulo` (the command line) |
 | [crates/](crates/) `birdokulo-map*` | the map engine: tile format, preparation and tile server, the wgpu renderer, its C ABI and WebAssembly binding – [docs/map.md](docs/map.md) |
-| [packages/](packages/) | the map for apps: the Flutter package `birdokulo_sdk` and the TypeScript SDK `@birdokulo/sdk`, each with its example |
+| [packages/](packages/) | the SDKs for apps – the geocoder's client and the map: the Flutter package `birdokulo_sdk` and the TypeScript SDK `@birdokulo/sdk`, each with its example |
 | [web/](web/) | the web app – Svelte and TypeScript, embedded into the binary |
 | [api/](api/) | the API description in OpenAPI, generated from the code |
 | [docs/](docs/) | the documentation site – Jekyll, published by GitHub Actions |

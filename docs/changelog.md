@@ -13,6 +13,8 @@ its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the cod
 - `birdo` – Esperanto for bird – the short alias of `birdokulo`: `cargo install birdokulo` installs both.
 - The SDKs search: `Geocoder` in `birdokulo_sdk` (Flutter) and `@birdokulo/sdk` (web), the client of a birdokulo
   geocoder – typed results, the server's message on errors. The examples use it.
+- Ready-to-run programs at every release: `birdokulo` (with `birdo`) and `birdokulo-map-prep` for macOS arm64,
+  Windows x64 and Linux x64/arm64 (static, musl), with `SHA256SUMS`; `cargo binstall` finds them.
 
 ## [0.1.1] – 2026-12-12
 

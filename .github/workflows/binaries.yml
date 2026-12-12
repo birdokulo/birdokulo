@@ -1,0 +1,97 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Ready-to-run programs: `birdokulo` (with its alias `birdo`, the web app built in) and `birdokulo-map-prep`, one
+# archive per crate and platform – `<crate>-<version>-<target>.tar.gz`, `.zip` on Windows – as cargo-binstall finds them
+# (package.metadata.binstall of both crates). Linux builds are static (musl): they run on any distribution. Called by
+# ci.yml (every platform builds before a release, version `dev`) and release.yml (which attaches them). Platforms as
+# falkOSS builds them: macOS arm64, Windows x64, Linux x64 and arm64.
+name: Programs
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The version in the archives' names (the release's, or `dev`).
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, runner: macos-latest, ext: "" }
+          - { target: x86_64-pc-windows-msvc, runner: windows-latest, ext: .exe }
+          - { target: x86_64-unknown-linux-musl, runner: ubuntu-latest, ext: "" }
+          - { target: aarch64-unknown-linux-musl, runner: ubuntu-24.04-arm, ext: "" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # birdokulo-http embeds the web app's build (crates/birdokulo-http/web/).
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+      - name: Web app – build
+        working-directory: web
+        shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          test -f ../crates/birdokulo-http/web/index.html
+      - name: Rust toolchain from rust-toolchain.toml, with the target
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          key: binaries-${{ matrix.target }}
+      - name: Build
+        shell: bash
+        run: cargo build --release --locked -p birdokulo -p birdokulo-map-prep --target ${{ matrix.target }}
+      # Each archive: one folder named like the archive, with the programs, the README and the licence.
+      - name: Archives
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          TARGET: ${{ matrix.target }}
+          EXT: ${{ matrix.ext }}
+        run: |
+          set -euo pipefail
+          bin="target/$TARGET/release"
+          mkdir -p out
+          pack() { # crate, programs…
+            local crate="$1"; shift
+            local dir="$crate-$VERSION-$TARGET"
+            mkdir -p "$dir"
+            for p in "$@"; do cp "$bin/$p$EXT" "$dir/"; done
+            cp "crates/$crate/README.md" "$dir/README.md"
+            cp LICENSES/AGPL-3.0-or-later.txt "$dir/LICENSE"
+            if [ "$RUNNER_OS" = Windows ]; then
+              7z a -tzip "out/$dir.zip" "$dir" >/dev/null
+            else
+              tar -czf "out/$dir.tar.gz" "$dir"
+            fi
+            # Smoke test: the program starts and knows its version.
+            "$dir/$1$EXT" --version
+          }
+          pack birdokulo birdokulo birdo
+          pack birdokulo-map-prep birdokulo-map-prep
+          ls -l out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programs-${{ matrix.target }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: error

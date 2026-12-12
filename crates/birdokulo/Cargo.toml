@@ -14,6 +14,16 @@ default-run = "birdokulo"
 keywords = ["geocoding", "geocoder", "address", "openstreetmap", "cli"]
 categories = ["science::geo", "command-line-utilities"]
 
+# cargo binstall birdokulo: the release's ready-to-run programs (.github/workflows/binaries.yml) – macOS arm64, Windows
+# x64, Linux x64 and arm64 (static, musl); anywhere else it builds from source.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ version }-{ target }{ archive-suffix }"
+bin-dir = "{ name }-{ version }-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
+
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true

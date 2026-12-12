@@ -9,6 +9,8 @@ A [falkOSS](https://falkoss.org) project: everything included, no telemetry.
 cargo install birdokulo
 ```
 
+Or ready to run, from the release: `cargo binstall birdokulo` (macOS arm64, Windows x64, Linux x64/arm64).
+
 It installs `birdokulo` and its short alias `birdo` (Esperanto for bird) – the same command line.
 
 Documentation: https://birdokulo.github.io/birdokulo/ · Source: https://github.com/birdokulo/birdokulo ·

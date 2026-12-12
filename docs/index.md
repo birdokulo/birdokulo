@@ -19,6 +19,11 @@ cargo install birdokulo            # the geocoder: command line, terminal interf
 cargo install birdokulo-map-prep   # the map's tiles: prepare, pack, serve
 ```
 
+Ready-to-run programs for macOS (Apple Silicon), Windows (x64) and Linux (x64, arm64; static) are attached to every
+[release](https://github.com/birdokulo/birdokulo/releases) – with `SHA256SUMS` – and `cargo binstall birdokulo`
+fetches them for you. For apps: `flutter pub add birdokulo_sdk` and `npm install @birdokulo/sdk` – the geocoder's
+client and the map.
+
 ```sh
 birdokulo build --hk adressen-be.txt --osm brandenburg-latest.osm.pbf --out bb-be.csv
 birdokulo index --data bb-be.csv --out bb-be.birdokulo

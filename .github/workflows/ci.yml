@@ -75,3 +75,8 @@ jobs:
     uses: falkoss/starterpack/.github/workflows/reuse.yml@e87c505ba17066f3b7b6180c8a2890358d86904f
   sign-off:
     uses: falkoss/starterpack/.github/workflows/dco.yml@e87c505ba17066f3b7b6180c8a2890358d86904f
+  # The ready-to-run programs for every platform – as the release builds them.
+  programs:
+    uses: ./.github/workflows/binaries.yml
+    with:
+      version: dev
