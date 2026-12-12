@@ -82,6 +82,8 @@ async fn options_fields_health_and_data() {
     assert_eq!(data.files[0].name, "musterstadt.csv");
     assert!(data.sources.iter().any(|s| s.id == "osm" && s.attribution.is_some() && s.addresses > 0));
     assert_eq!(data.coverage.iter().map(|s| s.addresses).sum::<usize>(), data.addresses);
+    assert!(data.coverage.iter().all(|s| (s.kind == StateKindView::Official) == (s.official > 0)));
+    assert!(body.contains(r#""kind":"#), "{body}");
 }
 
 #[tokio::test]

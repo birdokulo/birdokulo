@@ -231,10 +231,17 @@ export interface components {
             /** @description Its code: `osm`, or the official source (`be`, `bb`, …). */
             id: string;
         };
+        /**
+         * @description Where the addresses of a state come from (docs/data.md, "What is delivered, per state").
+         * @enum {string}
+         */
+        StateKindView: "official" | "osm";
         /** @description What the data covers in one state. */
         StateView: {
             /** @description Its addresses. */
             addresses: number;
+            /** @description Whether the state's official data is loaded, or OpenStreetMap only. */
+            kind: components["schemas"]["StateKindView"];
             /** @description Of them, those with an official coordinate. */
             official: number;
             /** @description Its addresses per source; an address from two sources counts for each. */

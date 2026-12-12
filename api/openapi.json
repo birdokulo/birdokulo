@@ -676,10 +676,19 @@
           }
         }
       },
+      "StateKindView": {
+        "type": "string",
+        "description": "Where the addresses of a state come from (docs/data.md, \"What is delivered, per state\").",
+        "enum": [
+          "official",
+          "osm"
+        ]
+      },
       "StateView": {
         "type": "object",
         "description": "What the data covers in one state.",
         "required": [
+          "kind",
           "addresses",
           "official",
           "sources"
@@ -689,6 +698,10 @@
             "type": "integer",
             "description": "Its addresses.",
             "minimum": 0
+          },
+          "kind": {
+            "$ref": "#/components/schemas/StateKindView",
+            "description": "Whether the state's official data is loaded, or OpenStreetMap only."
           },
           "official": {
             "type": "integer",

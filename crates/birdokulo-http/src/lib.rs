@@ -38,7 +38,8 @@ use birdokulo_service::{AppError, Options, Quality, Query as Asked, Structured, 
         DataView,
         FileView,
         SourceView,
-        StateView
+        StateView,
+        StateKindView
     ))
 )]
 pub struct ApiDoc;
@@ -369,11 +370,24 @@ pub struct SourceView {
     pub addresses: usize,
 }
 
+/// Where the addresses of a state come from (docs/data.md, "What is delivered, per state").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StateKindView {
+    /// The state's official house coordinates are loaded, OpenStreetMap beside them: an address the state knows has
+    /// its official coordinate.
+    Official,
+    /// OpenStreetMap only: no official data of this state is loaded – `quality` then says what OpenStreetMap has.
+    Osm,
+}
+
 /// What the data covers in one state.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct StateView {
     /// The state as an ISO 3166-2 code; none for addresses without a municipality key.
     pub state: Option<String>,
+    /// Whether the state's official data is loaded, or OpenStreetMap only.
+    pub kind: StateKindView,
     /// Its addresses.
     pub addresses: usize,
     /// Of them, those with an official coordinate.
@@ -446,6 +460,7 @@ async fn data(State(workspace): State<Shared>) -> Json<DataView> {
             .iter()
             .map(|s| StateView {
                 state: s.state.clone(),
+                kind: if s.official > 0 { StateKindView::Official } else { StateKindView::Osm },
                 addresses: s.addresses,
                 official: s.official,
                 sources: s.sources.clone(),
