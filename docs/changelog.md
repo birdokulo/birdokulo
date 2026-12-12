@@ -8,6 +8,61 @@ nav_order: 10
 What changed from release to release – newest first. A release (`.github/workflows/release.yml`) takes its notes from
 its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the code has (`scripts/release-version.py`).
 
+## [0.2.0] – 2026-12-12
+
+The geocoder can replace a hosted one, and the map can be built into apps of others.
+
+Geocoder:
+
+- Search as you type: `complete=true` completes the start of a street or place, and after a house number the start
+  of a postcode (spec § 5.5). The web app and the terminal interface use it.
+- A structured search, `/api/v1/search/structured`: street, house number, postcode and place as fields.
+- `lat`/`lon` rank the closer of equally good answers first – the Bismarckstraße near you –, `bbox` keeps answers
+  inside a box.
+- Results name the municipality's official key (`municipality_key`), the state (`DE-BE`) and the country (`DE`).
+- `/api/v1/health` for a proxy or service manager, `/api/v1/data` with the version, the files, each source's date,
+  attribution and addresses, and what the data covers per state.
+- `serve --listen` (another address than 127.0.0.1), `--no-web` (the API alone), `--threads` (default: the
+  processors, at most 4); it stops on SIGTERM too.
+- Less memory: under 1.7 GB for Germany after some thousand queries, instead of 2.1 GB – why it grows at all is
+  explained in spec § 9.
+- The index file has layout 2, with the municipality key and the date of each source's data
+  (`birdokulo index --date osm=YYYY-MM-DD`). 0.2 reads index files of 0.1; **0.1 does not read those of 0.2.**
+- Both SDKs' `Geocoder` follow: `complete`, a point and a box, `searchStructured`, `health()`, `data()`, the new
+  fields.
+
+Map:
+
+- Project and unproject many points at once (logical pixels, at the ground's height; NaN behind the camera), with a
+  view revision that grows with every change of the view – `viewchange` in the TypeScript SDK, `onViewChange` and
+  `viewChanges` in Flutter.
+- `fitBounds` (with padding, at any pitch and bearing) and a zoom range of one's own (0 to 22; default 2 to 19).
+- A 2D mode – footprints, flat terrain, north up; the SDKs leave out turning and tilting.
+- Errors as values – no adapter, limits too small, no device, device lost, frame: C ABI codes with
+  `birdokulo_map_error`, `BirdokuloMapError` in WASM, `MapError` in the TypeScript SDK and in Flutter.
+- C ABI 1.1 with `birdokulo_map_abi_version()`; the header is the public interface. Releases carry it beside the
+  native libraries, and `SHA256SUMS` covers every asset (`docs/map.md`, "Using the C ABI directly").
+- The attribution as data – every source with id, licence and link (`sources()` in every binding).
+- `meta.json` from `birdokulo-map-prep` names the data's date and its sources as objects; the engine reads them
+  (`dataDate`, `metaSources`). `birdokulo-map-prep build --lang de` labels with `name:de` where there is one.
+- Styles may extend styles of one's own (`addStyle`) and name a light and dark pair (`setAppearance`); cigno and
+  korvo are one.
+- The tile format's version range is explicit: from the next format change on, the engine reads N and N-1; errors
+  name the range.
+- The TypeScript SDK runs under a strict Content Security Policy (`script-src 'self' 'wasm-unsafe-eval'`), with a
+  test page checked in CI.
+
+Project:
+
+- `docs/operation.md`: listening for others behind a reverse proxy, a service unit, changing data, memory,
+  logs. `docs/stability.md`: what is public, the rules before 1.0, the release rhythm.
+- The data workflow writes the date of each source's data into its index file and the release notes.
+
+Breaking:
+
+- Flutter: `MapView.onError` now gets a `MapError` for the map itself; tile errors moved to `onTileError`.
+- `MapEngine.create` (Flutter) throws `MapError` and refuses a native library of another ABI major or an older minor.
+
 ## [0.1.2] – 2026-12-12
 
 - `birdo` – Esperanto for bird – the short alias of `birdokulo`: `cargo install birdokulo` installs both.

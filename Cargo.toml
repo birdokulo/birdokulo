@@ -4,7 +4,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 license = "AGPL-3.0-or-later"
@@ -13,14 +13,14 @@ homepage = "https://birdokulo.github.io/birdokulo/"
 
 # Exact versions, each the newest that is at least 14 days old (scripts/check-age.py).
 [workspace.dependencies]
-birdokulo-http = { path = "crates/birdokulo-http", version = "0.1.2" }
-birdokulo-service = { path = "crates/birdokulo-service", version = "0.1.2" }
-birdokulo-core = { path = "crates/birdokulo-core", version = "0.1.2" }
-birdokulo-map = { path = "crates/birdokulo-map", version = "0.1.2" }
-birdokulo-map-format = { path = "crates/birdokulo-map-format", version = "0.1.2" }
-birdokulo-sources = { path = "crates/birdokulo-sources", version = "0.1.2" }
-birdokulo-store = { path = "crates/birdokulo-store", version = "0.1.2" }
-birdokulo-tui = { path = "crates/birdokulo-tui", version = "0.1.2" }
+birdokulo-http = { path = "crates/birdokulo-http", version = "0.2.0" }
+birdokulo-service = { path = "crates/birdokulo-service", version = "0.2.0" }
+birdokulo-core = { path = "crates/birdokulo-core", version = "0.2.0" }
+birdokulo-map = { path = "crates/birdokulo-map", version = "0.2.0" }
+birdokulo-map-format = { path = "crates/birdokulo-map-format", version = "0.2.0" }
+birdokulo-sources = { path = "crates/birdokulo-sources", version = "0.2.0" }
+birdokulo-store = { path = "crates/birdokulo-store", version = "0.2.0" }
+birdokulo-tui = { path = "crates/birdokulo-tui", version = "0.2.0" }
 anyhow = "=1.0.105"
 axum = "=0.8.9"
 clap = { version = "=4.6.10", features = ["derive"] }
