@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/birdokulo/birdokulo"
+publish = false
+
+# Exact versions, each the newest that is at least 14 days old (scripts/check-age.py).
+[workspace.dependencies]
+birdokulo-http = { path = "crates/birdokulo-http" }
+birdokulo-service = { path = "crates/birdokulo-service" }
+birdokulo-core = { path = "crates/birdokulo-core" }
+birdokulo-map = { path = "crates/birdokulo-map" }
+birdokulo-map-format = { path = "crates/birdokulo-map-format" }
+birdokulo-sources = { path = "crates/birdokulo-sources" }
+birdokulo-store = { path = "crates/birdokulo-store" }
+birdokulo-tui = { path = "crates/birdokulo-tui" }
+anyhow = "=1.0.105"
+axum = "=0.8.9"
+clap = { version = "=4.6.10", features = ["derive"] }
+fst = { version = "=0.4.7", features = ["levenshtein"] }
+http-body-util = "=0.1.5"
+osmpbf = "=0.3.8"
+ratatui = "=0.30.2"
+rust-embed = { version = "=8.13.0", features = ["mime-guess"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.157"
+thiserror = "=2.0.21"
+tokio = { version = "=1.53.3", features = ["rt-multi-thread", "macros", "net", "signal"] }
+tower = { version = "=0.5.3", features = ["util"] }
+utoipa = { version = "=6.0.0", features = ["axum_extras"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# The map engine for the web (packages/ts/scripts/build-wasm.sh): small and fast to load.
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
+debug = false
+lto = true
+codegen-units = 1

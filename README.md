@@ -1,0 +1,83 @@
+# birdokulo
+
+**Free, self-hosted geocoding – official address data and OpenStreetMap, in Rust.** A [falkOSS](https://falkoss.org) project.
+
+<!-- OPEN: what it is, for whom, how to try it. -->
+birdokulo is at its beginning: a prototype of forward geocoding – house numbers as a type of their own (blocks like
+`7-9`, lists like `72 & 74`), German spellings, official data and OpenStreetMap as separate layers. The design is in
+the [specification](docs/spec.md) (draft).
+The documentation is at [birdokulo.dev](https://birdokulo.dev).
+
+| Path | What |
+|---|---|
+| [crates/](crates/) | the Rust core: `birdokulo-core` (the domain), `-store`, `-service` (the one layer every interface uses), `-http` (HTTP/JSON), `-tui` (terminal), `birdokulo` (the command line) |
+| [crates/](crates/) `birdokulo-map*` | the map engine: tile format, preparation and tile server, the wgpu renderer, its C ABI and WebAssembly binding – [docs/map.md](docs/map.md) |
+| [packages/](packages/) | the map for apps: the Flutter package `birdokulo_sdk` and the TypeScript SDK `@birdokulo/sdk`, each with its example |
+| [web/](web/) | the web app – Svelte and TypeScript, embedded into the binary |
+| [api/](api/) | the API description in OpenAPI, generated from the code |
+| [docs/](docs/) | the documentation site – Jekyll, published by GitHub Actions |
+
+The brand kit lives in its own repository, [birdokulo/brand](https://github.com/birdokulo/brand).
+
+## Try it
+
+```sh
+(cd web && pnpm install && pnpm build)   # the web app the binary embeds
+cargo run -p birdokulo -- search "Musterstraße 7-9 Musterstadt" --data tests/fixtures/musterstadt.csv
+cargo run -p birdokulo -- tui --data tests/fixtures/musterstadt.csv     # search as you type
+cargo run -p birdokulo -- serve --data tests/fixtures/musterstadt.csv   # the API and the web app on http://127.0.0.1:18095
+```
+
+With real data – the sources and their licences are in [the specification](docs/spec.md#71-sources):
+
+```sh
+cargo run --release -p birdokulo -- build --hk adressen-be.txt --osm brandenburg-latest.osm.pbf --out bb-be.csv
+cargo run --release -p birdokulo -- index --data bb-be.csv --out bb-be.birdokulo
+cargo run --release -p birdokulo -- serve --data bb-be.birdokulo
+scripts/compare.py tests/corpus/bb-be.txt --check   # the expected answers
+scripts/compare.py tests/corpus/bb-be.txt           # against Photon and Nominatim, once a second
+```
+
+## The map
+
+birdokulo draws its own map: vector tiles prepared from OpenStreetMap, the states' 3D buildings (LoD2) and an
+elevation model, drawn on the client's GPU – natively through Flutter and in the browser through WebAssembly, with no
+third-party tile server. A prototype; how to prepare the tiles and run the examples, the tile format, the themes and
+the measurements: [docs/map.md](docs/map.md).
+
+```sh
+cargo run --release -p birdokulo-map-prep -- build --input germany-latest.osm.pbf --out de && \
+  cargo run --release -p birdokulo-map-prep -- pack --dir de --out de.bmap
+cargo run --release -p birdokulo-map-prep -- serve --archive de.bmap --port 18098   # then an example, docs/map.md
+```
+
+## The name
+
+```
+birdo  (Esperanto: bird)
+okulo  (Esperanto: eye)
+birdokulo – a bird's eye
+```
+
+*birdokulo* is Esperanto: *birdo* (bird) and *okulo* (eye) – a bird's eye, the view from above that sees every street and every house. Say *bir-do-KU-lo*. On the command line it is `birdokulo`, with `birdo` – Esperanto for bird – as a short alias.
+
+> **OPEN:** the compound *birdokulo* is not yet confirmed by a dictionary (PIV) or a speaker of Esperanto. Do not publish this section until it is.
+
+## Principles
+
+- **Everything included** – one edition, every feature free; no paid tiers, licence keys or unlocks.
+- **No telemetry** – only connections that are technically needed or that users start themselves.
+- **In the open** – issues, plans, reviews and decisions happen in public.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Every commit is signed off under the
+[Developer Certificate of Origin](https://developercertificate.org) (`git commit -s`); there is no CLA.
+
+## Licence
+
+[AGPL-3.0-or-later](LICENSES/AGPL-3.0-or-later.txt), an SPDX header in every source file ([REUSE](https://reuse.software)). The
+copies of the brand's artwork are under [CC BY-ND 4.0](LICENSES/CC-BY-ND-4.0.txt); the brand (name, logo, marks)
+itself is not covered by any licence.
+
+© 2026 falkOSS – Falcon Lake Open Source Software gUG (haftungsbeschränkt) i. G. and the birdokulo contributors

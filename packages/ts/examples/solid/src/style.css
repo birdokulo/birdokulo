@@ -1,0 +1,55 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* System fonts only – nothing is loaded from elsewhere. */
+:root {
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  color: #222;
+}
+html, body, #root { margin: 0; height: 100%; overflow: hidden; background: var(--map-background, #f3f1ec); }
+.map { position: absolute; inset: 0; touch-action: none; cursor: grab; }
+.map:active { cursor: grabbing; }
+.map canvas { width: 100%; height: 100%; display: block; }
+.search {
+  position: absolute; top: 12px; left: 12px; width: min(380px, calc(100vw - 24px));
+  background: #fff; border-radius: 8px; box-shadow: 0 2px 8px rgb(0 0 0 / 0.18); overflow: hidden;
+}
+.search input {
+  width: 100%; box-sizing: border-box; border: 0; padding: 14px 16px; font: inherit; font-size: 16px; outline: none;
+}
+.search ul { list-style: none; margin: 0; padding: 0; border-top: 1px solid #eee; }
+.search li button {
+  display: block; width: 100%; text-align: left; border: 0; background: none; padding: 9px 16px; font: inherit;
+  cursor: pointer;
+}
+.search li button:hover, .search li button.active { background: #eef3f7; }
+.search .label { font-size: 14px; }
+.search .meta { font-size: 12px; color: #666; }
+.search .error { padding: 8px 16px 12px; color: #b3261e; font-size: 13px; }
+.attribution {
+  position: absolute; right: 0; bottom: 0; background: rgb(255 255 255 / 0.8); font-size: 11px; padding: 2px 6px;
+}
+.controls { position: absolute; right: 12px; top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.controls button {
+  width: 36px; height: 36px; border: 0; border-radius: 8px; background: #fff; box-shadow: 0 2px 8px rgb(0 0 0 / 0.18);
+  font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.stats { position: absolute; left: 8px; bottom: 24px; font-size: 10px; color: #555; pointer-events: none; }
+.themes { position: absolute; right: 56px; top: 12px; max-width: min(320px, calc(100vw - 80px)); }
+.themes select {
+  height: 36px; border: 0; border-radius: 8px; padding: 0 10px; background: #fff; color: inherit; font: inherit;
+  font-size: 13px; box-shadow: 0 2px 8px rgb(0 0 0 / 0.18); cursor: pointer;
+}
+.themes .error {
+  margin-top: 6px; padding: 6px 10px; border-radius: 8px; background: #fff; color: #b3261e; font-size: 12px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.18); overflow-wrap: anywhere;
+}
+/* Controls on a dark theme: dark surfaces, light text (no glow, no gradients). */
+:root[data-shade="dark"] { color: #e2e0da; }
+:root[data-shade="dark"] .search, :root[data-shade="dark"] .controls button, :root[data-shade="dark"] .themes select,
+:root[data-shade="dark"] .themes .error { background: #24272b; color: #e2e0da; box-shadow: 0 2px 8px rgb(0 0 0 / 0.5); }
+:root[data-shade="dark"] .search input { background: transparent; color: inherit; }
+:root[data-shade="dark"] .search ul { border-top-color: #33363b; }
+:root[data-shade="dark"] .search li button { color: inherit; }
+:root[data-shade="dark"] .search li button:hover, :root[data-shade="dark"] .search li button.active { background: #30343a; }
+:root[data-shade="dark"] .search .meta, :root[data-shade="dark"] .stats { color: #9a9893; }
+:root[data-shade="dark"] .attribution { background: rgb(22 24 27 / 0.8); color: #c8c6c0; }
+:root[data-shade="dark"] .themes .error { color: #f2a097; }

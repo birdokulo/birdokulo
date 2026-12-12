@@ -1,0 +1,22 @@
+{
+  "name": "@birdokulo/sdk",
+  "description": "The birdokulo SDK for the web, for now the map: vector tiles and 3D buildings drawn with WebGPU or WebGL 2, from Rust via WebAssembly",
+  "private": true,
+  "version": "0.0.0",
+  "license": "MIT",
+  "type": "module",
+  "repository": { "type": "git", "url": "https://github.com/birdokulo/birdokulo.git", "directory": "packages/ts" },
+  "engines": {
+    "node": ">=26"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "wasm": "sh scripts/build-wasm.sh",
+    "check": "tsc --noEmit -p tsconfig.json && pnpm -r check"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  }
+}

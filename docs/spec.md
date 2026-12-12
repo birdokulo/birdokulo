@@ -1,0 +1,372 @@
+---
+title: Specification
+nav_order: 3
+---
+
+# Specification (draft)
+
+Status: **draft 0** (started 2026-12-10). It describes what birdokulo is to do and how; the code follows it, and where
+they differ, one of them is changed on purpose. Anything not yet decided or not yet verified is marked **OPEN**.
+
+## 1. Goal
+
+birdokulo is a free, self-hosted geocoder: it turns an address someone types into a place on the map (forward) and,
+later, a place into an address (reverse). It is to be **technically better than Photon and Nominatim** in every
+country with OpenStreetMap data, and **better in data quality for Germany**, where it combines OpenStreetMap with
+the official house coordinates of the federal states.
+
+Order of work:
+
+1. **v0.1:** Berlin and Brandenburg – forward geocoding of addresses, official data and OpenStreetMap.
+2. **Germany:** the other 14 states, soon after v0.1.
+3. **Everything a geocoder needs:** search as you type, reverse geocoding, places of interest, endpoints compatible
+   with Photon and Nominatim, an index for any country from OpenStreetMap alone.
+4. Later and each on its own: a GIS – a base map with layers, 3D buildings, an SDK with its own map engine (§ 12) –
+   and official data of other EU countries.
+
+**Not a goal for now:** routing, map tiles, rendering (MapLibre draws the maps until the SDK can), a hosted service
+for everyone.
+
+## 2. Principles
+
+- **Addresses are structured data, not text.** A query is parsed into its parts and checked against an index of
+  places, streets and house numbers – not matched as a string in a search engine.
+- **Honest answers.** Every result says how good it is (§ 5.4): an exact house, an interpolated one, or only the street.
+  birdokulo never presents a guess as a match.
+- **Where it comes from.** Every address carries its sources; official data and OpenStreetMap stay separate layers
+  (§ 7).
+- **Easy to run.** One binary and its index files; no database server, no import that takes days. A small virtual
+  machine should be enough for a state or a country (target values: OPEN, § 9).
+- **Measured, not claimed.** A test corpus compares birdokulo with Photon and Nominatim from the start (§ 8).
+- **Everything included, no telemetry** – as every falkOSS project.
+
+## 3. Words
+
+| Word | Meaning |
+|---|---|
+| place | a city, town or municipality (*Gemeinde*); in Berlin the city itself |
+| district | a part of a place (*Ortsteil*, *Bezirk*): Seegefeld in Falkensee, Mitte in Berlin |
+| street | a named way within one place; the same name in two places is two streets |
+| house number | number, optional suffix (§ 4) |
+| address | street + house number + postcode + place (+ district) with one coordinate |
+| source | where an address comes from: an official dataset or OpenStreetMap |
+| reading | one way to understand a query: which words are the street, the number, the place |
+
+## 4. House numbers
+
+A house number is a type of its own, not a string.
+
+- **Number:** an integer, 1 to 99 999.
+- **Suffix:** letters (`12a`, `12 A` → `12a`, at most two) and/or a sub-number (`12/1`, as used in
+  Baden-Württemberg). The states write sub-numbers differently – Hamburg `22-1` and `15a-1`, Brandenburg `15A/1` and
+  `11A1` – birdokulo keeps them as `22/1`, `15a/1`, `11a/1` (2026-12-11). Suffixes compare case-insensitively; `12a`
+  sorts after `12` and before `13`, `12a/1` between `12a` and `12b`.
+- **Order:** by number, then suffix; the parity (odd/even) says the side of the street in most places (OPEN: places
+  where it does not).
+
+What someone may write, and how birdokulo reads it:
+
+| Written | Read as |
+|---|---|
+| `27`, `27a`, `27 a`, `27A` | one house number |
+| `7-9`, `7–9`, `7 - 9`, `7 bis 9` | a **block**: 7 to 9 on the same side – 7 and 9, and 8 if it exists |
+| `72 & 74`, `72 u. 74`, `72 und 74`, `72, 74`, `72/74` | a **list**: 72 and 74 |
+| `12a-c`, `12a–12c` | a block of suffixes: 12a, 12b, 12c |
+| `22-1`, `15a-1` | a sub-number (Hamburg's way of writing `22/1`): the second number is smaller, so no block; `5-12` is a block unless the street has `5/12` |
+
+A block or list is answered as one result: the house numbers found, their mean coordinate, and the quality
+*block* – or *partial block* when some of them are missing (§ 5.4). `72/74` is ambiguous with the fraction form
+`12/1`: a second number larger than the first and of the same parity is read as a list (OPEN: verify against official
+data).
+
+## 5. Forward geocoding
+
+### 5.1 Normalisation
+
+Applied the same way to the index and to the query:
+
+- lower case; `ß` → `ss`; `ä ö ü` → `ae oe ue`; other diacritics removed (`é` → `e`);
+- `str.` / `str` / `strasse` at the end of a word or on its own → `strasse`; likewise `pl.` → `platz`;
+- for comparing names, spaces, hyphens and full stops are left out: `Bismarckstraße`, `Bismarck-Straße`,
+  `Bismarck Str.` and `bismarckstr` are the same key `bismarckstrasse`;
+- the displayed names always stay as the source writes them.
+
+### 5.2 Parsing
+
+The query is split into tokens at spaces and commas (commas are remembered as boundaries). Then:
+
+1. a token of five digits is a **postcode** (Germany; per-country rules later);
+2. a token – or a run like `7 - 9`, `72 & 74` – that reads as a house number (§ 4) is the **house number**; if there
+   are several candidates, each one gives its own readings;
+3. the remaining words are split into **street** and **place** at every possible point – and at the commas first.
+   `Bismarckstraße 27 Köln`, `27 Bismarckstraße Köln`, `Köln, Bismarckstraße 27` and `Bismarckstr. 27, 50672 Köln`
+   all give the reading *street = Bismarckstraße, number = 27, place = Köln*.
+
+The index is the dictionary: a reading only counts if its street exists in its place. No statistical address
+parser (libpostal) is used.
+
+### 5.3 Matching
+
+For each reading:
+
+1. **place:** postcode and place name (or district name) narrow down the streets; neither given → all places;
+2. **street:** exact key first; otherwise tolerant to typing errors – edit distance 1 for keys up to 8 letters, 2 above;
+3. **house number:** exact, else block/list members, else interpolation, else the street alone (§ 5.4).
+
+### 5.4 Quality
+
+Every result carries one of:
+
+| Quality | Meaning |
+|---|---|
+| `exact` | the house number exists in a source |
+| `block` | every house number of a block or list exists; coordinate = their mean |
+| `partial_block` | some do; the result names which |
+| `interpolated` | the number does not exist, but neighbours on the same side do; coordinate between them |
+| `street` | only the street was found; coordinate = mean of its addresses |
+| `place` | the query is only a place or district (perhaps with a postcode); coordinate = mean of its addresses |
+
+Results are ranked by quality – `street` and `place` as one step, ordered by score among each other: an exact place
+name scores 0.85, above a street without a house number (0.75), so "Potsdam" is the city before a street called
+Potsdam in a village; with one typing error a place scores 0.70 (added 2026-12-11; OPEN: an OSM place node or the
+municipality's official centre instead of the mean of its addresses) –, then by how much of the query was used, then by typing errors, then by the size of the
+place (addresses in it) – without a place, the street in the city comes before its namesake in a village. Namesakes
+within one place (Berlin has several Wilhelmstraßen) stay in label order: how many houses a street has says nothing
+about which one is meant (OPEN: an importance, e.g. from the road class). A score between 0 and 1 is shown, but the
+quality is what a client should check.
+
+Within a given place, a part of a street's name from a word on finds the street – `Rathenaustraße` for
+`Walther-Rathenau-Straße` – counted as one typing error; a street type alone (`Straße`, `Weg`, …) does not.
+
+Every result carries the **attribution** its sources' licences ask for (§ 7.3); clients show it with the result.
+
+## 6. API
+
+Under `/api/v1`, JSON, described in OpenAPI generated from the code (`api/openapi.json`).
+
+- `GET /api/v1/search?q=…&limit=5` – forward geocoding of free text. **v0.1.**
+- `GET /api/v1/search/structured?street=…&housenumber=…&postcode=…&place=…` – OPEN.
+- `GET /api/v1/reverse?lat=…&lon=…` – after v0.1.
+- Endpoints compatible with Photon (`/api`, GeoJSON) and Nominatim (`/search`, `/reverse`) – after v0.1; which
+  parameters exactly: OPEN.
+
+A result:
+
+```json
+{
+  "label": "Musterstraße 7–9, 12345 Musterstadt",
+  "street": "Musterstraße",
+  "housenumbers": ["7", "9"],
+  "missing": [],
+  "postcode": "12345",
+  "place": "Musterstadt",
+  "district": "Nord",
+  "lat": 52.5,
+  "lon": 13.2,
+  "quality": "block",
+  "score": 0.98,
+  "sources": ["official"]
+}
+```
+
+## 7. Data
+
+### 7.1 Sources
+
+| Source | Area | Licence | Get it | Status |
+|---|---|---|---|---|
+| official house coordinates of Berlin (*Adressen Berlin*, HK-DE format) | Berlin | dl-de/zero-2.0 | ATOM feed `gdi.berlin.de/data/adressen_berlin/atom/`, `HKO_EPSG25833.zip` (9.8 MB, 395,153 addresses, monthly) | read (`--hk`) |
+| official house coordinates of Brandenburg (*Georeferenzierte Adresse*, LGB) | Brandenburg | dl-de/by-2.0, "© GeoBasis-DE/LGB" | GEOBROKER of the LGB (free account, order, download); `adressen-bb.txt` (167 MB, 869,362 addresses, half-yearly) | read (`--hk`) |
+| OpenStreetMap (Geofabrik extracts) | everywhere | ODbL 1.0 | `download.geofabrik.de`: `brandenburg-latest.osm.pbf` (285 MB, includes Berlin), `germany-latest.osm.pbf` (4.9 GB) | read (`--osm`) |
+
+Berlin's delivery (seen 2026-12-10): UTF-8, semicolon-separated, 26 fields, no header, CRLF; ETRS89/UTM 33N
+(EPSG:25833); with postcode, borough and locality (*Ortsteil*); house number and addition in separate fields.
+Brandenburg's (seen 2026-12-10, as of 2026-09-30): the same layout with a header line; the place is the municipality,
+the district the locality, else the postal locality (the locality is empty for 45 % of the addresses). The field
+"quality" (A/B/C) is not used yet; its meaning: OPEN. The nationwide product *Hauskoordinaten Deutschland* uses this
+layout; that the other states deliver it so: OPEN.
+
+OpenStreetMap: nodes and ways with `addr:housenumber` and `addr:street` (a way at the mean of its nodes);
+`addr:city` is the place, `addr:suburb` (else `addr:hamlet`) the district. Where `addr:city` is missing – common in
+Brandenburg – the place is the municipality the address lies in (`boundary=administrative`, `admin_level=8`; in a
+city state the state). OPEN: buildings mapped as relations, `addr:place` without a street, districts from boundaries.
+
+Coordinates: UTM is converted to WGS 84 in birdokulo itself (Snyder's series, checked against PROJ to 1e-7°); ETRS89 is
+taken as WGS 84 (they differ by well under a metre).
+
+### 7.2 Build
+
+Building the index is separate from serving it and reproducible:
+
+1. each source is read by its own **source module** (one per state, one for OpenStreetMap) into the **intermediate
+   format**: UTF-8 CSV with the header `source,street,housenumber,postcode,place,district,lon,lat`, one address
+   per line (WGS 84);
+2. the layers are **matched**, not merged: an OpenStreetMap address that is also official is linked to it; the
+   official coordinate wins where both exist. An OpenStreetMap address joins the official street of the same name in
+   the same place that has the same house number within 300 m – OpenStreetMap's district is often missing or names
+   the borough instead of the locality. A house number like `79/81` or `7-9` in a source adds each house (OPEN:
+   rules for disagreements beyond that);
+3. the **index file** is written: places → streets → house numbers, plus the keys for matching.
+
+`birdokulo build --hk <file> --osm <extract> --out <csv>` does step 1, `birdokulo index --data <csv> --out <file>` steps
+2 and 3; `birdokulo serve --data` takes index files and files in the intermediate format (built in memory), any number.
+
+**Layers.** An index file can hold all sources or one each – one licence per file, and a source an operator gets
+alone ([getting the data](data.md)) is built without rebuilding the rest. Several files are searched as one: each
+answers, then per reading of the query only the places with the fewest typing errors are kept, and exact street names
+where any layer has one – as one index would choose. The same address from several layers becomes one answer (same
+street, place and number, at most 300 m apart; streets 2 km): the better quality wins, at equal quality the official
+coordinate, sources and attribution are joined, and a missing postcode is taken from a house that exists, never from
+neighbours. Measured 2026-12-11 with eight files for Germany (OpenStreetMap + seven states): 622 of 624 random
+addresses answered as by the single file – the other two are the single file's mistakes (namesake places, § 11) –;
+answers median 12 ms instead of 8 ms.
+
+The index file is read in place, without parsing: street, place and postcode keys in finite-state transducers
+(`fst`), streets and houses in fixed-size records, strings once; a header with the magic `BIRDO` and a layout
+version; all of it checked once when opened, so that a damaged file is refused rather than read wrongly. It is
+written beside its target and renamed. Typing errors are found with a Levenshtein automaton on the key maps, which
+visits only the keys that can match. Read into memory for now: a memory map needs `unsafe`, which the workspace
+forbids (OPEN). Planned: a spatial index (`rstar`) for reverse geocoding.
+
+### 7.3 Licences of the data
+
+OpenStreetMap is ODbL with share-alike; official data is mostly under dl-de/by-2.0, dl-de/zero-2.0 or CC BY 4.0
+(per state: OPEN). birdokulo keeps them as **separate layers with their source on every address** and links them only by
+reference, so that an index is a collective database rather than one derived database (OPEN: legal review). Every
+answer and the documentation name the sources as their licences require.
+
+## 8. Quality and test corpus
+
+- `tests/corpus/bb-be.txt`: queries for Berlin and Brandenburg – public buildings and landmarks, typical German
+  spellings, reversed order, blocks, abbreviations, typing errors, districts instead of places, and streets that do
+  not exist in a place. Expected answers per case: OPEN (so far reviewed by hand).
+- `scripts/compare.py` runs a corpus against birdokulo and – once a second, as their usage policies ask – against Photon
+  and Nominatim, and reports the distance between the top answers. Their answers are OpenStreetMap data and are kept
+  out of the repository.
+- The official house coordinates serve as the reference for measuring OpenStreetMap-only results.
+
+First run, 2026-12-10 (35 queries, birdokulo with Berlin official + OpenStreetMap Brandenburg):
+
+| | birdokulo | Photon | Nominatim |
+|---|---|---|---|
+| answer time, median | 7 ms (local) | 182 ms (public service) | 106 ms (public service) |
+| top answer within 100 m of birdokulo's | – | 23 of 33 | 23 of 32 |
+| top answer more than 1 km from birdokulo's | – | 1 (`Wilhelmstraße 140 Berlin`: another Wilhelmstraße) | 2 (`Bismarckstraße 27`, `Hauptstraße 1` in Berlin: other streets of the name) |
+
+Most of the 100–400 m are where the other services answer with a building, a shop or an office rather than the
+address point. birdokulo gives no answer for the two streets that do not exist in their place, and only the street
+where OpenStreetMap lacks the house – it does not guess.
+
+Since then (same day): parts of street names and ranking by place size (§ 5.4), and Brandenburg's official data –
+which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (Oder), missing in OpenStreetMap. All
+35 cases give the expected answer (`scripts/compare.py --check`).
+
+## 9. Operation
+
+- One binary: `birdokulo serve --data …`, with an index file or the intermediate format.
+- **Deploying is easy** (decided 2026-12-11): an operator downloads the binary and a ready index file and starts
+  `birdokulo serve` – no sources, no build, no database.
+- **Minimum: a VM with 2 vCPU and 4 GB RAM** for all of Germany. Below that is not a goal. The server must stay well
+  inside it – with the operating system and room to grow (reverse geocoding, the other states' official data);
+  measured 2026-12-11: 1.8 GB.
+- **Index files are built in CI**, not by operators: reading all sources needs far more memory (§ 7.2; Germany
+  2026-12-11: 11.7 GB peak) and some sources need an account. A release carries the index files beside the binary.
+- Changing data: stop, swap the file, start (0.4 s for Germany). Running old and new side by side would need twice
+  the memory and is not a goal at the minimum size.
+- Measured 2026-12-10 on an Apple Silicon laptop (release build), Berlin official + OpenStreetMap Brandenburg:
+  `birdokulo build` 26 s, 690 MB peak; intermediate format 115 MB; `birdokulo serve` loads 1,232,435 addresses in 52,352
+  streets in 4.6 s and holds 710 MB; answers in 2–19 ms. `birdokulo index` writes a 54 MB index file in 4 s; served
+  from it, birdokulo starts in 29 ms and holds 55 MB; answers in 2–13 ms (median 10 ms).
+- With Brandenburg's official data too: `birdokulo build` 22 s, 750 MB peak; `birdokulo index` 6 s, 1.2 GB peak; index
+  file 56 MB with 1,292,222 addresses in 53,071 streets – most official addresses of Brandenburg were in
+  OpenStreetMap already and are now confirmed by both; served: 29 ms start, 57 MB, answers median 11 ms.
+- Seven states (official BE, BB, BW, NW, RP, SN, ST + OpenStreetMap Brandenburg), 2026-12-10: `birdokulo build` 48 s,
+  2 GB peak, 800 MB intermediate format; `birdokulo index` 46 s, 5.9 GB peak; index file 519 MB with 11,927,618
+  addresses in 599,318 streets; served: 0.24 s start, 500 MB, answers 10–26 ms – typing errors through a Levenshtein
+  automaton on the key maps (a scan of all keys took 80–120 ms).
+- With the municipality key (2026-12-11; official BE, BB, BW, HE, NW, RP, SH, SN, ST + OpenStreetMap Germany):
+  `birdokulo build` 9 min (four passes over the extract), 8.6 GB peak; `birdokulo index` 2 min, 6.9 GB peak; index file
+  973 MB with 22,108,129 addresses in 1,221,670 streets. Namesake places stay apart (the two Altdorf of
+  Baden-Württemberg, each with its postcode); OpenStreetMap addresses without a key: 0.3 %, almost all across the
+  border.
+- All 14 open official sources (2026-12-11; BE, BB, BW, HB, HE, HH, MV, NI, NW, RP, SH, SL, SN, ST – Thüringen
+  offline, Bayern sold) + OpenStreetMap Germany: `birdokulo build` 12 min, 8.7 GB peak; `birdokulo index` 3.3 min, 6.8 GB
+  peak; index file 981 MB with 22,297,864 addresses in 1,225,679 streets; serve: 0.5 s start, median 5.7 ms a
+  query, the slowest of 30 test queries 68 ms. Berlin's delivery numbers its boroughs as municipalities; it is
+  read as one (11000000) like OpenStreetMap, which joins 380,000 addresses that were kept twice before.
+- A place known only to OpenStreetMap beside a namesake at least a hundred times bigger is dropped as a mistake
+  (2026-12-11): the second "Hamburg" came from ten OpenStreetMap addresses in Schleswig-Holstein and Niedersachsen
+  with `addr:city=Hamburg`. Namesakes of similar
+  size, or with official addresses, stay.
+- Less memory, the slowest query (2026-12-11, same data, Hamburg's sub-numbers now read: 22,301,098 addresses):
+  - Reading OpenStreetMap keeps the coordinates of the nodes it needs in sorted arrays instead of a hash map:
+    Brandenburg's extract 319 MB peak instead of 566 MB; a way's mean coordinate may differ in the seventh decimal
+    (1 cm).
+  - `birdokulo index` writes the file section by section instead of building it in memory: 4.9 GB peak instead of
+    6.9 GB.
+  - Of 643 queries (624 addresses picked from the official data, 19 street and place names alone) the slowest was "Johann-Gottlieb-Fichte-Straße
+    15, Neustadt an der Weinstraße", 160 ms: its reading without a place, a 50-character key, was too long for a
+    typing-error automaton, and every key of Germany was compared. Such a key is now compared only with keys of the
+    same first four characters (a typing error in them is not found), and readings that split elsewhere than at a comma
+    or the house number are skipped once a natural one found the house without errors: 12 ms. Now median 1.9 ms, 95 %
+    under 9.1 ms; slowest a street name alone that exists thousands of times ("Hauptstraße 1", 64 ms – each such street
+    is looked at; OPEN whether to bound that).
+- `birdokulo index` reads the intermediate format line by line (2026-12-11): peak for Nordrhein-Westfalen alone 1.3 GB
+  instead of 2.4 GB, for OpenStreetMap Germany alone 6.1 GB instead of 9.6 GB. One file per state builds next to a
+  running server at the minimum size; OpenStreetMap is built in CI.
+- Typing errors: a Levenshtein automaton takes milliseconds to build – longer than searching with it – so a thread
+  keeps the last 32; with several layers each is built once per query, not once per layer (per layer 7–9 ms → 0.2–0.7
+  ms).
+- All of Germany (official BE, BB, BW, NW, RP, SN, ST + OpenStreetMap Germany, 4.9 GB), 2026-12-11: `birdokulo build`
+  6 min 40 s, 9.2 GB peak, 2 GB intermediate format; `birdokulo index` 2 min, 11.7 GB peak; index file 935 MB with
+  21,211,383 addresses in 1,189,692 streets; served: 0.41 s start, 1.8 GB, answers 7–15 ms, 67 ms for a street name
+  found everywhere ("Hauptstraße 1"). The index file is read whole into memory; mapping it (§ 11) would leave that
+  to the page cache.
+- No connection anywhere except what the operator configures; no telemetry.
+
+## 10. Licences of birdokulo
+
+- Core, index building and server: **AGPL-3.0-or-later** – anyone, companies included, may run birdokulo themselves.
+- What is meant to be built into other people's apps – the client SDK and the plugins for web, mobile and desktop:
+  **MIT**, so companies can use it in commercial apps. Which crates exactly: OPEN (§ 11).
+
+## 11. Open
+
+- Official house coordinates of the other states ([sources](sources.md): open in 15 of 16, mostly without postcodes; Bayern only for a fee); the quality field (A/B/C) of HK-DE.
+- Memory-mapping the index file (needs `unsafe` in `birdokulo-store`): not needed for 4 GB as of 2026-12-11; again when
+  the server grows. First: why the server holds 1.8 GB for a 935 MB index file.
+- CI build (workflow *Data*, 2026-12-11, not yet run): one job per source keeps each small; the largest is
+  OpenStreetMap Germany – 5 GB extract, about 2 GB intermediate format, 1 GB index file. Whether a hosted runner's memory
+  and disk suffice is checked on the first run (OPEN); how sources that need an account (Brandenburg via GEOBROKER) or
+  a download job (Schleswig-Holstein) get into CI; whether release assets (2 GiB a file on GitHub) carry the index files
+  or a download server of our own.
+- Combining ODbL and official licences in one index file (§ 7.3).
+- Crate layout, and which crates become MIT (parser and normalisation for offline apps?).
+- Fraction house numbers (`12/1`) vs lists (`72/74`) – check against the data.
+- Target values (§ 9); index size for Berlin/Brandenburg, Germany, Europe, the planet.
+- Photon- and Nominatim-compatible parameters.
+- Ranking among namesakes in one place (road class?) and closeness to a given point.
+- Why the server grows from 0.9 GB after start to about 2 GB after some hundred queries (Germany, 2026-12-11).
+
+## 12. Later: a GIS
+
+Recorded 2026-12-11 as the direction, not yet planned in detail. Each part comes on its own, after the geocoder.
+
+- **A base map with layers.** The same split as now: the server delivers data, the client draws it. A base map
+  (OpenStreetMap, official topographic data where open) and any number of layers on top – addresses, buildings, and
+  later land values (*Bodenrichtwerte*), the cadastre (parcels), and utility lines (power, water, gas, fibre, copper).
+  Every layer keeps its source, licence and attribution, as addresses do now (§ 7.3); a layer whose licence is unclear
+  is added by the operator, as in [getting the data](data.md).
+- **3D buildings.** The states' official 3D building models in level of detail 2 (LoD2, CityGML, roof shapes) – open
+  in 15 of 16 states, Saarland only as INSPIRE (research 2026-12-11: [sources](sources.md)). They also carry addresses and the municipality key
+  in Bayern (a sample tile of 2026-12-11: 907 of 2,044 buildings with an address, as complete as OpenStreetMap there),
+  so the same files can feed the geocoder and the map. Two steps of drawing: extruded footprints (outline and height)
+  first, roof shapes later.
+- **Its own map engine.** An SDK with its own rendering, an alternative to MapLibre, was in scope from the start; it
+  is where 3D buildings and many layers are drawn efficiently – level of detail per zoom, tiles prepared for the GPU.
+  Until it exists, MapLibre draws.
+- **Built in CI, served small.** Converting CityGML and the other sources into tiles needs far more memory and disk
+  than serving them; as with index files (§ 9), CI builds and the operator's VM serves. Sizes for Germany (about 50
+  million buildings, estimated) and the tile format: OPEN.
+- **Not for now:** editing data, routing, a hosted service for everyone.
+

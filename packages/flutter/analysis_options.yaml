@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT
+analyzer:
+  exclude:
+    - example/**
+    - build/**
+  language:
+    strict-casts: true

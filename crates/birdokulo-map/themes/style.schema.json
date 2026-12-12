@@ -1,0 +1,414 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://birdokulo.org/schema/style-1.json",
+  "title": "birdokulo map style (version 1)",
+  "description": "A theme of the birdokulo map engine. Described in docs/map.md, 'Styles and themes'; the engine's own checks (crates/birdokulo-map/src/theme.rs) are authoritative. A theme without 'extends' must give 'background' and a colour for every class.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "birdokulo_style"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "birdokulo_style": {
+      "const": 1
+    },
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "extends": {
+      "enum": [
+        "cigno",
+        "korvo",
+        "amtlich"
+      ],
+      "description": "A built-in theme this one changes."
+    },
+    "background": {
+      "type": "string",
+      "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+      "description": "sRGB: #rgb, #rrggbb or #rrggbbaa (alpha)."
+    },
+    "marker": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "type": "string",
+          "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+          "description": "sRGB: #rgb, #rrggbb or #rrggbbaa (alpha)."
+        },
+        "halo": {
+          "type": "string",
+          "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+          "description": "sRGB: #rgb, #rrggbb or #rrggbbaa (alpha)."
+        }
+      }
+    },
+    "buildings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "edges": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Building outlines (eaves, corners, ridges, the joints between houses): how far they take on edge_color (0 = none, the default). They fade in from about z15 to z16.5."
+        },
+        "edge_color": {
+          "type": "string",
+          "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+          "description": "Colour of the building outlines (default black)."
+        },
+        "shadows": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Darkness of the shadows buildings cast on the ground and on each other (0 = none, the default; 1 = black). Light from the north-west; within about 1.5 km of the middle of the view."
+        },
+        "windows": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Lit windows on walls (a night look): the share of windows lit (0 = none, the default). Shown from about z16."
+        },
+        "window_color": {
+          "type": "string",
+          "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+          "description": "Colour of lit windows (default a warm #ffd98c)."
+        },
+        "data_colours": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Mix of the colour mapped in the data (building:colour; tile format v7) into the theme's building colours: 0 = theme colours only (default), 1 = data colours as mapped. Buildings are coloured by use (building_residential, …); walls and roofs share the colour."
+        }
+      }
+    },
+    "terrain": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hillshade": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "How strongly slopes facing away from the light (north-west) darken the ground and the fills on it (tile format v6 terrain): 0 = not at all."
+        }
+      }
+    },
+    "groups": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Applied in the order written, before 'classes'.",
+      "properties": {
+        "fills": {
+          "$ref": "#/$defs/fill"
+        },
+        "buildings": {
+          "$ref": "#/$defs/fill"
+        },
+        "lines": {
+          "$ref": "#/$defs/line"
+        },
+        "roads": {
+          "$ref": "#/$defs/line"
+        },
+        "water": {
+          "$ref": "#/$defs/line"
+        },
+        "labels": {
+          "$ref": "#/$defs/label"
+        }
+      }
+    },
+    "classes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "residential": {
+          "$ref": "#/$defs/fill"
+        },
+        "industrial": {
+          "$ref": "#/$defs/fill"
+        },
+        "grass": {
+          "$ref": "#/$defs/fill"
+        },
+        "park": {
+          "$ref": "#/$defs/fill"
+        },
+        "forest": {
+          "$ref": "#/$defs/fill"
+        },
+        "pitch": {
+          "$ref": "#/$defs/fill"
+        },
+        "pedestrian": {
+          "$ref": "#/$defs/fill"
+        },
+        "water": {
+          "$ref": "#/$defs/fill"
+        },
+        "building": {
+          "$ref": "#/$defs/fill"
+        },
+        "building_residential": {
+          "$ref": "#/$defs/fill"
+        },
+        "building_commercial": {
+          "$ref": "#/$defs/fill"
+        },
+        "building_industrial": {
+          "$ref": "#/$defs/fill"
+        },
+        "building_public": {
+          "$ref": "#/$defs/fill"
+        },
+        "building_religious": {
+          "$ref": "#/$defs/fill"
+        },
+        "building_transport": {
+          "$ref": "#/$defs/fill"
+        },
+        "building_outbuilding": {
+          "$ref": "#/$defs/fill"
+        },
+        "stream": {
+          "$ref": "#/$defs/line"
+        },
+        "canal": {
+          "$ref": "#/$defs/line"
+        },
+        "river": {
+          "$ref": "#/$defs/line"
+        },
+        "coastline": {
+          "$ref": "#/$defs/line"
+        },
+        "boundary_state": {
+          "$ref": "#/$defs/line"
+        },
+        "boundary_country": {
+          "$ref": "#/$defs/line"
+        },
+        "rail": {
+          "$ref": "#/$defs/line"
+        },
+        "path": {
+          "$ref": "#/$defs/line"
+        },
+        "service": {
+          "$ref": "#/$defs/line"
+        },
+        "minor": {
+          "$ref": "#/$defs/line"
+        },
+        "tertiary": {
+          "$ref": "#/$defs/line"
+        },
+        "secondary": {
+          "$ref": "#/$defs/line"
+        },
+        "primary": {
+          "$ref": "#/$defs/line"
+        },
+        "trunk": {
+          "$ref": "#/$defs/line"
+        },
+        "motorway": {
+          "$ref": "#/$defs/line"
+        },
+        "state": {
+          "$ref": "#/$defs/label"
+        },
+        "city": {
+          "$ref": "#/$defs/label"
+        },
+        "town": {
+          "$ref": "#/$defs/label"
+        },
+        "village": {
+          "$ref": "#/$defs/label"
+        },
+        "suburb": {
+          "$ref": "#/$defs/label"
+        },
+        "hamlet": {
+          "$ref": "#/$defs/label"
+        },
+        "station": {
+          "$ref": "#/$defs/label"
+        },
+        "poi": {
+          "$ref": "#/$defs/label"
+        },
+        "house_number": {
+          "$ref": "#/$defs/label"
+        },
+        "water_name": {
+          "$ref": "#/$defs/label"
+        },
+        "area_name": {
+          "$ref": "#/$defs/label"
+        },
+        "road_name": {
+          "$ref": "#/$defs/label"
+        },
+        "waterway_name": {
+          "$ref": "#/$defs/label"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "fill": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "type": "string",
+          "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+          "description": "sRGB: #rgb, #rrggbb or #rrggbbaa (alpha)."
+        },
+        "visible": {
+          "type": "boolean"
+        },
+        "min_zoom": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 24,
+          "description": "Shown from this zoom (tiles only hold a class from its own level of detail)."
+        },
+        "max_zoom": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 24,
+          "description": "Shown below this zoom (exclusive)."
+        }
+      }
+    },
+    "line": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "type": "string",
+          "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+          "description": "sRGB: #rgb, #rrggbb or #rrggbbaa (alpha)."
+        },
+        "casing": {
+          "type": "string",
+          "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+          "description": "sRGB: #rgb, #rrggbb or #rrggbbaa (alpha)."
+        },
+        "width": {
+          "type": "array",
+          "maxItems": 16,
+          "description": "[zoom, logical pixels] stops, zooms strictly increasing; interpolated exponentially between stops (linearly where one end is 0), constant outside.",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 24
+              },
+              {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 256
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "casing_width": {
+          "type": "array",
+          "maxItems": 16,
+          "description": "Casing beyond the line on each side; 0 = none.",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 24
+              },
+              {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 256
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "visible": {
+          "type": "boolean"
+        },
+        "min_zoom": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 24,
+          "description": "Shown from this zoom (tiles only hold a class from its own level of detail)."
+        },
+        "max_zoom": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 24,
+          "description": "Shown below this zoom (exclusive)."
+        }
+      }
+    },
+    "label": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "type": "string",
+          "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+          "description": "sRGB: #rgb, #rrggbb or #rrggbbaa (alpha)."
+        },
+        "halo": {
+          "type": "string",
+          "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+          "description": "sRGB: #rgb, #rrggbb or #rrggbbaa (alpha)."
+        },
+        "size": {
+          "type": "number",
+          "minimum": 4,
+          "maximum": 64
+        },
+        "caps": {
+          "type": "boolean"
+        },
+        "visible": {
+          "type": "boolean"
+        },
+        "min_zoom": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 24,
+          "description": "Shown from this zoom (tiles only hold a class from its own level of detail)."
+        },
+        "max_zoom": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 24,
+          "description": "Shown below this zoom (exclusive)."
+        }
+      }
+    }
+  }
+}

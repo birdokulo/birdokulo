@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: birdokulo_map_demo
+description: "Demo of the birdokulo map engine in Flutter: the Rust core via dart:ffi, search via the birdokulo geocoder."
+publish_to: 'none'
+version: 0.0.0
+
+environment:
+  sdk: ^3.13.3
+
+# The map comes from the package one folder up; nothing else beyond the SDK.
+dependencies:
+  flutter:
+    sdk: flutter
+  birdokulo_sdk:
+    path: ../
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true

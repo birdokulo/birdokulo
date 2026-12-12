@@ -1,0 +1,25 @@
+{
+  "name": "birdokulo-map-example-solid",
+  "private": true,
+  "version": "0.0.0",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "dev": "vite",
+    "check": "tsc --noEmit -p tsconfig.json",
+    "build": "vite build"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2",
+    "vite": "8.3.8",
+    "vite-plugin-solid": "2.11.17"
+  },
+  "dependencies": {
+    "@birdokulo/sdk": "workspace:*",
+    "solid-js": "1.9.20"
+  },
+  "description": "Example of @birdokulo/sdk with SolidJS: the map and a search box for the birdokulo geocoder"
+}

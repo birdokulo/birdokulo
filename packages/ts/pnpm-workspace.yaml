@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT
+# The SDK and its examples (examples/*) in one workspace with one lock file. Exact versions when adding one, and none
+# younger than 14 days (in minutes) – the same rule as for Cargo (scripts/check-age.py).
+packages:
+  - examples/*
+savePrefix: ""
+minimumReleaseAge: 20160

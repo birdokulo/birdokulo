@@ -1,0 +1,186 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "birdokulo",
+    "description": "The open API of birdokulo: free, self-hosted geocoding – official address data and OpenStreetMap, in Rust.",
+    "license": {
+      "name": "AGPL-3.0-or-later",
+      "identifier": "AGPL-3.0-or-later"
+    },
+    "version": "0.0.0"
+  },
+  "paths": {
+    "/api/v1/search": {
+      "get": {
+        "tags": [],
+        "summary": "Forward geocoding of free text: the best results first.",
+        "operationId": "search",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "The address as typed: `Bismarckstraße 27, 50672 Köln`, `Musterstraße 7-9 Berlin`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many results at most, 1 to 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HitView"
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "HitView": {
+        "type": "object",
+        "description": "One result of a search (spec § 6).",
+        "required": [
+          "label",
+          "street",
+          "housenumbers",
+          "missing",
+          "place",
+          "lat",
+          "lon",
+          "quality",
+          "score",
+          "sources",
+          "attribution"
+        ],
+        "properties": {
+          "attribution": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What the sources' licences ask a client to show with the result."
+          },
+          "district": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The district, if there is one."
+          },
+          "housenumbers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The house numbers found."
+          },
+          "label": {
+            "type": "string",
+            "description": "The address in one line."
+          },
+          "lat": {
+            "type": "number",
+            "format": "double",
+            "description": "Latitude, WGS 84."
+          },
+          "lon": {
+            "type": "number",
+            "format": "double",
+            "description": "Longitude, WGS 84."
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "House numbers asked for and not found."
+          },
+          "place": {
+            "type": "string",
+            "description": "The place."
+          },
+          "postcode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The postcode, if the found addresses share one."
+          },
+          "quality": {
+            "$ref": "#/components/schemas/QualityView",
+            "description": "How good the result is – what a client should check."
+          },
+          "score": {
+            "type": "number",
+            "format": "double",
+            "description": "0 to 1, for ranking."
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Where the found addresses come from: `osm` or an official source; `interpolated` first where the coordinate is\nestimated from neighbouring houses."
+          },
+          "street": {
+            "type": "string",
+            "description": "The street as the source writes it."
+          }
+        }
+      },
+      "Problem": {
+        "type": "object",
+        "description": "An error: what was refused or went wrong.",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "What happened, in English."
+          }
+        }
+      },
+      "QualityView": {
+        "type": "string",
+        "description": "How good a result is (spec § 5.4).",
+        "enum": [
+          "exact",
+          "block",
+          "partial_block",
+          "interpolated",
+          "street",
+          "place"
+        ]
+      }
+    }
+  }
+}

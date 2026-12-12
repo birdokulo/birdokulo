@@ -1,0 +1,166 @@
+---
+title: Getting the data
+nav_order: 5
+---
+
+# Getting the data
+
+birdokulo answers from **index files**: one per source – OpenStreetMap for all of Germany, and the official house
+coordinates (*Hauskoordinaten*) of each state. `birdokulo serve` takes any number of them and searches them together
+(spec § 7.2):
+
+```bash
+birdokulo serve --data osm-de.birdokulo --data nw.birdokulo --data bb.birdokulo
+```
+
+There are two kinds of source:
+
+- **Shipped with birdokulo.** The licence allows passing the data on and the file can be downloaded without an account.
+  The birdokulo CI downloads it, builds its index file and puts that into the release. You download the index file
+  and are done.
+- **Get it yourself.** The data needs an account, an order, a CAPTCHA or payment, or its terms are not clear enough
+  for birdokulo to pass it on. You get the file from the state yourself, under your own terms of use, and build its
+  index file with two commands (below). No other index file has to be rebuilt.
+
+No data is ever kept in a git repository: the files are large and change every few weeks. Releases carry index files;
+the sources stay with the states.
+
+This page is no legal advice. Read the terms of each source before you use it; an answer from birdokulo names its
+sources as their licences ask (spec § 7.3). Details and links: [sources](sources.md). As of 2026-12-11.
+
+## By state
+
+**Status** says whether birdokulo reads the source today. *Planned* means a reader for that format is still missing;
+until then the state is covered by OpenStreetMap alone.
+
+| State | Licence | Kind | Status |
+|---|---|---|---|
+| Germany – OpenStreetMap | ODbL 1.0 | shipped | read |
+| Baden-Württemberg | dl-de/by-2.0 | shipped | read |
+| Berlin | dl-de/zero-2.0 | shipped | read |
+| Nordrhein-Westfalen | dl-de/zero-2.0 | shipped | read |
+| Rheinland-Pfalz | dl-de/by-2.0 | shipped | read |
+| Sachsen | dl-de/by-2.0 | shipped | read |
+| Sachsen-Anhalt | dl-de/by-2.0 | shipped | read |
+| Bremen | CC BY 4.0 | shipped | read (Shapefile) |
+| Hamburg | dl-de/by-2.0 | shipped | read (GML) |
+| Mecklenburg-Vorpommern | CC BY 4.0 | shipped | read (HK-DE "light") |
+| Niedersachsen | CC BY 4.0 (metadata: no conditions) | shipped (web service, fetched by map tiles) | read |
+| Saarland | CC BY 4.0 or dl-de/by-2.0 – OPEN | shipped (web service) | read |
+| Hessen | dl-de/zero-2.0 | shipped (the link carries the day's date; CI asks the portal for it) | read |
+| Brandenburg | dl-de/by-2.0 | yourself: free account | read |
+| Schleswig-Holstein | CC BY 4.0 | yourself: download job (CI: OPEN) | read |
+| Thüringen | CC BY 4.0, `© GDI-Th` | yourself: CAPTCHA; **downloads off since 2026-11-20** | probably read – OPEN |
+| Bayern | house coordinates sold; 3D buildings (LoD2) with addresses open, CC BY 4.0 | yourself: order and pay, or LoD2 | HK: probably read; LoD2: planned |
+
+Which sources birdokulo passes on is a decision of falkOSS; until it is made, *shipped* is the plan, not a promise
+(OPEN: legal review of combining the licences, spec § 11).
+
+### What CI fetches
+
+The workflow *Data* (`.github/workflows/data.yml`, once a month and by hand) builds one index file per shipped
+source with the birdokulo of the same commit and puts them, with `SHA256SUMS`, into a **draft** release; a maintainer
+publishes it once the sources to ship are decided. A state whose job fails is left out and named in the notes.
+
+`scripts/fetch-official.py <state> <directory>` (Python standard library) gets a state's file and prints the one to
+give `--hk`; with `--zip <file>` it unpacks a download you already have. Its addresses, 2026-12-11:
+
+| State | Address | Read as |
+|---|---|---|
+| Berlin | `gdi.berlin.de/data/adressen_berlin/atom/HKO_EPSG25833.zip` | `adressen-be.txt` |
+| Baden-Württemberg | `opengeodata.lgl-bw.de/data/hk/hk_bw.zip` (73 MB) | `adressen-bw.txt` |
+| Bremen | `gdi2.geo.bremen.de/inspire/download/ALKIS_Gebaeudeadressen/data/GEBAEUDEADRESSEN_SHP_FHB.zip` (11 MB, a ZIP in a ZIP) | `AX_GeoreferenzierteGebaeudeadresse.shp` |
+| Hamburg | `daten-hamburg.de/opendata/ALKIS_Adressen/ALKIS_Adressen_HH_<date>.zip` (12 MB, quarterly); the newest from the Transparenzportal's search API | `Adressen.gml` |
+| Hessen | the download centre's link of the day, from its list `gds.hessen.de/INTERSHOP/rest/WFS/HLBG-Geodaten-Site/-/downloadcenter?path=…` (27 MB) | the `.txt` inside |
+| Mecklenburg-Vorpommern | `geodaten-mv.de/dienste/alkis_hklight_download?index=0&dataset=b0828575-fe32-49bb-a703-d74e415a979c&file=HKlight.zip` (9 MB) | `HKlight_EPSG25833_<date>.txt` |
+| Niedersachsen | INSPIRE WFS `www.inspire.niedersachsen.de/doorman/noauth/alkis-dls-ad`; it ignores paging, so 10 km map tiles with the names resolved in each answer (about an hour) | written as `hk-ni.txt` (HK-DE) |
+| Nordrhein-Westfalen | `opengeodata.nrw.de/produkte/geobasis/lk/akt/gebref_txt/gebref_EPSG25832_ASCII.zip` (90 MB) | `gebref.txt` |
+| Rheinland-Pfalz | `geobasis-rlp.de/data/hk/current/zip/HAUSKOORDINATEN_RP.zip` (25 MB) | `HAUSKOORDINATEN_RP_hk.csv` |
+| Saarland | OGC API Features `geoportal.saarland.de/spatial-objects/416`, 2,500 a page (135 pages, about 5 minutes) | written as `hk-sl.txt` (HK-DE) |
+| Sachsen | `geocloud.landesvermessung.sachsen.de/public.php/dav/files/B3HnXbDDgAkw69a/hk_sn_ascii.zip` (20 MB) | `hk_sn_adressen_<date>.txt` |
+| Sachsen-Anhalt | `lvermgeo.sachsen-anhalt.de/datei/anzeigen/id/258997,501/gebaeudereferenzen.zip` (17 MB) | `Gebaeudereferenzen_adressen-st_<month>_<year>.txt` |
+| OpenStreetMap | `download.geofabrik.de/europe/germany-latest.osm.pbf` (4.9 GB) with its `.md5` | `--osm` |
+
+Brandenburg (account) and Schleswig-Holstein (download job) are not fetched by CI yet (OPEN).
+
+## Get it yourself
+
+### Building an index file
+
+For a file in the HK-DE text format (all states marked *read* above):
+
+```bash
+birdokulo build --hk adressen-bb.txt --out bb.csv
+birdokulo index --data bb.csv --out bb.birdokulo
+```
+
+Then add `--data bb.birdokulo` to `birdokulo serve`. Building needs about 0.3 GB of memory per million addresses –
+Nordrhein-Westfalen, the biggest state, 1.3 GB (2026-12-11) – so it fits next to a running server on a VM with 4 GB.
+You can also build on any other machine and copy the file over.
+
+A laptop can build everything into **one** index file instead – all sources, OpenStreetMap included, in one
+`birdokulo build` and one `birdokulo index` (Germany: about 9 GB of memory and 10 minutes on an Apple Silicon laptop,
+2026-12-11; the index step since then 4.9 GB). Serve that file alone; one file or many answer nearly alike (spec § 7.2).
+
+### Brandenburg
+
+1. Open the GEOBROKER of the Landesvermessung und Geobasisinformation Brandenburg (LGB) and create a free account.
+2. Order the house coordinates (*Hauskoordinaten*) of all of Brandenburg in the text format (HK-DE, EPSG:25833). The
+   order costs nothing. The exact product name and menu path are **OPEN** – to be written down at the next order.
+3. When the LGB has prepared the file, download and unpack it; ours was called `adressen-bb.txt` and started with a
+   header line.
+4. Build it as above. Attribution, which birdokulo adds by itself: `© GeoBasis-DE/LGB, dl-de/by-2-0`.
+
+### Hessen
+
+The Hessische Verwaltung für Bodenmanagement und Geoinformation (HVBG) publishes the house coordinates without postal
+fields under dl-de/zero-2.0, no account needed:
+
+1. Open `gds.hessen.de`, go to *Downloadcenter*, click *Liegenschaftskataster*.
+2. Choose *Hauskoordinaten ohne Postalische Angaben (txt)* and click *Datei herunterladen* (ZIP, about 27 MB).
+3. Unpack it; the file is called like `Hauskoordinaten ohne Postalische Angaben-2026-01.txt` (CSV with commas and
+   quotes, UTM 32; read 2026-12-11: 1,630,800 addresses).
+4. Build it as above.
+
+The download link carries the day's date; a script gets it from the portal's list
+(`gds.hessen.de/INTERSHOP/rest/WFS/HLBG-Geodaten-Site/-/downloadcenter?path=…`). That is how the birdokulo CI can ship
+Hessen.
+
+### Schleswig-Holstein
+
+The Landesamt für Vermessung und Geoinformation (LVermGeo SH) offers *Hauskoordinaten aus ALKIS ohne PLZ-Abgleich*
+under CC BY 4.0, no account needed:
+
+1. Open `geodaten.schleswig-holstein.de/gaialight-sh/_apps/dladownload/dl-hk_alkis.html`.
+2. Under *Auswahl einschränken* pick the type *Hauskoordinaten*, click *Auswahl anwenden*.
+3. Select the newest date (e.g. `202611_HK_aus_ALKIS_ohne_PLZ_Abgleich_UTMo32`) and start the download; the server
+   builds the archive, then the ZIP comes.
+4. Unpack it; use `adressen-sh.txt` (read 2026-12-11: 955,101 addresses, with postcodes from the cadastre – not
+   matched with Deutsche Post). Build it as above. Attribution, added by birdokulo:
+   `© GeoBasis-DE/LVermGeo SH/CC BY 4.0 (Quelle verändert)`.
+
+### Thüringen
+
+The Geoportal Thüringen offers *Hauskoordinaten* (ASCII, UTM 32, without postcodes; CC BY 4.0, attribution
+`© GDI-Th`) under `geoportal.thueringen.de/gdi-th/download-offene-geodaten`, behind a CAPTCHA – so only a person can
+download them, never the birdokulo CI. **Since 2026-11-20 the downloads are switched off** (security warnings of the
+BSI, as the page says); steps follow when they are back. Until then Thüringen is covered by OpenStreetMap. An older
+INSPIRE file without a CAPTCHA exists (`geoproxy.geoportal-th.de/download-service/inspire/annex1/ad/ad_25832.zip`,
+GML, as of 2023–2025); reading it is OPEN.
+
+### Bayern
+
+Bayern publishes much of its geodata free under CC BY 4.0 (`geodaten.bayern.de/opengeodata`), but not its house
+coordinates: the open list (seen 2026-12-11) has *Hausumringe* (building outlines, without addresses) and parts of
+ALKIS (parcels, land use, administrative areas), not *Hauskoordinaten*. The Landesamt für Digitalisierung, Breitband
+und Vermessung (LDBV) sells the house coordinates (HK-BY: "Basisbetrag: 0,15 € je Objekt, Mindestbetrag: 100,00 €",
+`ldbv.bayern.de/produkte/liegenschaftsinformationen/hauskoordinaten.html`; discounts in its price list – the price
+for the whole state is **OPEN**). If you buy them, check with the LDBV whether your licence allows serving them in
+your own birdokulo. The file comes as ASCII text in UTM 32/33 and probably builds as above (OPEN). Without it, Bayern is
+covered by OpenStreetMap.
+
+## Updating
+
+The states update their files every few weeks to months; OpenStreetMap changes daily. A new birdokulo release brings new
+index files for the shipped sources. For sources you get yourself, repeat the steps and swap the index file: stop the
+server, replace the file, start it again (under a second).

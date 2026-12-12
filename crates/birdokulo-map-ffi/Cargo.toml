@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "birdokulo-map-ffi"
+description = "C ABI of the birdokulo map engine (for Flutter via dart:ffi, and any other host): draws offscreen, hands out RGBA"
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+birdokulo-map.workspace = true
+
+# Its own lints: the workspace forbids unsafe code, the C ABI cannot do without it (allowed in src/lib.rs, every use
+# checked and commented). Otherwise as the workspace's.
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

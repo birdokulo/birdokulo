@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Test corpus Berlin/Brandenburg (docs/spec.md § 8): public addresses – government buildings, stations, landmarks –
+# and the forms people type them in. One case per line: `query => quality | label`, the top answer expected with
+# real data (official Berlin and Brandenburg + OpenStreetMap); `=> none` for no answer. The label is compared from its
+# start, so a prefix leaves the rest open. "#" starts a comment. Expected answers were checked 2026-12-10 against
+# Photon and Nominatim (within 100 m of one of them) or, where they differ, against the official data.
+Platz der Republik 1, 11011 Berlin => exact | Platz der Republik 1, 10557 Berlin
+Unter den Linden 77, 10117 Berlin => exact | Unter den Linden 77, 10117 Berlin
+Kurfürstendamm 21 Berlin => exact | Kurfürstendamm 21, 10719 Berlin
+21 Kurfürstendamm Berlin => exact | Kurfürstendamm 21, 10719 Berlin
+Kurfürstendam 21 Berlin => exact | Kurfürstendamm 21, 10719 Berlin
+# Two in Berlin (Charlottenburg, Steglitz): either is right without a district.
+Bismarckstraße 27 Berlin => exact | Bismarckstraße 27, 1
+Bismarckstr. 27, Charlottenburg => exact | Bismarckstraße 27, 10625 Berlin
+Strasse des 17. Juni 135 Berlin => exact | Straße des 17. Juni 135, 10623 Berlin
+Karl Marx Allee 70 Berlin => exact | Karl-Marx-Allee 70
+Schönhauser Allee 36-39 Berlin => block | Schönhauser Allee 36–39, 10435 Berlin
+Oranienstraße 185 Kreuzberg => exact | Oranienstraße 185, 10999 Berlin
+Alexanderplatz 1 Berlin => exact | Alexanderplatz 1, 10178 Berlin
+Europaplatz 1, 10557 Berlin => exact | Europaplatz 1, 10557 Berlin
+Willy-Brandt-Straße 1 Berlin => exact | Willy-Brandt-Straße 1, 10557 Berlin
+# Several in Berlin (Kreuzberg, Spandau): either, until birdokulo knows which street matters more.
+Wilhelmstraße 140 Berlin => exact | Wilhelmstraße 140, 1
+Pariser Platz 1 10117 Berlin => exact | Pariser Platz 1, 10117 Berlin
+Rathausstraße 15, 10178 Berlin => exact | Rathausstraße 15, 10178 Berlin
+# No number 1 in the official data of Friedrichshain's Mühlenstraße.
+Mühlenstraße 1 Friedrichshain => street | Mühlenstraße, Berlin
+Torstr 1 Berlin => exact | Torstraße 1, 10119 Berlin
+Grunerstraße 20 Berlin => exact | Grunerstraße 20, 10179 Berlin
+# Several Hauptstraßen in Berlin: any of them.
+Hauptstraße 1 Berlin => exact | Hauptstraße 1, 1
+Breite Straße 1 Potsdam => exact | Breite Straße 1, 14467 Potsdam
+Friedrich-Ebert-Straße 79-81 Potsdam => block | Friedrich-Ebert-Straße 79–81, 14469 Potsdam
+# Number 15 is official only: the block is whole with Brandenburg's data.
+Babelsberger Str 14-16 Potsdam => block | Babelsberger Straße 14–16, 14473 Potsdam
+Heinrich-Mann-Allee 107 Potsdam => exact | Heinrich-Mann-Allee 107, 14473 Potsdam
+Bahnhofstraße 1 Falkensee => exact | Bahnhofstraße 1, 14612 Falkensee
+Poststraße 33 Falkensee => exact | Poststraße 33, 14612 Falkensee
+Seegefelder Str. 100 Falkensee => exact | Seegefelder Straße 100, 14612 Falkensee
+Bahnhofstraße 1, 16515 Oranienburg => exact | Bahnhofstraße 1, 16515 Oranienburg
+# Marktplatz 1 is missing in OpenStreetMap (2026-12-10), not in the official data.
+Marktplatz 1 Frankfurt (Oder) => exact | Marktplatz 1, 15230 Frankfurt (Oder)
+Neumarkt 5 Cottbus => exact | Neumarkt 5, 03046 Cottbus
+Altstädtischer Markt 10 Brandenburg an der Havel => exact | Altstädtischer Markt 10, 14770 Brandenburg an der Havel
+# A part of the street's name: Walther-Rathenau-Straße.
+Rathenaustraße 1 Eberswalde => exact | Walther-Rathenau-Straße 1, 16225 Eberswalde
+# No such street in Neuruppin (there is a Neuer Markt) – never another town's house.
+Am Markt 1 Neuruppin => none
+Lindenstraße 6 Lübben => exact | Lindenstraße 6, 15907 Lübben (Spreewald)

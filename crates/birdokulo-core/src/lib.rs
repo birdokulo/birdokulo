@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The domain of birdokulo, without I/O: normalisation, house numbers, the query parser, the intermediate format, the
+//! index with forward geocoding, and the index file as bytes. The specification is `docs/spec.md`; section numbers refer to it.
+
+pub mod attribution;
+pub mod frozen;
+pub mod housenumber;
+pub mod index;
+pub mod intermediate;
+pub mod layers;
+pub mod normalize;
+pub mod query;
+
+pub use frozen::{Frozen, FrozenError};
+pub use housenumber::{HouseNumber, HouseNumbers};
+pub use index::{Geocoder, Hit, Index, Quality, Record};
+pub use layers::{Layer, Layers};

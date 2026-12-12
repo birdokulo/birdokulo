@@ -1,0 +1,438 @@
+// SPDX-License-Identifier: MIT
+//! Label placement: place names, stations, points of interest with their symbols, house numbers, names of areas,
+//! and street and river names along their lines – most important first, none overlapping another (a grid of
+//! occupied boxes on the screen), each kind from its own zoom level (`docs/map.md`, "Labels").
+//!
+//! Names along lines are laid out glyph by glyph on the projected line, turned to its direction, kept upright, and
+//! left out where the line bends too sharply. They repeat along long lines at anchors fixed in tile units (so they
+//! do not wander while panning), and a tile places only the anchors inside its own square.
+
+use std::collections::HashMap;
+
+use birdokulo_map_format::{Class, EXTENT, Icon, LabelView, LineLabelView, TerrainGrid, TileId};
+
+use crate::style::{self, LabelLook};
+use crate::text::{self, Atlas, IconPart, TextVertex};
+use crate::{Camera, Theme};
+
+/// Label layers ([`crate::Map::set_label_mask`]): names of places (states to hamlets).
+pub const LABELS_PLACES: u32 = 1;
+/// Street names along their roads.
+pub const LABELS_ROADS: u32 = 2;
+/// Names of rivers, canals, streams and lakes.
+pub const LABELS_WATER: u32 = 4;
+/// Stations, points of interest, names of parks, squares and pedestrian areas.
+pub const LABELS_POIS: u32 = 8;
+/// House numbers.
+pub const LABELS_HOUSE_NUMBERS: u32 = 16;
+/// Every layer.
+pub const LABELS_ALL: u32 = 31;
+
+/// The layer a label class belongs to.
+pub fn layer(class: Class) -> u32 {
+    match class {
+        Class::RoadName => LABELS_ROADS,
+        Class::WaterName | Class::WaterwayName => LABELS_WATER,
+        Class::Station | Class::Poi | Class::AreaName => LABELS_POIS,
+        Class::HouseNumber => LABELS_HOUSE_NUMBERS,
+        _ => LABELS_PLACES,
+    }
+}
+
+/// Logical pixels between repeated names on a line (at the integer zoom level).
+const LINE_SPACING: f64 = 320.0;
+/// Largest turn between neighbouring glyphs of a name along a line (radians), and in all.
+const MAX_BEND: f32 = 0.55;
+const MAX_TOTAL_BEND: f32 = 1.3;
+/// The same name of the same class is not repeated closer than this (logical pixels): along lines, and for points.
+const LINE_REPEAT: f32 = 180.0;
+const POINT_REPEAT: f32 = 80.0;
+
+/// Occupied boxes on the screen, indexed by a grid of cells.
+struct Grid {
+    cell: f32,
+    cols: usize,
+    rows: usize,
+    cells: Vec<Vec<u32>>,
+    boxes: Vec<[f32; 4]>,
+}
+
+impl Grid {
+    fn new(width: f32, height: f32, cell: f32) -> Grid {
+        let (cols, rows) = ((width / cell).ceil().max(1.0) as usize, (height / cell).ceil().max(1.0) as usize);
+        Grid { cell, cols, rows, cells: vec![Vec::new(); cols * rows], boxes: Vec::new() }
+    }
+
+    fn span(&self, b: &[f32; 4]) -> (usize, usize, usize, usize) {
+        let c = |v: f32, n: usize| ((v / self.cell).floor().max(0.0) as usize).min(n - 1);
+        (c(b[0], self.cols), c(b[1], self.rows), c(b[2], self.cols), c(b[3], self.rows))
+    }
+
+    fn hits(&self, b: &[f32; 4], pad: f32) -> bool {
+        let b = [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad];
+        let (x0, y0, x1, y1) = self.span(&b);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                for i in &self.cells[y * self.cols + x] {
+                    let p = &self.boxes[*i as usize];
+                    if b[0] < p[2] && b[2] > p[0] && b[1] < p[3] && b[3] > p[1] {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn insert(&mut self, b: [f32; 4]) {
+        let i = self.boxes.len() as u32;
+        let (x0, y0, x1, y1) = self.span(&b);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                self.cells[y * self.cols + x].push(i);
+            }
+        }
+        self.boxes.push(b);
+    }
+}
+
+/// What a frame's labels come from: per drawn tile, its point and line labels and its terrain.
+pub type TileLabels<'a> = (TileId, &'a [LabelView], &'a [LineLabelView], Option<&'a TerrainGrid>);
+
+enum Candidate<'a> {
+    Point(&'a LabelView, f32, f32),
+    Line(TileId, &'a LineLabelView, Option<&'a TerrainGrid>),
+}
+
+/// The height (metres, exaggerated) of a point of a tile on its terrain.
+fn height(camera: &Camera, terrain: Option<&TerrainGrid>, x: f64, y: f64) -> f64 {
+    terrain.map_or(0.0, |t| t.at(x, y) * camera.exaggeration)
+}
+
+struct Placer<'a> {
+    camera: &'a Camera,
+    theme: &'a Theme,
+    atlas: &'a mut Atlas,
+    grid: Grid,
+    out: Vec<TextVertex>,
+    /// Centres of placed names, by class and name.
+    seen: HashMap<(Class, &'a str), Vec<(f32, f32)>>,
+    ratio: f32,
+    pad: f32,
+}
+
+/// Places the labels of the drawn tiles and the marker in the theme's looks; returns the quads and the number of
+/// labels.
+pub fn place(
+    camera: &Camera,
+    theme: &Theme,
+    tiles: &[TileLabels<'_>],
+    atlas: &mut Atlas,
+    marker: Option<(f64, f64)>,
+    mask: u32,
+    max_labels: usize,
+) -> (Vec<TextVertex>, u32) {
+    let r = camera.pixel_ratio as f32;
+    let (w, h) = (camera.width as f32, camera.height as f32);
+    let zoom10 = (camera.zoom * 10.0 + 1e-6) as u32;
+    let shown = |class: Class, min_zoom: u8| {
+        mask & layer(class) != 0 && zoom10 >= min_zoom as u32 && theme.label(class, camera.zoom as f32).is_some()
+    };
+    let mut candidates: Vec<((u8, std::cmp::Reverse<u32>), Candidate)> = Vec::new();
+    for (id, labels, lines, terrain) in tiles {
+        let n = (1u64 << id.z) as f64;
+        for l in labels.iter().filter(|l| shown(l.class, l.min_zoom)) {
+            let (wx, wy) =
+                ((id.x as f64 + l.x as f64 / EXTENT as f64) / n, (id.y as f64 + l.y as f64 / EXTENT as f64) / n);
+            let metres = height(camera, *terrain, l.x as f64, l.y as f64);
+            let Some((x, y)) = camera.to_screen_at(wx, wy, metres) else { continue };
+            let (x, y) = (x as f32, y as f32);
+            if x > -200.0 && y > -50.0 && x < w + 200.0 && y < h + 50.0 {
+                let key = (style::label_priority(l.class), std::cmp::Reverse(l.population));
+                candidates.push((key, Candidate::Point(l, x, y)));
+            }
+        }
+        for l in lines.iter().filter(|l| shown(l.class, l.min_zoom)) {
+            let key = (style::label_priority(l.class), std::cmp::Reverse(l.rank as u32));
+            candidates.push((key, Candidate::Line(*id, l, *terrain)));
+        }
+    }
+    // Stable: within a key, the tiles' own order (most important first) holds.
+    candidates.sort_by_key(|(key, _)| *key);
+    let mut p = Placer {
+        camera,
+        theme,
+        atlas,
+        grid: Grid::new(w, h, 48.0 * r),
+        out: Vec::new(),
+        seen: HashMap::new(),
+        ratio: r,
+        pad: 3.0 * r,
+    };
+    // The marker first, so labels keep clear of it.
+    if let Some((sx, sy)) = marker.and_then(|(mx, my)| camera.to_screen(mx, my)) {
+        let g = p.atlas.marker();
+        let (sx, sy) = (sx.round() as f32, sy.round() as f32);
+        let half = g.w as f32 / 2.0;
+        let rect = [sx - half, sy - half, sx + half, sy + half];
+        let (color, halo) = theme.marker();
+        text::quad(&mut p.out, rect, g, color, halo);
+        p.grid.insert(rect);
+    }
+    let mut count = 0u32;
+    for (_, c) in candidates {
+        if count as usize >= max_labels {
+            break;
+        }
+        count += match c {
+            Candidate::Point(l, x, y) => p.point(l, x, y) as u32,
+            Candidate::Line(id, l, terrain) => p.line(id, l, terrain),
+        };
+    }
+    (p.out, count)
+}
+
+impl<'a> Placer<'a> {
+    fn repeated(&self, class: Class, name: &str, (x, y): (f32, f32), min: f32) -> bool {
+        self.seen.get(&(class, name)).is_some_and(|v| v.iter().any(|(a, b)| (a - x).hypot(b - y) < min * self.ratio))
+    }
+
+    fn remember(&mut self, class: Class, name: &'a str, at: (f32, f32)) {
+        self.seen.entry((class, name)).or_default().push(at);
+    }
+
+    /// A label at a point (with its symbol, if any); whether it was placed.
+    fn point(&mut self, l: &'a LabelView, x: f32, y: f32) -> bool {
+        let (w, h) = (self.camera.width as f32, self.camera.height as f32);
+        let r = self.ratio;
+        let Some(look) = self.theme.label(l.class, self.camera.zoom as f32) else { return false };
+        let px = look.size * r;
+        if self.repeated(l.class, &l.name, (x, y), POINT_REPEAT) {
+            return false;
+        }
+        let name = if look.caps { l.name.to_uppercase() } else { l.name.clone() };
+        let spacing = if look.caps { 0.08 * px } else { 0.0 };
+        if l.icon == Icon::None {
+            // A cheap estimate first; only labels that may fit are laid out.
+            let estimate = name.chars().count() as f32 * px * (0.5 + if look.caps { 0.15 } else { 0.0 });
+            let rough = [x - estimate / 2.0, y - px * 0.6, x + estimate / 2.0, y + px * 0.3];
+            if rough[2] < 0.0 || rough[0] > w || rough[3] < 0.0 || rough[1] > h || self.grid.hits(&rough, self.pad) {
+                return false;
+            }
+            let (quads, bbox) = text::layout(self.atlas, &name, px, spacing, x, y, look.color, look.halo);
+            if self.grid.hits(&bbox, self.pad) {
+                return false;
+            }
+            self.grid.insert(bbox);
+            self.out.extend(quads);
+            self.remember(l.class, &l.name, (x, y));
+            return true;
+        }
+        // Symbol at the point, the name to its right (or else to its left).
+        let icon = style::icon_look(l.icon);
+        let (x, y) = (x.round(), y.round());
+        let half = (icon.size * r / 2.0).round();
+        let icon_box = [x - half, y - half, x + half, y + half];
+        if icon_box[2] < 0.0
+            || icon_box[0] > w
+            || icon_box[3] < 0.0
+            || icon_box[1] > h
+            || self.grid.hits(&icon_box, self.pad)
+        {
+            return false;
+        }
+        let (_, width) = text::shape(self.atlas, &name, px, spacing);
+        let gap = 3.0 * r;
+        let text_box = |left: f32| [left - 2.0, y - px * 0.62, left + width + 2.0, y + px * 0.38];
+        let Some(left) = [x + half + gap, x - half - gap - width]
+            .into_iter()
+            .find(|left| !self.grid.hits(&text_box(*left), self.pad))
+        else {
+            return false;
+        };
+        let (Some(bg), Some(symbol)) = (
+            self.atlas.icon(l.icon, IconPart::Background, 2.0 * half),
+            self.atlas.icon(l.icon, IconPart::Symbol, 2.0 * half),
+        ) else {
+            return false;
+        };
+        let (quads, bbox) = text::layout(self.atlas, &name, px, spacing, left + width / 2.0, y, look.color, look.halo);
+        for (g, color, halo) in [(bg, icon.background, look.halo), (symbol, icon.symbol, [0; 4])] {
+            let rect = [x + g.dx, y + g.dy, x + g.dx + g.w as f32, y + g.dy + g.h as f32];
+            text::quad(&mut self.out, rect, g, color, halo);
+        }
+        self.out.extend(quads);
+        self.grid.insert(icon_box);
+        self.grid.insert(bbox);
+        self.remember(l.class, &l.name, (x, y));
+        true
+    }
+
+    /// A name along a line, at each of its anchors that fits; returns how many were placed.
+    fn line(&mut self, id: TileId, l: &'a LineLabelView, terrain: Option<&TerrainGrid>) -> u32 {
+        let camera = self.camera;
+        let (w, h) = (camera.width as f32, camera.height as f32);
+        let r = self.ratio;
+        let n = (1u64 << id.z) as f64;
+        let e = EXTENT as f64;
+        let mut screen: Vec<[f32; 2]> = Vec::with_capacity(l.points.len());
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for (u, v) in &l.points {
+            let (wx, wy) = ((id.x as f64 + *u as f64 / e) / n, (id.y as f64 + *v as f64 / e) / n);
+            let Some((x, y)) = camera.to_screen_at(wx, wy, height(camera, terrain, *u as f64, *v as f64)) else {
+                return 0;
+            };
+            let (x, y) = (x as f32, y as f32);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            screen.push([x, y]);
+        }
+        if x1 < 0.0 || y1 < 0.0 || x0 > w || y0 > h {
+            return 0;
+        }
+        // Arc lengths: in tile units (for the anchors) and on the screen (for the glyphs).
+        let mut units = vec![0.0f64];
+        let mut arc = vec![0.0f32];
+        for i in 1..l.points.len() {
+            let (a, b) = (l.points[i - 1], l.points[i]);
+            units.push(units[i - 1] + ((b.0 - a.0) as f64).hypot((b.1 - a.1) as f64));
+            arc.push(arc[i - 1] + (screen[i][0] - screen[i - 1][0]).hypot(screen[i][1] - screen[i - 1][1]));
+        }
+        let total = *arc.last().unwrap();
+        let Some(look) = self.theme.label(l.class, camera.zoom as f32) else { return 0 };
+        let px = look.size * r;
+        if total < px * 2.0 {
+            return 0;
+        }
+        let (glyphs, width) = text::shape(self.atlas, &l.name, px, 0.0);
+        if width <= 0.0 || total < width + 4.0 * r {
+            return 0;
+        }
+        // Anchors fixed in tile units for the integer zoom level: they do not move while panning.
+        let length = *units.last().unwrap();
+        let over = (camera.zoom.floor() - id.z as f64).max(0.0).exp2();
+        let spacing = LINE_SPACING * (e / 256.0) / over;
+        let count = (length / spacing).floor().max(1.0) as usize;
+        let mut placed = 0;
+        for k in 0..count {
+            let s = (k as f64 + 0.5) * length / count as f64;
+            let i = units.partition_point(|u| *u < s).clamp(1, units.len() - 1);
+            let t = ((s - units[i - 1]) / (units[i] - units[i - 1]).max(1e-9)) as f32;
+            let (a, b) = (l.points[i - 1], l.points[i]);
+            let (au, av) = (a.0 as f32 + (b.0 - a.0) as f32 * t, a.1 as f32 + (b.1 - a.1) as f32 * t);
+            if au < 0.0 || av < 0.0 || au >= EXTENT as f32 || av >= EXTENT as f32 {
+                continue;
+            }
+            let centre = (arc[i - 1] + (arc[i] - arc[i - 1]) * t).clamp(width / 2.0, total - width / 2.0);
+            if let Some(quads) = self.along(&screen, &arc, centre, &glyphs, width, px, look, l) {
+                self.out.extend(quads);
+                placed += 1;
+            }
+        }
+        placed
+    }
+
+    /// Glyph quads for a name centred at arc length `centre` of a screen polyline, or none if it does not fit.
+    #[allow(clippy::too_many_arguments)]
+    fn along(
+        &mut self,
+        screen: &[[f32; 2]],
+        arc: &[f32],
+        centre: f32,
+        glyphs: &[(f32, text::Glyph)],
+        width: f32,
+        px: f32,
+        look: LabelLook,
+        l: &'a LineLabelView,
+    ) -> Option<Vec<TextVertex>> {
+        let (w, h) = (self.camera.width as f32, self.camera.height as f32);
+        // Point and direction at an arc length.
+        let at = |s: f32| -> ([f32; 2], [f32; 2]) {
+            let i = arc.partition_point(|a| *a < s).clamp(1, arc.len() - 1);
+            let (a, b) = (screen[i - 1], screen[i]);
+            let len = (arc[i] - arc[i - 1]).max(1e-6);
+            let t = ((s - arc[i - 1]) / len).clamp(0.0, 1.0);
+            ([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], [(b[0] - a[0]) / len, (b[1] - a[1]) / len])
+        };
+        let (start, end) = (at(centre - width / 2.0).0, at(centre + width / 2.0).0);
+        let mid = at(centre).0;
+        if mid[0] < 0.0 || mid[1] < 0.0 || mid[0] > w || mid[1] > h {
+            return None;
+        }
+        if self.repeated(l.class, &l.name, (mid[0], mid[1]), LINE_REPEAT) {
+            return None;
+        }
+        // Read from left to right: walk the line backwards where it runs to the left.
+        let reversed = end[0] < start[0];
+        let half = px * 0.42;
+        let mut placed: Vec<([f32; 2], [f32; 2], text::Glyph)> = Vec::with_capacity(glyphs.len());
+        let (mut previous, mut lo, mut hi) = (None::<f32>, f32::MAX, f32::MIN);
+        for (pen, g) in glyphs {
+            let c = pen + g.advance / 2.0;
+            let s = if reversed { centre + width / 2.0 - c } else { centre - width / 2.0 + c };
+            let (p, mut d) = at(s);
+            if reversed {
+                d = [-d[0], -d[1]];
+            }
+            let angle = d[1].atan2(d[0]);
+            if let Some(prev) = previous {
+                let turn =
+                    (angle - prev + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                if turn.abs() > MAX_BEND {
+                    return None;
+                }
+            }
+            previous = Some(angle);
+            lo = lo.min(angle);
+            hi = hi.max(angle);
+            if hi - lo > MAX_TOTAL_BEND {
+                return None;
+            }
+            let b = [p[0] - half, p[1] - half, p[0] + half, p[1] + half];
+            if b[0] < 0.0 || b[1] < 0.0 || b[2] > w || b[3] > h || self.grid.hits(&b, self.ratio) {
+                return None;
+            }
+            placed.push((p, d, *g));
+        }
+        let mut out = Vec::with_capacity(placed.len() * 6);
+        let baseline = px * 0.35;
+        for (p, d, g) in placed {
+            self.grid.insert([p[0] - half, p[1] - half, p[0] + half, p[1] + half]);
+            if g.w == 0 || g.h == 0 {
+                continue;
+            }
+            let normal = [-d[1], d[0]];
+            let (xl0, yl0) = (g.dx - g.advance / 2.0, baseline + g.dy);
+            let (xl1, yl1) = (xl0 + g.w as f32, yl0 + g.h as f32);
+            let corner = |x: f32, y: f32| [p[0] + x * d[0] + y * normal[0], p[1] + x * d[1] + y * normal[1]];
+            let corners = [corner(xl0, yl0), corner(xl1, yl0), corner(xl0, yl1), corner(xl1, yl1)];
+            text::quad_at(&mut out, corners, g, look.color, look.halo);
+        }
+        self.remember(l.class, &l.name, (mid[0], mid[1]));
+        Some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_finds_overlaps() {
+        let mut g = Grid::new(500.0, 300.0, 48.0);
+        g.insert([100.0, 100.0, 180.0, 120.0]);
+        assert!(g.hits(&[170.0, 110.0, 200.0, 130.0], 0.0));
+        assert!(!g.hits(&[190.0, 110.0, 220.0, 130.0], 0.0));
+        assert!(g.hits(&[190.0, 110.0, 220.0, 130.0], 12.0));
+        // Boxes reaching outside the screen go into the border cells.
+        g.insert([-50.0, -50.0, 10.0, 10.0]);
+        assert!(g.hits(&[-10.0, -10.0, 0.0, 0.0], 0.0));
+    }
+
+    #[test]
+    fn layers() {
+        assert_eq!(layer(Class::RoadName), LABELS_ROADS);
+        assert_eq!(layer(Class::City), LABELS_PLACES);
+        assert_eq!(layer(Class::HouseNumber), LABELS_HOUSE_NUMBERS);
+        assert_eq!(LABELS_ALL, LABELS_PLACES | LABELS_ROADS | LABELS_WATER | LABELS_POIS | LABELS_HOUSE_NUMBERS);
+    }
+}

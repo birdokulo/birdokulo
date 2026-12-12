@@ -1,0 +1,907 @@
+---
+title: Map
+nav_order: 6
+---
+
+# The map engine
+
+The map of birdokulo: drawn on the client's GPU from vector tiles that the server only delivers. One Rust core
+(wgpu) runs natively (Flutter via a C ABI, headless snapshots) and in the browser (WebAssembly, WebGPU with a WebGL 2
+fallback). No third-party tile servers, fonts or scripts: everything comes from your own data and your own server.
+
+Status: prototype, 2026-12. Measurements are from one machine (Apple M1 Max, macOS, Metal) and one data set
+(Geofabrik `germany-latest.osm.pbf`); other hardware is OPEN.
+
+## Layout
+
+| Path | What | Licence |
+|---|---|---|
+| `crates/birdokulo-map-format` | tile format `.bmt` and archive `.bmap` (encode, validating parser, Web Mercator) | MIT |
+| `crates/birdokulo-map` | the engine: camera, tile cache, wgpu renderer, labels, themes; the label font (Noto Sans, OFL-1.1) | MIT |
+| `crates/birdokulo-map-ffi` | C ABI for Flutter and other native hosts (`include/birdokulo_map.h`) | MIT |
+| `crates/birdokulo-map-wasm` | WebAssembly binding (wasm-bindgen) | MIT |
+| `crates/birdokulo-map-prep` | OSM PBF, LoD2 and terrain → tiles; packs them; a small static tile server | AGPL-3.0-or-later |
+| `packages/flutter` | Flutter package `birdokulo_sdk`: the binding and the map widget | MIT |
+| `packages/flutter/example` | its example: a macOS app with search and a theme menu | AGPL-3.0-or-later |
+| `packages/ts` | TypeScript SDK `@birdokulo/sdk`: the map class, tile sources, the WASM core | MIT |
+| `packages/ts/examples/solid` | its example with SolidJS: the map with search and a theme menu | AGPL-3.0-or-later |
+
+**Licences:** what other apps embed (format, engine, ffi, wasm, the Flutter package, the TypeScript SDK) is MIT; the
+preparation, the server and the examples are AGPL-3.0-or-later – the split is **to be confirmed (OPEN)** with the
+licence decision of birdokulo. Map data © OpenStreetMap contributors, ODbL 1.0 – every client must show the
+attribution (`birdokulo_map::ATTRIBUTION`, grown by the sources of what is drawn: `attribution()`).
+
+**Native library of the Flutter package (OPEN):** the package does not build or bundle the Rust library yet; the
+example's build script does (`libbirdokulo_map_ffi.dylib` into the app). Before publishing, the package builds it
+itself (Dart build hooks or a podspec) – until then `publish_to: none`, and the SDK is `private` likewise.
+
+## Build and run
+
+Tools come from nix; Rust from `rust-toolchain.toml`. Commands run in the repository; data lives in `../.local/data/`
+beside it (never in Git).
+
+```bash
+nix shell nixpkgs#rustup -c cargo build --release -p birdokulo-map-prep
+```
+
+**Prepare tiles** (Germany with labels – street names, stations, points of interest, house numbers: about 95 s
+and 10.1 GB peak memory on an M1 Max, 4.3 GB of tiles; see
+["Measurements"](#measurements)):
+
+```bash
+target/release/birdokulo-map-prep build --input ../.local/data/osm/germany-latest.osm.pbf --out ../.local/data/map/de
+```
+
+**3D buildings** (z14 tiles, drawn from z15): `--buildings` extrudes every OpenStreetMap building (ways and
+multipolygons, with `building:part` parts; about 5 minutes and 7.3 GB more for Germany, peak memory 6.8 GB;
+`--building-bands N` trades passes for memory, default 8), `--buildings-bbox west,south,east,north` limits them to
+boxes (repeatable, for quick tests), `--lod2 <state>=<path>` (repeatable; `--lod2-by <path>` for Bavaria) adds the
+states' LoD2 models with their roofs in place of the OSM buildings they cover – CityGML files, ZIPs of them, or
+directories of either, read per band so that memory stays bounded. All of Germany with 14 states' LoD2 and terrain:
+35 minutes, peak memory 19.2 GB, 55 M LoD2 buildings, 12.7 GB of tiles ("Measurements"):
+
+```bash
+L=../.local/data/lod2
+target/release/birdokulo-map-prep build --input ../.local/data/osm/germany-latest.osm.pbf --out ../.local/data/map/de \
+  --buildings --building-bands 32 --terrain ../.local/data/dem/bkg-dgm200/unpacked/dgm200/dgm200_utm32s.tif \
+  --lod2 by=$L/by/files --lod2 bw=$L/bw/files --lod2 nw=$L/nw/files   # … one per state
+```
+
+**Terrain:** `--terrain <file.tif>` lays everything on an elevation model (GeoTIFF in ETRS89 / UTM; the BKG DGM200,
+200 m, dl-de/by-2.0, from `daten.gdz.bkg.bund.de/produkte/dgm/dgm200/aktuell/`): a 17 × 17 height grid per tile,
+fills and lines cut along it where the ground bends, buildings standing on it with level roofs (Brandenburg:
++44 MB, 175 MB in all):
+
+```bash
+target/release/birdokulo-map-prep build --input ../.local/data/osm/germany-latest.osm.pbf --out ../.local/data/map/de \
+  --buildings --terrain ../.local/data/dem/bkg-dgm200/unpacked/dgm200/dgm200_utm32s.tif
+```
+
+**Serve them** (static files work as well: `meta.json` plus `z/x/y.bmt`; missing tiles are 404):
+
+```bash
+target/release/birdokulo-map-prep serve --dir ../.local/data/map/de --port 18098
+```
+
+Tiles are stored zlib-compressed. **Pack them into one file** (identical tiles once) and serve that – or put the
+`.bmap` on any static host with range requests and open the web demo with `?archive=<url>`:
+
+```bash
+target/release/birdokulo-map-prep pack --dir ../.local/data/map/de --out ../.local/data/map/de.bmap
+```
+
+```bash
+target/release/birdokulo-map-prep serve --archive ../.local/data/map/de.bmap --port 18098
+```
+
+**Headless snapshot** (PNG plus frame times; `BIRDOKULO_PITCH` and `BIRDOKULO_BEARING` tilt and turn the view,
+`BIRDOKULO_THEME` picks `cigno`, `korvo`, `amtlich` or a style file `*.json`):
+
+```bash
+nix shell nixpkgs#rustup -c cargo run --release -p birdokulo-map --example snapshot -- ../.local/data/map/de 13.41 52.52 11 1200 900 2 berlin.png
+```
+
+**Web** – the TypeScript SDK `@birdokulo/sdk` and its SolidJS example (needs `wasm-bindgen-cli` in exactly the version of the `wasm-bindgen` crate, 0.2.130; nixpkgs has 0.2.129
+– `cargo install wasm-bindgen-cli --version =0.2.130 --locked --root <dir>` and put `<dir>/bin` on `PATH`):
+
+```bash
+cd packages/ts && nix shell nixpkgs#rustup -c bash scripts/build-wasm.sh
+```
+
+```bash
+cd packages/ts && nix shell nixpkgs#nodejs_26 nixpkgs#pnpm -c bash -c 'pnpm install && pnpm --dir examples/solid dev'
+```
+
+The dev server (port 8096) proxies `/tiles` to the tile server (18098) and `/api` to the birdokulo geocoder (18097).
+`?gl` forces WebGL 2; `?q=…` searches and picks the first hit; `?theme=korvo` (or `amtlich`) picks a theme.
+`?lon=&lat=&zoom=&pitch=&bearing=` sets the first view; `?labels=` picks the label layers (bits: 1 places, 2 street
+names, 4 water names, 8 stations and points of interest, 16 house numbers; default 31); `?terrain=` the terrain
+exaggeration (0 flat, 1 true heights, the default). `BIRDOKULO_TILES` and
+`BIRDOKULO_WEB_PORT` move the tile server and the dev server. Right-drag or
+Ctrl-drag turns and tilts; two fingers twist to turn and move up or down together to tilt; the 2D/3D button switches between flat footprints on flat terrain and buildings on the terrain (the camera stays free); the compass shows where north is and turns the map back to north; the third button looks straight down again.
+
+**Flutter** – the package `birdokulo_sdk` and its example, a macOS app: Apple Silicon, macOS 27 or later. Build it once (needs nix; the first build also makes a
+writable shadow of the Flutter SDK under `../.local/tools/`, about 730 MB, because Flutter cannot thin its read-only
+framework from the Nix store):
+
+```bash
+nix shell nixpkgs#flutter nixpkgs#rustup -c packages/flutter/example/scripts/build-macos.sh
+```
+
+The app is `packages/flutter/example/build/macos/Build/Products/Release/birdokulo_map_demo.app`, signed ad hoc for this machine (no
+App Store). It reads the tile archive straight from disk – by default `../.local/data/map/de.bmap`; another one as
+the second argument of the script (`build-macos.sh release <file.bmap> [geocoder URL]`). The sandbox may read only
+that folder (entitlements made by the script). Search needs the birdokulo geocoder running first (this repository,
+port 18095):
+
+```bash
+birdokulo serve --data ../.local/data/de.birdokulo
+open packages/flutter/example/build/macos/Build/Products/Release/birdokulo_map_demo.app
+```
+
+Without it the map works and the search box says the geocoder is not reachable. Settings live in the bundle
+(`Contents/Resources/birdokulo.json`); the environment overrides them: `BIRDOKULO_ARCHIVE`, `BIRDOKULO_TILES` (a tile server
+instead of the archive), `BIRDOKULO_GEOCODER`. Demo: `BIRDOKULO_DEMO_QUERY`, `BIRDOKULO_DEMO_VIEW=lon,lat,zoom`,
+`BIRDOKULO_DEMO_PITCH`, `BIRDOKULO_DEMO_BEARING`, `BIRDOKULO_DEMO_LABELS` (label layers as `?labels=`), `BIRDOKULO_DEMO_TERRAIN`
+(exaggeration), `BIRDOKULO_SCREENSHOT`, `BIRDOKULO_DEMO_EXIT=1` (start the binary in `Contents/MacOS/` for these).
+Right-drag or Ctrl-drag turns and tilts; trackpad rotation turns; the 2D/3D button switches between flat footprints on flat terrain and buildings on the terrain (the camera stays free); the compass shows where north is and turns the map back to north; the third button looks straight down again.
+
+**Themes**: three built in (cigno, korvo, amtlich), and styles of one's own as JSON that extend one of
+them and change only what they name – format and API in ["Styles and themes"](#styles-and-themes). Both
+demos have a theme menu.
+
+**Geocoder**: the search box calls `GET /api/v1/search?q=…&limit=…` of `birdokulo serve`.
+
+## Goals
+
+- **Rendering on the client, data from the server.** The server delivers prepared tiles as static files; it does
+  not draw. Everything a style decides (colour, width, order, labels) happens on the client's GPU.
+- **One core, many hosts.** The same Rust crate draws in Flutter (native, via a C ABI), in the browser (WebAssembly)
+  and headless (tests, snapshots).
+- **Self-hosted.** No third-party tile servers, fonts, scripts or telemetry. A target server has 2 vCPU and 4 GB.
+- **Germany first, correctly:** Web Mercator, pan and zoom, country and state borders, coastline and water, the main
+  roads, settlements with labels, level of detail per zoom.
+
+## Architecture
+
+```
+germany-latest.osm.pbf ──► birdokulo-map-prep build ──► <dir>/meta.json, <dir>/z/x/y.bmt
+                                                         │  (static files; `birdokulo-map-prep serve` or any web server)
+                                                         ▼
+              ┌──────────── host: fetches tiles, forwards input ────────────┐
+              │  Flutter (dart:ffi → crates/birdokulo-map-ffi)   Web (wasm → crates/birdokulo-map-wasm)  │
+              └──────────────────────────┬──────────────────────────────────┘
+                                         ▼
+                        crates/birdokulo-map (birdokulo-map): camera, tile cache,
+                        wgpu pipelines, label placement – no I/O
+                                         ▼
+                              Metal / Vulkan / DX12 / WebGPU / WebGL 2
+```
+
+The engine does **no I/O** and owns no event loop. The host asks `requests()` for the tiles to fetch, answers with
+`tile_loaded(id, bytes)` or `tile_missing(id)`, forwards input (`pan`, `zoom_around`, `set_view`) and calls
+`render()` when `needs_redraw()` says so. That keeps the core the same on every platform: fetching, threads and
+caching over HTTP belong to the host.
+
+**Packages (decided 2026-12-11, split 2026-12-12):** the Flutter package `birdokulo_sdk` (`packages/flutter`) and the
+TypeScript SDK `@birdokulo/sdk` (`packages/ts`) are thin wrappers of the Rust core (`crates/birdokulo-map-ffi`,
+`crates/birdokulo-map-wasm`): every feature is built in Rust and exposed 1:1, the wrappers add only platform glue
+(texture, fetching, gestures). The demos are their examples (`packages/flutter/example`, `packages/ts/examples/solid`):
+UI only. Everything lives in this repository, like the geocoder (until 2026-12-12 a repository of its own, `engine`).
+
+### Why a plain C ABI for Flutter
+
+flutter_rust_bridge would generate bindings and async plumbing, but adds a code generator, a Dart package and a
+runtime to keep in step with both toolchains. The API here is small (about 20 functions, numbers in and out, one
+byte buffer each way), so a hand-written C ABI (`crates/birdokulo-map-ffi/include/birdokulo_map.h`) plus `dart:ffi` is less to
+maintain, needs no Dart packages and serves any other native host (Swift, Kotlin, C) as well. The library owns the
+staging buffer for tile bytes, so Dart needs no allocator.
+
+The Flutter demo renders offscreen and copies RGBA pixels into a `ui.Image` (engine 1–2 ms, the copy into Flutter
+6–11 ms per frame). A zero-copy path – a shared Metal texture (IOSurface) registered as a Flutter `Texture` – is the
+next step (OPEN); it needs a few lines of platform code per OS.
+
+## Tile format (`.bmt`, version 8)
+
+Tiles are `z/x/y` in Web Mercator (XYZ, y down), zoom 0 to 14; above 14 the client overzooms the z14 tiles. A tile
+holds what the GPU draws, already prepared: the client copies byte ranges into buffers without touching a vertex.
+
+All numbers little-endian; every section starts on a 4-byte boundary.
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | magic `BMT1` (`FGT1` before 2026-12-12, still read until the next version) |
+| 4 | 2 | version (`6`) |
+| 6 | 1 | z |
+| 7 | 1 | bytes per index: 2 (`u16`, when all three vertex counts are ≤ 65 536) or 4 (`u32`) |
+| 8 | 4 | x |
+| 12 | 4 | y |
+| 16 | 4 | flags: sources the tile's content needs named (bits 0–15: LoD2 of the states, bit 16: terrain; `SOURCES`) |
+| 20 | 4 × 9 | counts: fill vertices, fill indices, line vertices, line indices, building vertices, building indices, labels, line labels, terrain samples per side (0 or 17) |
+| 56 | … | the sections in that order, each padded to 4 |
+
+Other versions are refused (1: no buildings, 36-byte header; 2: 12-byte building vertices with normals; 3: a class
+byte instead of colours, no line labels; 4: 48-byte header, no line labels, label bytes 6–7 unused; 5: 52-byte
+header, no terrain); clients put the version from `meta.json` into tile URLs (`?v=6`), so a browser cache never
+hands them tiles of an older format.
+
+**Compression:** every tile is stored zlib-compressed (`format::compress`, level 6, `miniz_oxide`);
+`format::decompress` takes compressed or raw tiles (raw ones start with `BMT1` or `FGT1`, which is never a zlib header) and
+refuses more than 64 MiB of output (`MAX_TILE_LEN`), so a hostile tile cannot exhaust memory. The renderer's
+`tile_loaded` decompresses before parsing; hosts pass the bytes as fetched.
+
+- **Coordinates** are tile-local, `0..4096` (`EXTENT`), `i16`, so geometry may reach outside the tile (lines carry a
+  buffer of 192 units so joins at the edge are right; the client clips each tile to its square with a scissor).
+- **Fill vertex** (8 bytes): `x: i16, y: i16, class: u16, reserved: u16`. Fills are triangulated (earcut).
+- **Line vertex** (8 bytes): `x: i16, y: i16, ex: i8, ey: i8, class: u8, reserved: u8`. Every point of a line is
+  stored twice, with the extrusion vector (miter, clamped to 2, × 63) pointing to either side; the vertex shader
+  moves it by half the line width in **pixels**, so widths stay constant while zooming. Two triangles per segment.
+- **Building vertex** (8 bytes): `x: i16, y: i16, height: u16` (decimetres above the ground), `class: u8` (the
+  building's use, 8–15, see Class), `colour: u8` – 0 = none, 2–217 a 6×6×6 RGB cube, 218–253 36 greys
+  (`format::palette_index` picks the nearest of both for `building:colour`), others refused. Walls and roof have
+  one colour, the style's for the class; the shader mixes a data colour in by the theme's `buildings.data_colours`
+  (default 0 since format 7: one colour per use reads calmer than mapped roof colours);
+  `Map::set_data_colours(0..1)` overrides it until the next theme. Vertices are shared by the faces that
+  meet in them (an extruded footprint of n points has 2n vertices: the top ones carry the roof too); the fragment
+  shader takes each face's normal from the screen-space derivatives of the position, turns it towards the camera,
+  and draws faces that look up (normal z > 0.35) in the roof colour. Version 2 stored a normal per
+  vertex and so needed separate vertices per face: about 2.9× the bytes. Only in z14 tiles (the highest level,
+  overzoomed above it); a building lies wholly in the tile of its centre, not clipped.
+- **Label** (12 bytes + name, padded to 4): `x: i16, y: i16, class: u8, name length: u8, icon: u8, min zoom: u8,
+  rank: u32`, then the UTF-8 name (at most 255 bytes, cut at a character boundary). `min zoom` is in tenths of a
+  zoom level (0: from the tile's own level on); `rank` is the population for places, else larger first within a
+  class. Icons: 0 none, 1 railway station, 2 subway/light rail station or halt, 3 bus or tram stop, 4 school, 5
+  hospital, 6 pharmacy, 7 town hall, 8 church (christian place of worship), 9 other place of worship, 10 museum,
+  11 park, 12 food and drink (restaurant, fast food, pub, bar, beer garden), 13 café, 14 shop (supermarket,
+  department store, mall), 15 hotel (hostel, guest house), 16 culture (theatre, cinema, concert hall, arts centre,
+  library, gallery), 17 sight (attraction, viewpoint, zoo, castle, monument), 18 university or college, 19 sport
+  (sports centre, stadium, swimming pool), 20 police (format 8); the client draws them itself.
+- **Line label** (8 bytes + points + name, padded to 4): `class: u8, name length: u8, min zoom: u8, rank: u8,
+  point count: u16, reserved: u16`, then `point count` × (`x: i16, y: i16`), then the UTF-8 name. The line is
+  clipped to the tile plus a buffer of 1024 units (`LINE_LABEL_BUFFER`), so a name may run past the tile's edge;
+  the client places a name only where its middle lies inside the tile. At most 4096 points.
+- **Terrain grid** (`TerrainGrid`; 4 + 580 bytes): `base: i32` (decimetres), then 17 × 17 `u16` decimetres above
+  it, row by row (row 0 at `y = 0`); sample `(i, j)` lies at tile units `(i, j) · 256`, the edges included, so
+  neighbouring tiles share their edge samples. Each cell is split by its diagonal from top left to bottom right;
+  the height is linear in each of the two triangles (`TerrainGrid::at`, and the same in the shader). A tile without
+  a grid is flat (height 0).
+- **Class** (in fill, line, label and building vertices) indexes the client's style table: fills 0–7 (0
+  residential, 1 industrial – also commercial, retail, railway land, garages –, 2 grass – meadows, greens,
+  allotments, heath, golf –, 3 park – gardens, playgrounds, cemeteries –, 4 forest, 5 pitch – tracks, sports
+  centres, stadiums –, 6 pedestrian – pedestrian areas, squares, market places –, 7 water; format 8: land use
+  first, water last, so a park's pond shows), buildings 8–15 by use (8 unknown, 9 residential, 10 commercial,
+  11 industrial, 12 public, 13 religious, 14 transport, 15 outbuildings), lines 16–47 (16 stream, 17 canal,
+  18 river, 19 coastline, 20 state and 21 country boundary, 22 rail, 23 path – footways, paths, cycleways,
+  pedestrian streets, steps (not tracks and bridleways: too much data for what they show); in z14 tiles –, 24 service road, 25 minor … 30 motorway), labels 48–63 (point labels 48–58: state, city, town, village,
+  suburb, hamlet, station, point of interest, house number, water name, area name; line labels 59 street name,
+  60 waterway name). Classes are drawn in their numeric order within each kind.
+- `meta.json` next to the tiles: format, version, tile URL template, min/max zoom, bounds (degrees, from all line
+  points – the country border alone covers only part of a state's extract), attribution, tile count, size and per-zoom statistics. Clients read `maxzoom` and `bounds` (tiles
+  outside the bounds are never requested).
+
+`TileView::parse` validates the header, every count against the length, every index against its vertex count and
+every class, so a broken or hostile tile is refused, not drawn.
+
+### Level of detail
+
+A class enters the tiles at its minimum zoom (`Class::min_zoom`); state labels leave after z7.
+
+| z | added |
+|---|---|
+| 0 | coastline, country border |
+| 4 | state borders, state labels (to z7), cities |
+| 5 | motorways |
+| 6 | water areas, rivers, trunk roads |
+| 7 | towns |
+| 8 | forest, primary roads |
+| 9 | secondary roads, residential areas |
+| 10 | tertiary roads, canals, railways, villages |
+| 11 | suburbs; road links (`*_link`) |
+| 12 | minor roads (residential, unclassified, service …) |
+| 13 | streams, hamlets |
+
+**Labels** (`crates/birdokulo-map-prep/src/labels.rs`; shown from the zoom in the table, in the tiles from the integer level below
+it, at most 14):
+
+| Label | shown from | from OSM |
+|---|---|---|
+| railway station | 10 (DB category 1–2), 12 (3–4), 12.5 (unknown), 13 (5–7) | `railway=station` |
+| subway, light rail station, halt | 14 | `railway=station` + `station=subway/light_rail` (or `subway=yes`, `light_rail=yes`) without `train=yes`; `railway=halt` |
+| river, canal, stream names (along the line) | 12, 13, 15 | `waterway=river/canal/stream` + `name` |
+| lake and pond names | 10–16 by area (≈ 50 × 50 px) | `natural=water` (not `water=river/canal/stream/ditch/drain`), ways and multipolygons |
+| street names (along the line) | trunk, primary 13; secondary 13.5; tertiary 14; residential, unclassified, living street 15; pedestrian street 16 | `highway=*` + `name` (motorways left out) |
+| hospital | 14 | `amenity=hospital` |
+| town hall, museum | 15 | `amenity=townhall`, `tourism=museum` |
+| park | 13–16 by area | `leisure=park` |
+| school, place of worship | 15.5 | `amenity=school`, `amenity=place_of_worship` (`religion=christian`: church symbol) |
+| square, pedestrian area | 15–17 by area (nodes 16) | `place=square`, `highway=pedestrian` + `area=yes` |
+| pharmacy, bus and tram stop | 16.5 | `amenity=pharmacy`, `highway=bus_stop`, `railway=tram_stop` |
+| house number | 17 | `addr:housenumber` on nodes and closed ways (up to 15 bytes) |
+
+Every label but house numbers needs a `name`. Areas (closed ways, multipolygons) are labelled at their centroid,
+or – when that lies outside, as in a U-shaped lake – in the middle of the widest stretch inside on the horizontal
+line through it. Ways with the same name, class and zoom that share end nodes are joined before tiling (a street
+split at every crossing becomes one line). A building's house number goes to the middle of two nodes half the
+outline apart (no full centroid: Germany has 17 million numbered building ways, and every node would need its
+position).
+
+Per zoom, the preparation simplifies with Douglas–Peucker (0.5 px; 1 unit at z14), drops areas under 16 px² and
+lines under 2 px (except at z14), merges ways of the same class that share end nodes (5.1 million ways →
+1.7 million lines), and assembles multipolygons from their rings.
+
+## Preparation (`birdokulo-map-prep`)
+
+Three parallel passes over the PBF (osmpbf `BlobReader` + rayon): relations (multipolygons, boundaries), ways
+(classified, with the node ids they need), nodes (positions of only those nodes, and places). Then per zoom, from
+the top down, every feature is simplified, clipped by recursive halving (Liang–Barsky for lines,
+Sutherland–Hodgman for rings), quantised, triangulated or extruded and written. The output directory must be empty
+or hold an earlier build (`meta.json`).
+
+`birdokulo-map-prep serve` is a small std-only HTTP server for these files (only `meta.json` and `digits/digits/digits.bmt`
+are served, CORS `*`, keep-alive). Any static web server works too.
+
+### Buildings (`--buildings`, `--buildings-bbox`, `--building-bands`, `--lod2-by`)
+
+A stage of its own, after the other layers are written and their memory is given back: it adds the buildings to
+the z14 tiles (reading each tile back with `Tile::decode`, or creating it).
+
+- **Memory in strips:** one pass collects the building multipolygons and a histogram of node longitudes (0.01°).
+  The longitude range is then cut into `--building-bands` strips (default 8) with equal numbers of nodes. Per
+  strip: one pass keeps the nodes of the strip plus 0.03° on either side (`id` and fixed-point degrees, 16 bytes
+  each, sorted), one pass over the ways resolves building ways and multipolygon members; a building belongs to the
+  strip of its centre. Memory is bounded by the largest strip, not by the country; the price is two passes per
+  strip. A building reaching more than 0.03° (about 2 km) past its strip's edge is lost (none expected).
+- **Outlines and parts (Simple 3D Buildings):** a feature with `building:part=*` is a part – also when it carries
+  `building=*` as well (the Humboldt Forum, the Altes Museum); one with only `building=*` is an outline. Both come
+  from closed ways and from `type=multipolygon` relations (outer rings with their inner rings). An outline whose
+  parts (by their centres) cover at least half of its area is left out: the parts carry the shape (domes and
+  towers at their own `min_height`). `type=building` relations only group outline and parts; their members are
+  read as they are.
+- **Heights:** `height` (and `min_height`), else (`building:levels` + `roof:levels`) × 3 m (and
+  `building:min_level`), else by type (garage, shed … 3 m; house, detached … 7 m; otherwise 9 m). Units: metres,
+  km, feet (`40 ft`, `40'`, `12'6"`); others are refused. A part without height or levels takes the explicit height
+  of an outline that contains it (else the type default). Footprints under 4 m² are skipped.
+- **Roofs** (`roofs.rs`, `roof:shape`, `roof:height`/`roof:levels`, `roof:orientation`, `roof:direction`):
+  skillion, gabled, hipped, half-hipped, gambrel, mansard and round are the lowest of a few planes over the
+  footprint's oriented bounding box (round: tangent planes), so they work on any footprint: the footprint is clipped
+  per plane (Sutherland–Hodgman) and each region triangulated (earcut); walls get extra points where the lowest
+  plane changes. Pyramidal and cone are fans to the centroid, dome and onion rings drawn in towards it.
+  `building:shape=sphere` is an ellipsoid between `min_height` and `height` (the Fernsehturm's ball),
+  `building:shape=cone|pyramid` makes the whole part roof. Without `roof:height`: dome = radius, onion = 1.5 ×,
+  cone = 2 × radius, round = half the width, others 0.7 × half the width; at most 0.6 of the total height.
+  Footprints with holes keep a flat roof. Colour from `building:colour` (`#rgb`, `#rrggbb`, about 25 names).
+  **Use** (`buildings::use_of`): from `building=*` (or `building:part=*`) – `house`, `apartments` … residential,
+  `retail`, `office`, `hotel` … commercial, `industrial`, `warehouse` … industrial, `school`, `hospital`,
+  `civic` … public, `church`, `mosque` … religious, `train_station`, `parking` … transport, `garage`, `shed`, `barn`
+  … outbuildings; for `building=yes` from what is mapped on the building (`amenity`, `shop`, `office`,
+  `tourism=hotel`, `craft`); else unknown.
+- **Ways past their strip:** an incomplete building way whose found nodes lie mostly in the strip is noted; after
+  all strips one more pass over ways and nodes resolves these (`past their strip` in the log); `incomplete` counts
+  truly missing nodes only.
+- **LoD2** (`--lod2 <state>=<path>`, repeatable; `--lod2-by <path>` = `--lod2 by=<path>`): CityGML 1.0 as all
+  states but Saarland and Thüringen publish it (checked on one sample per state, 2026-12-11: bw, by, be, bb, hb,
+  hh, he, mv, ni, nw, rp, sn, st, sh; all `gml:posList` in `gml:LinearRing`, no `gml:pos`). A path is a file or a
+  directory searched for `.gml`, `.xml` and `.zip` files; files without buildings (empty tiles) are skipped.
+  ZIPs are read in place (`zip.rs`: stored or deflated entries, CRC-32 checked, at most 4 GiB per entry, ZIP64
+  sizes and end records – Hessen marks even 2 GB entries so –, no encryption; names only compared, never used as
+  paths); a ZIP inside a ZIP (Bremen) is read as one unit. A `.zip` that is no ZIP (Sachsen's server answered 20
+  of 4,938 tiles with an HTML page and status 200) is left out with a warning; a damaged ZIP stops the run. The
+  index is built before the main stage, so a bad document fails in seconds.
+  **Per band, not all at once:** the models of all of Germany would need over 100 GB (about 2.3 KB per building,
+  measured on Bremen, Berlin and Hamburg: 1.36 M buildings, 3.2 GB peak). So the preparation first indexes every
+  document – the longitudes of its `gml:Envelope` (the first 64 KiB of each document, also inside ZIPs); without
+  an envelope of the whole document (Sachsen) ±0.1° around its first coordinates; without either, the centres of
+  its buildings after reading it all – and the building stage then reads, per band of longitude, only the
+  documents reaching into it and keeps the buildings whose centre lies in the band. Documents across a band edge
+  are read twice. A plain tag scanner reads each `bldg:Building` with its `RoofSurface`,
+  `WallSurface` and `GroundSurface` polygons (`gml:posList`, exterior and interior rings), those of its
+  `bldg:BuildingPart`s included. The zone comes from the first `srsName` naming one (AdV URN
+  `ETRS89_UTM32*DE_DHHN2016_NH`, `EPSG::25833`, Sachsen's OGC compound URN) – never from the coordinates, whose
+  digits can look like an EPSG code. Each state has its own source bit and attribution in `SOURCES` (wording per
+  state still to be checked against the states' terms, years missing – OPEN). Saarland publishes INSPIRE
+  `bu-core3d` (GML 3.2, EPSG:7423) and sells the CityGML; Thüringen's downloads are off (notice of 2026-11-20).
+  `birdokulo-map-prep lod2-check --lod2 …` only reads and counts. UTM → lon/lat with the Krüger series on GRS80 (zone 32 or 33 from `srsName`); checked against PROJ (`cs2cs`,
+  7 points in zones 32 and 33, within 1e-8°, test `utm_inverse`).
+  Each surface gets its Newell normal and is triangulated with earcut in the plane of its two largest axes; roofs
+  are turned to face up, walls away from the building's centre. Heights are relative to the lowest ground surface;
+  on terrain see below. Where a LoD2 building exists, every OSM building with a point inside its footprint is
+  dropped (grid index; three points inside the OSM outline – `geom::interior_points`, the middle of the widest
+  stretch on lines at 30, 50 and 70 % of its height – not its centre, which for an L-shaped outline or a block with
+  a courtyard lies outside it and left such buildings standing inside the LoD2 blocks), and the tile gets the flag
+  of the source. **Use** of a LoD2 building: from its first `bldg:function`, an ALKIS code `<type>_<function>`
+  (`lod2::function`): type 31001 (buildings) by function – 1000–1399 residential, 2000–2099 and 2310 commercial,
+  2100–2299, 2320 and 2500–2699 industrial, 2463/2464 and 2700–2799 outbuildings, 2400–2499 and 3090–3099
+  transport, 3040–3049 religious, other 3000–3299 public; 51009 outbuildings, 53001 transport; 9998 (not
+  specified, frequent in Bayern and Sachsen) and anything else unknown – then the use of the largest OSM building
+  the model replaces, if known. The ranges follow the ALKIS feature catalogue; checked only against sample files
+  (OPEN: the full code list). LoD2 has only walls on the ground footprint and
+  planar roofs, so where OSM's parts show more, the model is left out and the OSM buildings stay: a part with
+  `building:shape=sphere` (Berlin's Fernsehturm, a thick LoD2 shaft without its ball), or – on a slender model, at
+  least 3× as high as its footprint is wide – a part floating ≥ 3 m above ground and 1.5–16× the footprint's area
+  (Stuttgart's TV tower and Frauenkopf tower, Berlin's Funkturm and Carillon, water towers; baskets measure 1.8–11×).
+  Every model covering such a part gives way (Berlin splits the Funkturm into base and shaft). Berlin + Brandenburg:
+  12 models, Stuttgart: 2. Without the slenderness test the floating-part rule caught 359 ordinary houses with small
+  overhangs; without the upper bound, a stair tower under the Stuttgart stadium roof.
+- **Budget:** at most 250 000 triangles per tile, largest buildings first.
+- `--buildings-bbox west,south,east,north` (repeatable) restricts the buildings to boxes (quick tests).
+
+### Terrain (`--terrain`)
+
+- `terrain.rs` reads a GeoTIFF elevation model in ETRS89 / UTM (one band, Float32, no or LZW compression, strips;
+  a small LZW decoder, no new dependency) and gives the height at a point (bilinear; UTM forward by Krüger's
+  series, checked against the PROJ points). BKG DGM200 (200 m, bare earth, dl-de/by-2.0): read in 0.3 s;
+  Zugspitze 2 887 m (true 2 962 m – the 200 m grid smooths peaks), Brocken 1 134 m, Berlin 36 m.
+  `birdokulo-map-prep terrain-check --terrain … --at lon,lat`.
+- `build --terrain <tif>`: every tile of every level gets its 17 × 17 grid (samples further apart than two cells
+  of the model average up to 5 × 5 points around them, so low levels do not alias; samples without data take the
+  mean of their neighbours, ring by ring: the terrain continues flat over the sea and across the border). Tiles
+  inside the data's bounds that hold nothing else are written for their terrain alone, so the ground has no holes.
+  The tiles get source bit 16 (`Terrain: © GeoBasis-DE / BKG (2026), dl-de/by-2-0`; the BKG asks for the year of
+  the last download).
+- **Fills and lines are cut along the grid where it matters.** The client lifts each vertex onto the terrain, so a
+  long segment or a large triangle would cut through a hill or float over a valley. A line gets a point where
+  the terrain under it departs from the straight segment by more than the tolerance (at the grid's edges and
+  diagonals, the worst first, recursively); a triangle is cut by a quadtree over the grid's cells, each block
+  halved only where the terrain under it departs from a plane by more than the tolerance, down to the two
+  triangles of a cell, where it is exactly planar. Tolerance: about a pixel at the largest scale the tile is drawn
+  at, at least 1 m; 1 m at the highest level. The client lifts fills and lines 0.3 % of the way towards the
+  camera, which covers that.
+- **Buildings stand on the terrain** with level roofs: the client adds the terrain height under each vertex, so the
+  preparation raises every vertex above the ground by the difference to the highest ground under the building
+  (`buildings::stand_on`); walls reach down to the ground on every side.
+- `--buildings-bbox west,south,east,north` (repeatable) restricts the buildings to boxes (quick tests).
+
+### Archive (`.bmap`, `birdokulo-map-prep pack`)
+
+One file for a whole tile set, read with HTTP range requests from any static host (like PMTiles, simpler):
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | magic `BMA1` (`FGA1` before 2026-12-12, still read) |
+| 4 | 2 | archive version (`1`) |
+| 6 | 2 | tile format version |
+| 8 | 8 + 4 | root directory: offset, length |
+| 20 | 8 + 8 | tiles, distinct tiles |
+| 36 | 1 | leaf zoom (8) |
+| 40 | 8 + 4 | `meta.json`: offset, length |
+
+Then the root directory, the leaf directories, `meta.json`, and the tile data. A directory entry is 20 bytes:
+key `u64` (bit 63 leaf, z from bit 58, x from bit 29, y), offset `u64`, length `u32`, sorted by key. The root holds
+the tiles up to the leaf zoom and one leaf entry per z8 tile that has tiles below it; a leaf directory holds those
+tiles. Identical tiles are stored once (128-bit hash, both entries point to the same bytes). A client reads the
+first 128 KiB (`FIRST_FETCH`: header and root), then per tile at most one leaf directory and the tile itself.
+`format::archive::Archive` does the lookups and no I/O; wasm (`ArchiveIndex`) and the C ABI (`birdokulo_archive_*`)
+expose it, so the web demo (`?archive=<url>`) and later the Flutter plugin only fetch byte ranges.
+`birdokulo-map-prep serve --archive file.bmap` serves the tiles from an archive and the archive itself as
+`/archive.bmap` with range requests.
+
+## Renderer (`birdokulo-map`)
+
+- wgpu 30; MSAA 4×; premultiplied alpha; non-sRGB target (colours are written as given); depth buffer
+  (`Depth32Float`, also on WebGL 2).
+- **Camera:** centre, zoom, pitch (0–60°) and bearing; perspective with the camera 1.5 viewport heights above the
+  centre (vertical field of view 36.9°, as in other web maps). Each tile has a matrix from its own units (x, y in
+  `0..4096`, height in metres) straight to clip space, computed in `f64` relative to the camera, so precision holds
+  at z18; metres become pixels with the Mercator scale at the tile's latitude.
+- **Visible tiles:** the screen's footprint on the ground (a quadrilateral, cut below the horizon) is walked as a
+  quadtree; a tile gets the full zoom level up to 1.5 × the camera's distance away, one level less per doubling
+  beyond, at most 160 tiles. Pan and zoom intersect the pointer's ray with the ground, so the point under the
+  pointer stays there when tilted; labels and the marker are projected the same way.
+- Per frame: the ground of every tile (one shared mesh of 16 × 16 cells and a skirt around the edge, lifted onto
+  the tile's terrain grid in the vertex shader, depth test and write), then fills of every tile, then line casings
+  of every tile, then lines (depth test against the ground, so hills hide what lies behind them, but no depth
+  write: drawn in this order – so roads in one tile never lie under fills of the next), then buildings (depth test
+  and write), then their outlines, then text and marker; before all that, the buildings' depth as the light sees
+  it (the shadow map). Lines are widened on the ground (true width at the centre of the screen). Each tile
+  is cut to its square in the fragment shader (a parent standing in for a loading child is cut to the child's
+  square and draws no buildings).
+- **Buildings** appear from z14.8 and grow to full height by z15.3. One colour per building by its use (walls and
+  roof alike); light: half-Lambert from the north-west (0.62–1.0), roofs +8 % (sky), walls darker towards their
+  foot (0.7 at the ground, full from 8 m) so that rows of houses keep their depth. In 2D (`set_footprints`) they
+  are flat footprints in their colour, unlit, with their outlines, and the terrain is flat.
+- **Outlines** (theme `buildings.edges`, `edge_color`): when a tile is uploaded, `edges::outline` sorts the edges of
+  its building triangles and keeps those where two faces meet at more than 28° (eaves, a wall's corners, a ridge,
+  the joint of two houses in a row) and free edges, but not the foot of a wall or a wall's diagonal; they are drawn
+  as 1-pixel lines over the building vertices (a `u32` index buffer of their own), pulled 0.1 % towards the camera,
+  in the edge colour with the theme's strength, faded in between 0.35 and 0.9 pixels per metre (about z15 to
+  z16.5). Facets of round towers (16 or more) stay smooth. 14.5 ms for a dense z14 tile (Prenzlauer Berg, 155 k
+  triangles, 96 k edges; native release, M1 Max; `outline_time`, ignored by default).
+- **Shadows** (theme `buildings.shadows`: darkness 0–1): a 4096² depth map (less where the device allows less;
+  WebGL 2 guarantees 2048) of the buildings seen from the light (north-west, as the shading), orthographic, over
+  the visible ground around the middle of the screen – at most 1.5 km from it, at least 150 m – plus 400 m for tall
+  buildings; each tile has a second matrix into it (`light`, computed in `f64` like the camera's). The ground, fills,
+  lines and building faces turned towards the light look it up with four filtered comparisons (16 texels; soft
+  edges), half a metre out of the surface so that nothing shadows itself, and fade it out towards the rim of the
+  box. Faces turned away from the light are dark already and get no second shadow. No shadows in 2D. Costs on an
+  M1 Max at 3570 × 1956: about 0.5–1 ms GPU.
+- **Lit windows** (theme `buildings.windows`: share 0–1, `window_color`): drawn on walls in the fragment shader –
+  storeys every 3.2 m from 1 m up, a window every 2.8 m along the wall, lit or not by a hash of storey, bay and
+  wall, more in shops and offices (1.3 ×), fewer in factories (0.3 ×) and churches, none in sheds; unlit ones a
+  little darker than the wall; edges smoothed over a pixel; faded in between 0.7 and 1.6 pixels per metre (about
+  z16 to z17). No built-in theme lights them (there was a night theme on 2026-12-12, taken out the same day); a
+  style of one's own can: `"buildings": {"windows": 0.38, "window_color": "#ffd98c"}`.
+  The attribution grows by the sources of the drawn tiles while buildings are shown (`attribution()`, FFI
+  `birdokulo_map_attribution_now`, wasm `attribution_now`).
+- **Terrain:** each tile's grid goes to the GPU as a uniform (17 × 17 `f32`, dynamic offset); the shader's
+  `terrain(p)` is the same triangle interpolation as `TerrainGrid::at`. `Map::set_terrain(0..10)` sets the
+  exaggeration (0 flat, 1 true heights, the default; FFI `birdokulo_map_set_terrain`, wasm `set_terrain`, Flutter
+  `setTerrain`, web demo `?terrain=`, Flutter demo `BIRDOKULO_DEMO_TERRAIN`). The camera looks at the ground under the
+  centre (its height from the loaded tile of the highest level, `Map::ground_height`); labels are projected onto
+  the terrain. Hillshade: per pixel on the ground and the fills, light from the north-west, slopes steepened ×3
+  for the shading only, strength from the theme (`terrain.hillshade`: cigno 0.5, dark 0.6, amtlich 0.3).
+  The source is named while the exaggeration is above 0.
+- Style table: a uniform of 64 entries (colour, casing colour, width in pixels) recomputed per zoom from the
+  current theme (`style.rs`, `theme.rs`; see "Styles and themes") – changing the look needs no new tiles.
+- Labels: glyph atlas from the embedded Noto Sans (fontdue; red = coverage, green = halo), greedy placement on the
+  CPU (`labels.rs`), see "Labels" below.
+- Tiles: LRU cache of 400 GPU tiles, 12 requests in flight, nearest to the centre first; while a tile loads, its
+  nearest loaded parent is drawn instead.
+- WebAssembly: WebGPU where the browser has it, WebGL 2 otherwise (`?gl` forces it).
+
+## Styles and themes
+
+The whole look of the map is data: a **style** (JSON) gives every feature class its colour, casing, widths by zoom,
+visibility and zoom range, labels their size, colour, halo and capitals, plus the background and the search marker.
+Three themes are built in (`crates/birdokulo-map/themes/`, embedded with `include_str!`): **cigno** (`cigno`,
+the default), **korvo** (`korvo`) and **amtlich**.
+Switching costs one table upload: no tile is fetched again.
+
+**Easy customisation:** a style may `extend` a built-in theme and change only what it names. Groups change many
+classes at once; groups apply in the order written, then single classes. Example – the light theme with blue
+motorways, no forest and dark label halos:
+
+```json
+{
+  "birdokulo_style": 1,
+  "name": "my map",
+  "extends": "cigno",
+  "groups": { "labels": { "halo": "#00000080", "color": "#ffffff" } },
+  "classes": {
+    "motorway": { "color": "#3d6b8c", "casing": "#24465e" },
+    "forest": { "visible": false }
+  }
+}
+```
+
+**Format, version 1** (JSON Schema for editors: `crates/birdokulo-map/themes/style.schema.json`; the engine's checks in
+`theme.rs` are authoritative):
+
+| Key | Value |
+|---|---|
+| `birdokulo_style` | `1` (required) |
+| `id`, `name`, `description` | strings (default id `custom`, name = id) |
+| `extends` | id of a built-in theme; without it the style must give `background` and a `color` for every class |
+| `background` | colour |
+| `marker` | `{ "color", "halo" }` |
+| `buildings` | `{ "data_colours": 0…1, "edges": 0…1, "edge_color", "shadows": 0…1, "windows": 0…1, "window_color" }` – `data_colours`: mix of the colour mapped in the data (`building:colour`, tile format v7) into the theme's building colours (0 = theme colours only, the default); `edges`: strength of the outlines in `edge_color` (default 0, black); `shadows`: darkness of building shadows (default 0); `windows`: share of lit windows in `window_color` (default 0, `#ffd98c`) |
+| `groups` | `fills`, `buildings`, `lines`, `roads` (minor…motorway), `water` (stream, canal, river), `labels` → properties as for their classes |
+| `classes` | class name → properties |
+
+Properties by kind of class:
+
+| Kind (classes) | Properties |
+|---|---|
+| fills (`residential`, `industrial`, `grass`, `park`, `forest`, `pitch`, `pedestrian`, `water`) | `color`, `visible`, `min_zoom`, `max_zoom` |
+| buildings by use (`building`, `building_residential`, `building_commercial`, `building_industrial`, `building_public`, `building_religious`, `building_transport`, `building_outbuilding`) | same as fills; walls and roof in one colour, lit in the shader |
+| lines (`stream`, `canal`, `river`, `coastline`, `boundary_state`, `boundary_country`, `rail`, `path`, `service`, `minor`, `tertiary`, `secondary`, `primary`, `trunk`, `motorway`) | `color`, `casing`, `width`, `casing_width`, `visible`, `min_zoom`, `max_zoom` |
+| labels (`state`, `city`, `town`, `village`, `suburb`, `hamlet`, `station`, `poi`, `house_number`, `water_name`, `area_name`, `road_name`, `waterway_name`) | `color`, `halo`, `size` (4–64 logical px), `caps`, `visible`, `min_zoom`, `max_zoom` |
+
+- **Colours:** `#rgb`, `#rrggbb` or `#rrggbbaa` (sRGB, straight alpha).
+- **Widths:** `[[zoom, px], …]`, at most 16 stops, zooms 0–24 strictly increasing, widths 0–256 logical pixels;
+  exponential between stops (linear where one end is 0), constant outside. `casing_width` is the casing beyond the
+  line on each side.
+- **Zoom range:** a class is shown while `visible` and `min_zoom ≤ zoom < max_zoom` (defaults 0 and 24). A style can
+  only narrow what the tiles hold: each class is in the tiles from its own level of detail (`Class::min_zoom`), and
+  buildings rise from z14.8 whatever the style says. A hidden building class is drawn transparent (it still writes
+  depth; harmless today, since LoD2 and OSM buildings do not overlap).
+- **Validation** (styles are untrusted): at most 256 KiB, JSON nesting 32, duplicate and unknown keys refused (so a
+  typo is an error, not a silent default), every number range-checked, the first problem reported with its place –
+  `classes.rail.width[1]: zooms must increase from stop to stop`, or `JSON syntax error at line 3, column 14: …`. No
+  panics (a mutation test feeds 2 000 mangled styles). The JSON reader is the engine's own (`json.rs`, no serde).
+
+**API:** Rust `Theme::builtin(id)`, `Theme::from_json(text)`, `Theme::builtin_json(id)` (a starting point),
+`Map::set_theme(theme)`, `Map::theme()` (`id()`, `name()`, `background()`, `is_dark()` as a hint for the host's
+controls). C ABI: `birdokulo_map_themes()` (lines of `id\tname`), `birdokulo_map_set_theme(map, id)`,
+`birdokulo_map_load_theme(map, json, len)` + `birdokulo_map_theme_error(map)`, `birdokulo_map_theme_info(map, 0|1)`
+(background `0xRRGGBBAA`, dark), `birdokulo_map_theme_text(map, 0|1)` (id, name), `birdokulo_map_theme_json(id)`.
+The theme logic lives in Rust only; C ABI and wasm expose the same operations, so a future Flutter plugin and
+TypeScript SDK stay thin wrappers, and the demos only draw the switcher. wasm: `WebMap.theme_ids()`, `theme_names()`, `theme_json(id)`, `set_theme(id)`,
+`load_theme(json)` (throws the reason), `theme()` → `[id, name, "#rrggbb", "dark"|"light"]`. Snapshot:
+`BIRDOKULO_THEME=<id or file.json>`. Demos: a theme menu (web: plus a local style file, `?theme=<id>`; Flutter: plus
+pasted JSON, `BIRDOKULO_THEME=<id or path>`); their own controls follow the theme's background.
+
+**The palettes, and why:**
+
+- *cigno* – warm paper (`#f4f2ee`), fresher green and blue than before (2026-12-12), roads warm by
+  importance; buildings by use in pale, close tones (sand residential, lilac commercial, cool grey industrial,
+  ochre public, rose religious, blue-grey transport), so that a district reads by its use without a patchwork.
+- *korvo* – night blue slate (`#1a1f27`, since 2026-12-12; before near-black `#16181b`), still one accent,
+  no glow, neon or gradients: minor roads in lighter blue-greys than the ground so streets read at z16, major roads
+  in one muted amber that deepens with rank (motorway `#b07d34`), water a dark blue with lighter linework,
+  buildings by use in muted mid tones a little lighter than the ground (slate residential, violet commercial,
+  grey-teal public, mauve religious). Same widths as cigno (it extends it).
+- In all of them (2026-12-12): parks, grass, pitches in greens of their own, pedestrian areas and squares a little
+  lighter than the ground, industrial land a cool grey, footways as thin light lines from z15; outlines and
+  shadows (cigno 0.3 / 0.22, korvo 0.18 / 0.4, amtlich outlines only).
+- *amtlich* – in the spirit of German official topographic maps, restrained and technical: near-white paper,
+  settlement areas in a pale red, forest pale green, water pale blue with strong blue linework, roads coded by
+  colour (white → pale yellow → yellow → orange-yellow → orange → red) with thin dark casings, administrative
+  boundaries in violet, railways black, labels black. These are general conventions of such maps; colours are our
+  own, not taken from any official symbol catalogue or product (OPEN: compare once with the published catalogues,
+  without copying them).
+
+## Labels
+
+Per frame, the labels of the drawn tiles (not of parents standing in) are collected, filtered by their minimum zoom
+and the layers the host shows (`set_label_mask`: 1 places, 2 street names, 4 water names, 8 stations and points of
+interest, 16 house numbers), sorted by priority and placed greedily; a grid of 48-pixel cells indexes the boxes
+already taken, so a test costs a few boxes, not all of them.
+
+- **Priority:** city, state, town, station, village, suburb, waterway name, street name, hamlet, lake name, point of
+  interest, area name, house number; within a class by population or rank (streets: trunk before primary before
+  … residential; points of interest: hospital, town hall, museum, school, place of worship, pharmacy, park, stop).
+- **Points:** names centred on their point; stations and points of interest have their symbol at the point and the
+  name to its right, else to its left, else neither. The same name of the same class is not placed twice within 80
+  logical pixels (a station tagged both as a node and as an area).
+- **Symbols** are drawn into the glyph atlas from simple shapes (disc or rounded square, and a train, an "H" as on
+  German stop signs, a house, a cross, a building with a tower, a church cross, a temple front, a tree, fork and
+  knife, a cup, a bag, a bed, a note, a star, a mortarboard, a ball, a shield) with 4 × 4 samples per pixel – no
+  icon font, nothing loaded. Background in the symbol's colour with a halo, symbol in white. Colours by category:
+  transport blue, food and drink orange, shopping amber, stays indigo, culture, museums and sights pink, education
+  brown, health red, nature and sport green, police dark blue.
+- **Along lines:** the tile's line is projected to the screen (so names follow the road also when the map is tilted
+  or turned); anchors are spread along it every 320 logical pixels, fixed in tile units for the integer zoom
+  level, so names do not wander while panning; a tile places only anchors inside its own square. Each glyph sits
+  on the line at its arc length, turned to the line's direction; the line is walked backwards where it runs to the
+  left, so text is never upside down. A name is left out where neighbouring glyphs turn by more than 0.55 rad or
+  the whole name by more than 1.3 rad, where it does not fit on the line, or where a glyph box is taken. The same
+  name is not repeated within 180 logical pixels (dual carriageways, the neighbour tile's copy).
+- **Style:** size, colour, halo, capitals and zoom range per class from the theme (`Theme::label`); the
+  symbols' colours are the same in every theme (`style.rs`, `icon_look`; OPEN: symbol colours in themes), and
+  the marker takes the theme's colours.
+
+## Measurements
+
+Preparation, Germany (`germany-latest.osm.pbf`, 2026-12), M1 Max (10 cores):
+
+| Step | Time |
+|---|---|
+| pass 1 (relations) | 15.3 s |
+| pass 2 (ways) | 11.7 s |
+| pass 3 (nodes: 83.6 million positions, 91 639 places) | 17.9 s |
+| merging and assembly (5 087 173 ways → 1 657 358 lines; 1 864 020 areas) | ≈ 14 s |
+| tiles z0–14 | ≈ 19 s |
+| **total** | **79 s** (93 s wall clock including the build), peak RSS 6.9 GB |
+
+Output: 212 769 tiles, **3.58 GB** uncompressed (z5: 4 tiles, 0.25 MB; z8: 16.7 MB; z10: 132 MB; z12: 569 MB;
+z13: 917 MB; z14: 158 326 tiles, 1.64 GB). The peak memory is above the 4 GB of a target server: preparation runs
+elsewhere today (OPEN: streaming the node pass, or an on-disk node index).
+
+Frame time (GPU draw plus readback, headless, median):
+
+| View | Size | Frame | Triangles |
+|---|---|---|---|
+| Germany z5.6 | 1200×1400 | 0.83 ms | – |
+| Germany z6 | @2× | 1.00 ms | – |
+| Brandenburg z9 | – | 1.03 ms | 143 k |
+| Berlin z11 | 1200×900 @2× | 0.91 ms | 97 k, 50 labels |
+| Berlin z15.5 | – | 0.72 ms | – |
+
+CPU time per frame 0.1–0.2 ms. In the browser (WebGPU, browser pane, 800×600): 0.5 ms at Alexanderplatz, 3.7 ms on
+the Germany overview; WebGL 2 via ANGLE: about 20 ms on the first frames (OPEN: measured with a readback-style
+timer, not with GPU timestamps). Flutter (macOS): engine 1.2–2.3 ms, copy into a Flutter image 6.5–11 ms. Wasm
+module: 5.6 MB (2.1 MB gzip).
+
+### 3D (2026-12-11)
+
+Preparation, Germany with buildings in two boxes (Berlin Mitte 13.35–13.45 E / 52.49–52.54 N, Ottobrunn
+11.62–11.71 E / 48.04–48.09 N) and the LoD2 file `696_5326.gml` (2 × 2 km, 30 MB): building passes 10.7 s + 13.4 s,
+46 983 OSM buildings, 2 044 LoD2 buildings (0 skipped), which replace 1 336 OSM buildings; total 106 s (125 s wall
+clock), **peak RSS 6.5 GB** (no more than before: only nodes inside the boxes are kept). The same box over Berlin
+Mitte alone, from the Brandenburg extract: 10 391 buildings, 7 s, 688 MB.
+
+Frame time (headless, draw plus readback, median of 30, M1 Max):
+
+| View | Size | Frame | CPU | Triangles |
+|---|---|---|---|---|
+| Berlin Mitte z16, straight down | 1200×800 @2× | 1.77 ms | 0.59 ms | 73 k |
+| Berlin Mitte z16, pitch 55°, bearing 330° | 1200×800 | 2.20 ms | 0.73 ms | 307 k |
+| Berlin Mitte, same | 2048×1536 @2× | 4.34 ms | 0.53 ms | 307 k |
+| Ottobrunn z16.3, pitch 55°, LoD2 | 1200×800 | 1.97 ms | 0.60 ms | 298 k |
+| Ottobrunn z17.6, pitch 60°, LoD2 | 1200×800 | 1.68 ms | 0.56 ms | 130 k |
+
+Browser pane (1024×768 @2×), time of `render()` in JavaScript while turning: WebGPU 0.2–0.6 ms, WebGL 2 (ANGLE
+Metal) 0.5 ms; GPU time is not measured there (OPEN: timestamp queries). Flutter (macOS, release): engine
+2.2–2.9 ms, copy into a Flutter image 14–21 ms at about 1600×1200 (the copy dominates; zero-copy texture OPEN).
+
+### Buildings for all of Germany (2026-12-11)
+
+`build --buildings --lod2-by 696_5326.gml` on `germany-latest.osm.pbf` (M1 Max, 8 bands):
+
+- **Time:** 404 s in all (424 s wall clock, of which `/usr/bin/time` user 2 311 s); the building stage 310 s –
+  pass 1 12.6 s, then 36–39 s per band (about 58 M nodes each).
+- **Memory:** peak RSS **6.8 GB** (`/usr/bin/time -l`); sampled every 2 s: 5.7 GB in the main stage, 6.2 GB in
+  the building stage. The building stage frees the main stage's data first, so the peak does not add up.
+  More bands lower the building stage's peak (two passes more per band).
+- **Output:** 39 895 290 buildings from ways, **31 154 from multipolygon relations** (28 603 relations; these were
+  all missing before, together with every feature tagged both `building` and `building:part`), 420 807 parts,
+  118 366 outlines left out because parts cover them, 2 044 LoD2 buildings replacing 1 340 OSM ones;
+  **39 808 782 drawn**, 0 over the per-tile budget, 15 149 incomplete (a member way or node missing from the
+  extract or outside the band's margin). Tiles: 212 817 files, **10.9 GB** (was 3.6 GB without buildings; +7.3 GB
+  in 138 565 z14 tiles, about 183 bytes per building).
+
+Frame time with these tiles, pitch 55°, z15.5 (headless 1600×1000 @2×, draw plus readback, median of 30):
+
+| View | Headless | Triangles | Flutter engine | Browser `render()` WebGPU / WebGL 2 |
+|---|---|---|---|---|
+| Berlin Mitte | 1.64 ms | 420 k | 3.6 ms | 0.2 / 0.6 ms (575 k) |
+| Essen | 1.56 ms | 379 k | 3.0 ms | 0.4 ms (510 k) |
+| München Altstadt | 1.70 ms | 424 k | 3.7 ms | 0.3 / 0.5 ms (478 k) |
+| Museumsinsel z16.6 | 1.33 ms | 231 k | 2.5 ms | 0.9 ms |
+
+The browser figure is CPU time in JavaScript while turning (the pane was hidden, so frame rates are throttled and
+GPU time is not seen); Flutter adds 8–14 ms to copy the frame into an image.
+
+### Roofs, colours, compression (2026-12-11)
+
+Brandenburg extract with the buildings of central Berlin (`--buildings-bbox 13.36,52.50,13.44,52.535`, M-series Mac):
+13 346 buildings drawn, 1 532 with a roof shape, 150 resolved past their strip, 0 incomplete; buildings +2.7 MB
+compressed (+5.5 MB before), the whole set 201.7 → 113.0 MB, 23 s, 667 MB peak. `pack`: 21 175 tiles in 0.6 s,
+directories 0.4 MB. Snapshot of the Fernsehturm (native, Metal): frame 2.1 ms, GPU 0.48 ms. Web demo from the archive
+(`?archive=`, WebGPU): 0.9 ms CPU per frame, 239 k triangles; first view after 4 range requests (start, `meta.json`,
+leaf directory, tiles).
+
+### Labels (2026-12-11)
+
+Preparation of `germany-latest.osm.pbf` with labels (M1 Max; buildings only in two boxes, Berlin Mitte and München
+Altstadt; the machine was shared with other jobs – load average 50–70 – so times are rough):
+
+| | without labels (`a88592d`) | with labels |
+|---|---|---|
+| time (wall clock; of it the building boxes ≈ 240 s) | 376 s | 344 s |
+| without buildings: reading + tiles | 77 s + ≈ 30 s | 70 s + ≈ 25 s |
+| peak RSS | 6.5 GB | **10.1 GB** |
+| node positions | 83.6 M | 118.5 M |
+| tiles | 212 769, 3 591 MB | 213 373, **4 269 MB** (+678 MB, +19 %) |
+| z12 / z13 / z14 | 569 / 918 / 1 640 MB | 573 / 935 / 2 296 MB |
+
+Labels: 3.8 M named ways joined into 1.70 M named lines, 609 694 point labels (stations, points of interest, named
+areas), **20.9 M house numbers** (16.9 M on building ways, the rest on nodes); collected in the existing passes in
+3.3 s. Nearly all the growth is in z14 (house numbers and street names; +656 MB). The peak memory grows by 3.6 GB:
+35 M more node positions (two per numbered building) and the house numbers themselves (24 bytes each; they go into
+their tiles by index, not as pieces, which saved about 1 GB). OPEN: an 8 GB runner can no longer prepare Germany;
+the node pass's temporary `(index, position)` list is the largest single block.
+
+Brandenburg with a box of buildings over Berlin Mitte: 205 → 241 MB of tiles, peak RSS 722 → 958 MB, 24 → 20 s.
+
+Frame time (headless, 1200×800 @2×, draw plus readback, median of 30; same machine under load, so absolute values
+are about twice those above – compare the columns, not with other tables):
+
+| View | without labels | with labels | labels placed |
+|---|---|---|---|
+| Berlin z11 | 4.2 ms (CPU 2.4) | 4.5 ms (CPU 2.7) | 45 → 48 |
+| Berlin z13 | 2.1 ms (CPU 0.3) | 3.3 ms (CPU 0.7) | 6 → 23 |
+| Berlin Mitte z15 | 2.8 ms (CPU 0.3) | 4.2 ms (CPU 0.9) | 2 → 37 |
+| Berlin Mitte z16, pitch 55°, bearing 330° | 3.4 ms (CPU 1.0) | 4.7 ms (CPU 1.0) | 2 → 41 |
+| Berlin Mitte z17 | 2.3 ms (CPU 0.5) | 4.0 ms (CPU 1.3) | 1 → 43 |
+| München Altstadt z16 | 3.6 ms (CPU 0.7) | 5.3 ms (CPU 1.2) | 2 → 41 |
+| München Altstadt z16, pitch 55° | 5.1 ms (CPU 0.9) | 6.3 ms (CPU 1.4) | 2 → 46 |
+
+Placement costs 0.4–0.9 ms of CPU per frame (every frame places again; caching the projected lines between frames
+is OPEN). Flutter (macOS, release): engine 6.9 ms on the first frame with labels at Berlin Mitte z16.5 (CPU 4.2 ms:
+glyphs and symbols are rasterised on first use), copy into a Flutter image 13 ms. Web: the wasm module and the
+demo build; not measured in a browser (OPEN).
+
+### Terrain (2026-12-11)
+
+Brandenburg with the buildings of Berlin Mitte and `--terrain` (BKG DGM200), Apple M1 Max: 34 694 tiles (10 116 of
+them terrain only), 175.0 MB (without terrain 131.4 MB; z14 66 → 102 MB, mostly fills cut along the grid in hilly
+moraine land – cutting at every cell edge instead of where the ground bends gave 449 MB), 29 s, peak RSS 0.97 GB;
+archive 175.7 MB. GPU per frame: 0.93 ms at the Fernsehturm (z16.3, pitch 50, 237 k triangles), 2.6 ms in the browser
+(WebGPU) over the hills east of Müllrose (z13.2, pitch 60, exaggeration 3). CPU times of this run are not comparable:
+the machine ran at a load average of about 40.
+
+### Germany with LoD2 and terrain (2026-12-11)
+
+`build --buildings --building-bands 32 --terrain dgm200 --lod2 <state>=…` for the 14 states with CityGML (bw, by,
+be, bb, hb, hh, he, mv, ni, nw, rp, sn, st, sh) on `germany-latest.osm.pbf`, M1 Max, the machine shared with other
+jobs (load average 25–45). Downloads not complete: Niedersachsen 28 993 of 37 928 files, Nordrhein-Westfalen
+10 402 of 35 022, Rheinland-Pfalz 4 979 of 5 266; Sachsen without the 20 HTML pages; Thüringen and Saarland none.
+
+- **Time:** 1 800 s in all (user 12 341 s): LoD2 index 33.6 s (142 812 documents), reading 100 s, building stage
+  1 647 s – 32 bands of 34–85 s, of it reading the band's LoD2 13–33 s.
+- **Memory:** peak RSS **14.9 GB**; about 2.3 KB per LoD2 building in memory, so the band's models (1.3–2.0 M)
+  take 3–5 GB.
+- **Output:** **47 175 430 LoD2 buildings**, which replace 27 815 883 OSM buildings; 59 163 273 buildings drawn,
+  4 380 left out by the per-tile budget; 215 238 tiles, **10.6 GB** (z12 352 MB, z13 681 MB, z14 9.1 GB; the
+  building stage +7.6 GB – about as much as with OSM buildings alone, since LoD2 meshes replace extruded outlines
+  and roofs). `pack`: one archive of 10 633 MB (directories 4.3 MB) in 15.8 s, 116 MB peak.
+
+Frame time, pitch 55°, z15.5 (Museumsinsel z16.6), headless 1600×1000 @2×, median of 30 (machine under load):
+
+| View | Triangles | Frame / CPU / GPU, flat | Frame / CPU / GPU, terrain ×1 |
+|---|---|---|---|
+| Berlin Mitte | 761 k | 3.27 / 1.31 / 1.37 ms | 2.41 / 1.22 / 0.64 ms |
+| Museumsinsel z16.6 | 651 k | 1.83 / 0.89 / 0.28 ms | 1.92 / 0.96 / 0.42 ms |
+| Essen | 617 k | 3.21 / 1.87 / 0.45 ms | 3.79 / 2.09 / 0.60 ms |
+| München Altstadt | 1 332 k | 4.29 / 2.17 / 0.73 ms | 3.99 / 2.13 / 0.96 ms |
+
+**Complete data, same day (late):** all files of the 14 states (ni 37 928, nw 35 022, rp 5 266, sn 4 938 – the 20
+pages were "Bad Gateway" answers, fetched again; every GML ends with its closing tag, every ZIP passes its CRC
+check), with the tower rule above. Output to `.local/data/map/de` beside the repository, archive `de.bmap`:
+
+- **Time:** 1 931 s (user 13 464 s): LoD2 index 38.3 s (171 868 documents), reading 104 s, building stage 1 779 s.
+- **Memory:** peak RSS **16.7 GB** (footprint 13.9 GB).
+- **Output:** **54 944 418 LoD2 buildings**, which replace 32 925 305 OSM buildings; 118 models give way to OSM
+  towers; 61 822 721 buildings drawn, 4 380 left out by the per-tile budget; 215 238 tiles, **11.15 GB**. `pack`:
+  11 155 MB in 19.3 s.
+- **macOS app** on this archive (release, about 1600×1200): Berlin Mitte z15.9 pitch 50 engine 5.3 ms (GPU 1.5 ms,
+  651 k triangles), München Altstadt z16.2 pitch 55 5.9 ms (GPU 2.3 ms, 1 084 k), Stuttgart TV tower from a search
+  5.0 ms (GPU 1.3 ms); the copy into a Flutter image adds 10–17 ms.
+
+**Format 7, 2026-12-12** (buildings by use, OSM outlines tested at interior points): same inputs and command.
+2 100 s (user 13 516 s), building stage 1 943 s; peak RSS 17.2 GB (footprint 11.3 GB); 54 944 418 LoD2 buildings
+now replace **34 228 679** OSM buildings (1.3 M more: the slabs that stood inside LoD2 blocks), 173 models give way
+to OSM towers, 60 519 432 buildings drawn, 4 240 over budget; 215 238 tiles, `pack` 10 978 MB in 20.2 s. The macOS
+app: Berlin Mitte z16.3 pitch 55 engine 4.1 ms (GPU 4.3 ms on a busy machine), München Altstadt z16.4 5.0 ms
+(GPU 3.4 ms, 891 k triangles), Essen 5.6 ms (GPU 1.3 ms). Screenshots in `.local/data/map/screenshots/`.
+
+**Format 8, 2026-12-12 (late)** (new fills, paths and service roads, more points of interest; outlines, shadows
+and windows are the client's): same inputs and command. 2 092 s, peak RSS 19.2 GB (footprint 17.0 GB; +2 GB for
+the new areas and ways); buildings unchanged (54 944 418 LoD2, 60 519 432 drawn); 215 441 tiles, `pack`
+**12 671 MB** in 20.7 s (+1.7 GB: footways and service roads in z14 tiles, the new fills; tracks left out). The
+macOS app (3570 × 1956, outlines and shadows on): München Altstadt z16.4 pitch 55 GPU 5.9 ms (1 422 k triangles),
+Hamburg z16.3 korvo GPU 4.4 ms, Köln z16.6 pitch 60 with lit windows (the night theme of that day) GPU 7.4 ms (1 268 k), Berlin Mitte z16.2
+GPU 6.7 ms. Web demo checked in WebGPU and WebGL 2 (the Claude desktop app's browser pane, M1 Max; on the Berlin test set): shadows, outlines, windows, footways.
+
+## OPEN / next
+
+- **LoD2 everywhere, next steps:** Thüringen (downloads off, checked 2026-12-11) and Saarland (INSPIRE GML 3.2 via
+  WFS only – a reader of its own); towers that OSM models without parts still show the LoD2
+  shaft. (Black roofs in Essen from `roof:colour` are gone with format 7: roofs take the building's colour.)
+- **Landmarks (concept, not started):** hand-made models of a few dozen landmarks (Fernsehturm, Brandenburger
+  Tor, Kölner Dom, Frauenkirche …) in place of their LoD2 or OSM buildings: a small glTF per landmark under a free
+  licence (CC BY or CC0; own work or from Wikimedia Commons/Sketchfab with a checked licence – OPEN which), keyed
+  by OSM id or `wikidata`, simplified to a few thousand triangles, baked into the z14 tile as an ordinary building
+  mesh with a class and colours of its own (textures later). Until then OSM's `building:part` detail is used where
+  it is better than LoD2 (towers with a sphere).
+- **3D, next steps:** textures; cascaded shadows (one map today: coarse texels when far is visible);
+  ambient occlusion on the ground beside walls (screen space, needs a depth/normal pass); roofs on
+  footprints with holes; a smoother LOD for buildings below z15 (today: nothing below z14.8); the seam where LoD2
+  and OSM buildings meet (a LoD2 building replaces only OSM buildings whose centre lies inside it).
+- **More layers:** cadastre (parcels), land values (Bodenrichtwerte), utility lines.
+- **Labels, next steps:** motorway refs (`A 100`) and road shields; labels hidden behind 3D buildings (today all
+  labels are drawn on top); names on two lines for long names of areas; `addr:interpolation` lines; fading
+  labels in and out instead of switching; text along a line is sampled at fractional positions (slightly softer
+  than straight text); more kinds of points of interest (format 8 added food, cafés, shops, hotels, culture,
+  sights, universities, sport, police) and choice of layers in the demos' UI (today `?labels=` and `BIRDOKULO_DEMO_LABELS`).
+- **Sea:** only the coastline is drawn today; land/water polygons for the sea (coastline assembly) are missing, and
+  the maritime boundary is skipped.
+- **Packaging:** the macOS app reads the archive from disk (since 2026-12-11); a file picker to choose another
+  archive (with a security-scoped bookmark instead of the build-time read exception), a proper app name and icon, and
+  notarisation for other Macs are OPEN. The Germany set with LoD2 and terrain is 12.7 GB – too large to ship whole: a download by
+  region, or the LoD2 buildings as a layer of their own, is OPEN.
+- **GPU time in the browser:** measured with timestamp queries where the adapter offers them (native: yes, 0.48 ms
+  for the Berlin snapshot); the browser pane used for the checks offers none, so the web demo shows no GPU time
+  there (OPEN: Chrome with timestamp queries enabled).
+- **Terrain, next steps:** a finer model than DGM200 (the states' DGM1/DGM5 at high zoom; Copernicus GLO-30 is a
+  surface model, not bare earth) and terrain beyond Germany (neighbouring countries are flat continuations of the
+  border today); labels hidden behind hills (drawn on top today); the marker sits at the height of the centre's
+  ground; hillshade on a flat map (exaggeration 0 turns it off); skirts hide cracks between levels, but a coarse
+  parent next to a fine child still shows a step on steep slopes.
+- **Seams** between tiles at high zoom for some water areas (visible on the Spree at z15).
+- **Styles, next steps:** dashed lines (boundaries, rail in official maps), symbol colours, per-class opacity of
+  buildings that also stops their depth writes, a style of one's own extending another one of one's own (today
+  `extends` names a built-in theme only), loading a style from a URL in the web demo (deliberately not: only files
+  read locally), a file picker in the Flutter demo (the sandboxed app takes pasted JSON). The amtlich palette is
+  not checked against the official symbol catalogues (OPEN).
+- **Flutter:** zero-copy texture; iOS and Android builds (the C ABI and `staticlib` are ready, not tried);
+  Windows/Linux.
+- **Memory of the preparation** (19.2 GB peak RSS for Germany with all LoD2 and terrain, 35 min; 6.8 GB with OSM buildings
+  only – fits a 16 GB runner, not an 8 GB one) and incremental updates (OSM diffs).
+- **Licence** of the engine (MIT) to be confirmed.
+- **Dependency age:** one exception to the 14-day rule: `pin-project-lite` 0.2.19 (2026-12-02, via
+  `futures-util` ← `js-sys` ← wgpu), because 0.2.16–0.2.18 are yanked. Re-run `check-age.py` after 2026-12-16.
+- **Geocoder ranking** (observed, not part of the engine): the query "Potsdam" returned only a street named
+  "Potsdam" in Klein Bennebek, not the city. Landmarks are not searchable: "Fernsehturm Stuttgart" finds nothing,
+  its address (Jahnstraße 120) does.
