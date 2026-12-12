@@ -16,8 +16,19 @@ disk, and `MapView` is the map widget – it fetches the tiles, turns drag, scro
 rotation and tilt, and has buttons for 2D/3D, north up and looking straight down.
 
 ```dart
-MapView(http: HttpClient(), archivePath: '/path/to/de.bmap')
+MapView(
+  http: HttpClient(),
+  archivePath: '/path/to/de.bmap',
+  // The GPU cannot draw the map: with e.permanent (no adapter, limits, device) show something else instead.
+  onError: (MapError e) => showFallback(e),
+)
 ```
+
+Your own things on the map: `MapViewState.project` gives logical pixels for (lon, lat) points (null behind the
+camera); project again on `onViewChange` or the `viewChanges` stream. `fitBounds`, `set2d` (flat, north up, no
+turning or tilting – also `twoD: true`), `zoomRange`; on `MapEngine`: `setZoomRange`, `setAppearance(dark)` (the
+theme's light or dark member), `addStyle`. `MapView.sources` and `MapEngine.sources` name what the map shows, each with
+its licence and link, for the attribution; `MapEngine.dataDate` says how old the data is.
 
 Install: `flutter pub add birdokulo_sdk`. The map engine is a native library (Rust, drawn with wgpu): the package's
 build hook downloads the build for your platform from the
