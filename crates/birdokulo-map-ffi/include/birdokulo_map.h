@@ -13,7 +13,7 @@
 #include <stdint.h>
 
 #define BIRDOKULO_MAP_ABI_MAJOR 1
-#define BIRDOKULO_MAP_ABI_MINOR 1 // 1.0: birdokulo 0.1; 1.1: 0.2 (abi_version, error, project … set_appearance)
+#define BIRDOKULO_MAP_ABI_MINOR 2 // 1.0: birdokulo 0.1; 1.1: 0.2 (abi_version, error, project … set_appearance); 1.2: 0.2.1
 
 typedef struct BirdokuloMap BirdokuloMap;
 
@@ -90,5 +90,53 @@ const char *birdokulo_map_theme_error(BirdokuloMap *map);          // why the la
 uint32_t birdokulo_map_theme_info(BirdokuloMap *map, uint32_t what); // 0 background 0xRRGGBBAA, 1 dark (0/1)
 const char *birdokulo_map_theme_text(BirdokuloMap *map, uint32_t what); // 0 id, 1 name, 2/3 pair light/dark; until the next call
 const char *birdokulo_map_theme_json(const char *id);           // static JSON of a built-in theme, or NULL
+
+// Host layers (ABI 1.2; docs/map.md, "Host layers"): the host's points, lines, polygons and raster tiles. Calls
+// answering 0/-1 say why in birdokulo_map_layer_error. Arrays are copied; colours are 0xRRGGBBAA.
+uint64_t *birdokulo_map_layer_buffer(BirdokuloMap *map, size_t words); // lent, 8-byte aligned; until the next call
+const char *birdokulo_map_layer_error(BirdokuloMap *map);             // why the last call failed; until the next
+uint32_t birdokulo_map_layer_add(BirdokuloMap *map, uint32_t kind); // 0 points, 1 lines, 2 polygons, 3 raster; id or 0
+int32_t birdokulo_map_layer_remove(BirdokuloMap *map, uint32_t layer);                      // 1 removed, 0 none
+int32_t birdokulo_map_layer_set_order(BirdokuloMap *map, uint32_t layer, uint32_t position); // 0: drawn first
+int64_t birdokulo_map_layer_info(BirdokuloMap *map, uint32_t layer, uint32_t what); // 0 kind, 1 features, 2 position; -1
+// Features with the given ids are replaced; tokens (one per feature) may be NULL (all 0).
+int32_t birdokulo_map_layer_set_points(BirdokuloMap *map, uint32_t layer, const uint64_t *ids, size_t n,
+                                       const double *lon_lat, const uint32_t *tokens);
+// offsets: n + 1, from 0; line i is points offsets[i]..offsets[i + 1]
+int32_t birdokulo_map_layer_set_lines(BirdokuloMap *map, uint32_t layer, const uint64_t *ids, size_t n,
+                                      const uint32_t *offsets, const double *lon_lat, const uint32_t *tokens);
+// polygon i: rings polygon_offsets[i]..[i + 1]; ring r: points ring_offsets[r]..[r + 1]; first ring outline, then holes
+int32_t birdokulo_map_layer_set_polygons(BirdokuloMap *map, uint32_t layer, const uint64_t *ids, size_t n,
+                                         const uint32_t *polygon_offsets, const uint32_t *ring_offsets,
+                                         const double *lon_lat, const uint32_t *tokens);
+int64_t birdokulo_map_layer_remove_features(BirdokuloMap *map, uint32_t layer, const uint64_t *ids, size_t n);
+int32_t birdokulo_map_layer_clear(BirdokuloMap *map, uint32_t layer);
+int32_t birdokulo_map_layer_set_style(BirdokuloMap *map, uint32_t layer, const uint8_t *json, size_t len); // changes
+int32_t birdokulo_map_layer_set_colors(BirdokuloMap *map, uint32_t layer, const uint32_t *rgba, size_t n); // by token
+int32_t birdokulo_map_layer_select(BirdokuloMap *map, uint32_t layer, const uint64_t *ids, size_t n); // replaces
+int32_t birdokulo_map_layer_set_visible(BirdokuloMap *map, uint32_t layer, int32_t visible);
+// text i: UTF-8 bytes offsets[i]..offsets[i + 1] of text; empty removes
+int32_t birdokulo_map_layer_set_labels(BirdokuloMap *map, uint32_t layer, const uint64_t *ids, size_t n,
+                                       const uint8_t *text, const uint32_t *offsets);
+int32_t birdokulo_map_layer_move_point(BirdokuloMap *map, uint32_t layer, uint64_t id, double lon, double lat); // 1/0/-1
+int32_t birdokulo_map_cluster_expansion_zoom(BirdokuloMap *map, uint32_t layer, uint64_t cluster); // -1: none
+const uint64_t *birdokulo_map_cluster_leaves(BirdokuloMap *map, uint32_t layer, uint64_t cluster, size_t limit); // n, ids
+int32_t birdokulo_map_symbol_add_image(BirdokuloMap *map, uint32_t id, const uint8_t *rgba, uint32_t width,
+                                       uint32_t height, float ratio); // straight alpha, at most 256 × 256
+// shape 0 circle, 1 square, 2 triangle, 3 diamond, 4 pin, 5 star, 6 cross; fill alpha 0: the feature's colour
+int32_t birdokulo_map_symbol_add_shape(BirdokuloMap *map, uint32_t id, uint32_t shape, float size, uint32_t fill,
+                                       uint32_t stroke, float stroke_width);
+int32_t birdokulo_map_symbol_remove(BirdokuloMap *map, uint32_t id);
+uint32_t birdokulo_map_raster_add(BirdokuloMap *map, uint32_t min_level, uint32_t max_level); // id
+const uint32_t *birdokulo_map_raster_requests(BirdokuloMap *map); // n, then n × (layer, z, x, y)
+int32_t birdokulo_map_raster_loaded(BirdokuloMap *map, uint32_t layer, uint32_t z, uint32_t x, uint32_t y,
+                                    const uint8_t *rgba, uint32_t width, uint32_t height); // RGBA, straight alpha
+int32_t birdokulo_map_raster_missing(BirdokuloMap *map, uint32_t layer, uint32_t z, uint32_t x, uint32_t y);
+// Hits at x, y within radius, topmost first; returns their number. Result: 7 per hit – layer, id, kind (0 point,
+// 1 line, 2 polygon, 3 cluster), count, expansion zoom (UINT64_MAX: none), index and number of leaf ids (after the
+// table, in the same array). Valid until the next pick.
+uint32_t birdokulo_map_pick(BirdokuloMap *map, double x, double y, double radius, uint32_t max_leaves);
+const uint64_t *birdokulo_map_pick_result(BirdokuloMap *map);
+double birdokulo_map_metres_per_pixel(BirdokuloMap *map); // at the centre of the view, across the screen
 
 #endif
