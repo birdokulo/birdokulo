@@ -19,7 +19,8 @@ use fst::{IntoStreamer, Map, MapBuilder, Streamer, automaton::Levenshtein};
 use crate::{
     housenumber::HouseNumber,
     index::{
-        Coverage, Geocoder, Hit, House, Index, Meta, Options, Query, Store, StreetView, closest, find, source_names,
+        Coverage, Geocoder, Hit, House, Index, Meta, Options, PREFIX_SCAN, Query, Store, StreetView, biggest, closest,
+        find, source_names,
     },
     normalize::distance,
 };
@@ -463,7 +464,14 @@ impl<B: AsRef<[u8]>> Store for Frozen<B> {
     }
 
     fn places_with_prefix(&self, prefix: &str, keys: usize) -> Vec<usize> {
-        self.with_prefix(PLACES, prefix, keys).into_iter().flat_map(|v| self.list(v)).collect()
+        let found = self.with_prefix(PLACES, prefix, PREFIX_SCAN);
+        let lists = self.section(LISTS);
+        // A key's first street tells its place's size.
+        let size = |value: &u64| match value & 0xffff_ffff {
+            0 => 0,
+            _ => self.place_size(u32_at(lists, (value >> 32) as usize * 4) as usize),
+        };
+        biggest(found, keys, size).into_iter().flat_map(|v| self.list(v)).collect()
     }
 
     fn streets_by_postcode_prefix(&self, prefix: &str) -> Option<Vec<usize>> {

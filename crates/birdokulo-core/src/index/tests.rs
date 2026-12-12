@@ -391,3 +391,55 @@ fn what_an_index_covers() {
     assert_eq!(unknown.addresses + 1, index.size().1);
     assert!(unknown.sources["osm"] > 0 && unknown.sources["be"] > 0);
 }
+
+/// A small place called exactly what was typed, and big places with a district that starts like it.
+fn places_and_districts() -> Index {
+    let mut index = Index::new();
+    let mut add = |street: &str, count: usize, place: &str, district: &str, lon: f64| {
+        for n in 1..=count {
+            let mut r = record(street, &n.to_string(), place, district);
+            r.lon = lon;
+            assert!(index.add(&r));
+        }
+    };
+    add("Bahnhofstraße", 5, "Hamm", "", 7.8);
+    add("Hauptstraße", 3, "Hamm", "", 7.81);
+    add("Hammer Straße", 50, "Bochum", "Hamme", 7.2);
+    add("Westring", 200, "Bochum", "Mitte", 7.21);
+    add("Dorfstraße", 4, "Berg", "", 11.3);
+    add("Alte Holstenstraße", 80, "Hamburg", "Bergedorf", 10.2);
+    add("Berg-am-Laim-Straße", 90, "München", "Berg am Laim", 11.6);
+    add("Wiener Straße", 40, "Berlin", "Kreuzberg", 13.4);
+    add("Kirchweg", 2, "Kreuzberg", "", 7.0);
+    index
+}
+
+#[test]
+fn a_place_typed_in_full_comes_before_what_it_completes_to() {
+    let index = places_and_districts();
+    let typing = Options { complete: true, ..Options::limit(5) };
+    let labels = |query: &str, options: Options| {
+        find(&index, Query::Text(query), options).into_iter().map(|h| h.label).collect::<Vec<_>>()
+    };
+    // The place itself, not a bigger place with a district that starts like it.
+    assert_eq!(labels("Hamm", typing)[0], "Hamm");
+    assert_eq!(labels("Hamm", typing)[1], "Hamme, Bochum", "the completion names the district it completes");
+    assert_eq!(labels("Hamm", Options::limit(5))[0], "Hamm");
+    assert_eq!(labels("Berg", typing)[0], "Berg");
+    assert!(labels("Berg", typing).contains(&"Bergedorf, Hamburg".to_owned()));
+    // A start completes as before: the biggest first.
+    assert_eq!(labels("Ham", typing)[0], "Hamburg", "{:?}", find(&index, Query::Text("Ham"), typing));
+    // A place by its own name before a place through a district of that name (spec § 5.4).
+    let hits = find(&index, Query::Text("Kreuzberg"), Options::limit(5));
+    assert_eq!(hits.iter().map(|h| h.label.as_str()).collect::<Vec<_>>()[..2], ["Kreuzberg", "Kreuzberg, Berlin"]);
+    assert!(hits[0].score > hits[1].score);
+    // A typing error in a whole name comes before a completion; in an unfinished word it ranks with them.
+    assert_eq!(labels("Hamn", Options::limit(5))[0], "Hamm");
+    assert_eq!(labels("Hamn,", typing)[0], "Hamm");
+    assert_eq!(labels("Hamburk", typing)[0], "Hamburg");
+    let hits = find(&index, Query::Text("Hamb"), typing);
+    assert_eq!(hits[0].label, "Hamburg", "the start of Hamburg before Hamm, one letter away: {hits:?}");
+    // After a street too: the house in the place typed in full first.
+    let hits = find(&index, Query::Text("Hauptstraße 1, Hamm"), typing);
+    assert_eq!((hits[0].quality, hits[0].place.as_str()), (Quality::Exact, "Hamm"));
+}

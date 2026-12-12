@@ -138,6 +138,20 @@ within one place (Berlin has several Wilhelmstraßen) stay in label order: how m
 about which one is meant (OPEN: an importance, e.g. from the road class). A score between 0 and 1 is shown, but the
 quality is what a client should check.
 
+**Whole names before completions** (0.2.1). Within one quality, an answer found by a whole name – exactly or with
+typing errors – comes before one reached by completing an unfinished word (§ 5.5), whatever the score or size; and a
+place found by its own name (0.85) before one found through a district of that name (0.84). In 0.2.0, "Hamm" typed as
+you go gave Bochum first: its district Hamme was a completion with the same score as the city of Hamm, and the bigger
+place won. A completed district is named in the answer ("Hamme, Bochum"). With `complete=true` a typing error in the last,
+unfinished word ranks with the completions – the word may go on: "Mün" is one letter from "Auen" and the start of
+München; "Ham" is one letter from Hamm and the start of Hamburg, and the bigger comes first. Measured 2026-12-12 on Germany (layout 2, the 200 largest places by
+addresses in the intermediate format, `scripts/measure.py places`): the place itself first when typed in full 199 of
+200 times (0.2.0: 195), with `complete=true` 199 of 200 (0.2.0: 191; "Hamm" → Bochum, "Mainz" → Wiesbaden, "Moers" →
+Wolfsburg, "Witten" → Berlin), every start from three characters 1,067 of 1,248 (0.2.0: 243; a start is often
+the start of a bigger place, and the biggest places among the keys that start like it are taken, § 5.5). The one left: "Oldenburg" gives Oldenburg (Oldb), which is called Oldenburg too and is
+bigger than Oldenburg in Holstein. A village of a name before a city's district of that name – "Kreuzberg" – is the
+rule's price (OPEN: whether a much bigger district should win).
+
 Within a given place, a part of a street's name from a word on finds the street – `Rathenaustraße` for
 `Walther-Rathenau-Straße` – counted as one typing error; a street type alone (`Straße`, `Weg`, …) does not.
 
@@ -155,8 +169,10 @@ With `complete=true` (0.2) the last word of a query may be unfinished, as in a s
 - after a house number, **digits** (1–4) are the start of a postcode: `Bismarckstraße 27, 506`.
 
 A start completes only from three characters of its key, and only in the natural readings (§ 5.2). Bounds keep it
-fast: at most 50 street keys, 1000 streets, 200 place keys after a street and 20 alone – "Sch" after a street may stop
-before the place meant; one more letter finds it. A complete query gives the same answer with and without
+fast: at most 50 street keys, 1000 streets, 200 place keys after a street and 20 alone. Since 0.2.1 the place keys
+are those of the biggest places among the first 4,096 that start like it, not the first 20 in key order – "Lei" is
+Leipzig, "Ber" Berlin; "Sch" may still stop before the place meant, one more letter finds it. A typing error in the
+unfinished word ranks with the completions, not before them: the word may go on (§ 5.4). A complete query gives the same answer with and without
 `complete` (100 of 100 addresses, 2026-12-12).
 
 Measured 2026-12-12 (Germany, 22.3 million addresses; every start from three characters of 100 random addresses
