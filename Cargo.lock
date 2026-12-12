@@ -193,7 +193,7 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
 name = "birdokulo"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "birdokulo-http",
@@ -206,7 +206,7 @@ dependencies = [
 
 [[package]]
 name = "birdokulo-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "fst",
  "serde",
@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "birdokulo-http"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "birdokulo-core",
@@ -231,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "birdokulo-map"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "birdokulo-map-format",
  "fontdue",
@@ -243,21 +243,21 @@ dependencies = [
 
 [[package]]
 name = "birdokulo-map-ffi"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "birdokulo-map",
 ]
 
 [[package]]
 name = "birdokulo-map-format"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "miniz_oxide 0.9.1",
 ]
 
 [[package]]
 name = "birdokulo-map-prep"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "birdokulo-map-format",
@@ -270,7 +270,7 @@ dependencies = [
 
 [[package]]
 name = "birdokulo-map-wasm"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "birdokulo-map",
  "js-sys",
@@ -282,7 +282,7 @@ dependencies = [
 
 [[package]]
 name = "birdokulo-service"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "birdokulo-core",
  "birdokulo-sources",
@@ -292,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "birdokulo-sources"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "birdokulo-core",
  "osmpbf",
@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "birdokulo-store"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "birdokulo-core",
  "thiserror 2.0.21",
@@ -309,7 +309,7 @@ dependencies = [
 
 [[package]]
 name = "birdokulo-tui"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "birdokulo-core",
  "birdokulo-service",
