@@ -10,6 +10,42 @@
     "version": "0.1.2"
   },
   "paths": {
+    "/api/v1/data": {
+      "get": {
+        "tags": [],
+        "summary": "What the server serves: version, files, each source with the date of its data and its attribution, and the\naddresses per state and source. The first call after a start reads every address (about a second for Germany).",
+        "operationId": "data",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/health": {
+      "get": {
+        "tags": [],
+        "summary": "Whether the server is ready: it listens only once its data is loaded, so any answer means ready – for a reverse\nproxy or a service manager to wait for after a restart (docs/operation.md).",
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/search": {
       "get": {
         "tags": [],
@@ -33,6 +69,169 @@
             "schema": {
               "type": "integer",
               "minimum": 0
+            }
+          },
+          {
+            "name": "complete",
+            "in": "query",
+            "description": "Search as you type: the last word may be unfinished – the start of a street or place name, or after a house\nnumber the start of a postcode. For a search box that asks with every key.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "lat",
+            "in": "query",
+            "description": "With `lon`: a point – among equally good answers the closer comes first (namesake streets).",
+            "required": false,
+            "schema": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            }
+          },
+          {
+            "name": "lon",
+            "in": "query",
+            "description": "With `lat`: a point – among equally good answers the closer comes first.",
+            "required": false,
+            "schema": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            }
+          },
+          {
+            "name": "bbox",
+            "in": "query",
+            "description": "Only answers inside the box `west,south,east,north`, in degrees (WGS 84).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HitView"
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/search/structured": {
+      "get": {
+        "tags": [],
+        "summary": "Forward geocoding of an address in fields: no splitting into readings, each field is what it says.",
+        "operationId": "structured",
+        "parameters": [
+          {
+            "name": "street",
+            "in": "query",
+            "description": "The street.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "housenumber",
+            "in": "query",
+            "description": "The house number, a block (`7-9`) or a list (`72/74`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "postcode",
+            "in": "query",
+            "description": "Five digits.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "place",
+            "in": "query",
+            "description": "The place or district.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many results at most, 1 to 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "lat",
+            "in": "query",
+            "description": "With `lon`: a point – among equally good answers the closer comes first (namesake streets).",
+            "required": false,
+            "schema": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            }
+          },
+          {
+            "name": "lon",
+            "in": "query",
+            "description": "With `lat`: a point – among equally good answers the closer comes first.",
+            "required": false,
+            "schema": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            }
+          },
+          {
+            "name": "bbox",
+            "in": "query",
+            "description": "Only answers inside the box `west,south,east,north`, in degrees (WGS 84).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           }
         ],
@@ -64,6 +263,102 @@
   },
   "components": {
     "schemas": {
+      "DataView": {
+        "type": "object",
+        "description": "What the server serves.",
+        "required": [
+          "version",
+          "files",
+          "streets",
+          "addresses",
+          "sources",
+          "coverage"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "integer",
+            "description": "Addresses in all; an address in two files counts twice.",
+            "minimum": 0
+          },
+          "coverage": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StateView"
+            },
+            "description": "What the data covers, per state."
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileView"
+            },
+            "description": "The files loaded: index files in the order given, then files in the intermediate format."
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceView"
+            },
+            "description": "The sources, with date, attribution and addresses."
+          },
+          "streets": {
+            "type": "integer",
+            "description": "Streets in all; a street in two files counts twice.",
+            "minimum": 0
+          },
+          "version": {
+            "type": "string",
+            "description": "The version of birdokulo."
+          }
+        }
+      },
+      "FileView": {
+        "type": "object",
+        "description": "A file served.",
+        "required": [
+          "name",
+          "streets",
+          "addresses"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "integer",
+            "description": "Its addresses; for the intermediate format, those of all such files together.",
+            "minimum": 0
+          },
+          "layout": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The layout of an index file (1 or 2); none for a file in the intermediate format.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name, without the directories."
+          },
+          "streets": {
+            "type": "integer",
+            "description": "Its streets; for the intermediate format, those of all such files together.",
+            "minimum": 0
+          }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "description": "Whether the server answers.",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "Always `ok`: the server listens only once its data is loaded."
+          }
+        }
+      },
       "HitView": {
         "type": "object",
         "description": "One result of a search (spec § 6).",
@@ -87,6 +382,13 @@
               "type": "string"
             },
             "description": "What the sources' licences ask a client to show with the result."
+          },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The country as an ISO 3166-1 code (`DE`), from the municipality key."
           },
           "district": {
             "type": [
@@ -123,6 +425,13 @@
             },
             "description": "House numbers asked for and not found."
           },
+          "municipality_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The municipality's official key – in Germany the *Amtlicher Gemeindeschlüssel*, 8 digits – where the found\naddresses share one; none where the data has none."
+          },
           "place": {
             "type": "string",
             "description": "The place."
@@ -149,6 +458,13 @@
               "type": "string"
             },
             "description": "Where the found addresses come from: `osm` or an official source; `interpolated` first where the coordinate is\nestimated from neighbouring houses."
+          },
+          "state": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The state as an ISO 3166-2 code (`DE-BE`), from the municipality key."
           },
           "street": {
             "type": "string",
@@ -180,6 +496,78 @@
           "street",
           "place"
         ]
+      },
+      "SourceView": {
+        "type": "object",
+        "description": "A source of the data.",
+        "required": [
+          "id",
+          "addresses"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "integer",
+            "description": "Its addresses; an address from two sources counts for each.",
+            "minimum": 0
+          },
+          "attribution": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What its licence asks a client to show; none where none is on record."
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The date of its data (`YYYY-MM-DD`), as the index file says; none where the build was not told."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its code: `osm`, or the official source (`be`, `bb`, …)."
+          }
+        }
+      },
+      "StateView": {
+        "type": "object",
+        "description": "What the data covers in one state.",
+        "required": [
+          "addresses",
+          "official",
+          "sources"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "integer",
+            "description": "Its addresses.",
+            "minimum": 0
+          },
+          "official": {
+            "type": "integer",
+            "description": "Of them, those with an official coordinate.",
+            "minimum": 0
+          },
+          "sources": {
+            "type": "object",
+            "description": "Its addresses per source; an address from two sources counts for each.",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "state": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The state as an ISO 3166-2 code; none for addresses without a municipality key."
+          }
+        }
       }
     }
   }

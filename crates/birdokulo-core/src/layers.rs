@@ -4,7 +4,7 @@
 //! address from several layers becomes one answer, as the build would link it: the better quality wins, at equal
 //! quality the official coordinate, and the sources, the attribution and a missing postcode or district are joined.
 
-use crate::index::{Geocoder, Hit, Quality, rank};
+use crate::index::{Coverage, Geocoder, Hit, Meta, Options, Quality, Query, rank};
 use crate::normalize::key;
 
 /// A layer: an index or an index file.
@@ -37,11 +37,12 @@ impl std::fmt::Debug for Layers {
 }
 
 impl Geocoder for Layers {
-    fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
+    fn find(&self, query: &Query, options: &Options) -> Vec<Hit> {
         if let [one] = self.0.as_slice() {
-            return one.search(query, limit);
+            return one.find(query, options);
         }
-        let found: Vec<Hit> = self.0.iter().flat_map(|layer| layer.search(query, limit + MORE)).collect();
+        let more = Options { limit: options.limit + MORE, ..*options };
+        let found: Vec<Hit> = self.0.iter().flat_map(|layer| layer.find(query, &more)).collect();
         let mut hits: Vec<Hit> = Vec::new();
         for hit in closest(found) {
             match hits.iter_mut().find(|h| same(h, &hit)) {
@@ -49,14 +50,37 @@ impl Geocoder for Layers {
                 None => hits.push(hit),
             }
         }
-        rank(&mut hits);
-        hits.truncate(limit);
+        rank(&mut hits, options.focus);
+        hits.truncate(options.limit);
         hits
     }
 
     /// Summed over the layers: an address in two layers counts twice.
     fn size(&self) -> (usize, usize) {
         self.0.iter().map(|l| l.size()).fold((0, 0), |(s, a), (s2, a2)| (s + s2, a + a2))
+    }
+
+    /// The dates of all layers; where two name the same source, the later date.
+    fn meta(&self) -> Meta {
+        let mut meta = Meta::default();
+        for layer in &self.0 {
+            for (source, date) in layer.meta().dates {
+                let entry = meta.dates.entry(source).or_default();
+                if date > *entry {
+                    *entry = date;
+                }
+            }
+        }
+        meta
+    }
+
+    /// Summed over the layers: an address in two layers counts twice.
+    fn coverage(&self) -> Coverage {
+        let mut coverage = Coverage::default();
+        for layer in &self.0 {
+            coverage.add(layer.coverage());
+        }
+        coverage
     }
 }
 
@@ -138,6 +162,9 @@ fn join(hit: &mut Hit, mut other: Hit) {
     }
     if hit.district.is_none() {
         hit.district = other.district;
+    }
+    if hit.municipality_key.is_none() && other.municipality_key.is_some() {
+        (hit.municipality_key, hit.state, hit.country) = (other.municipality_key, other.state, other.country);
     }
     hit.score = hit.score.max(other.score);
     hit.place_size = hit.place_size.max(other.place_size);

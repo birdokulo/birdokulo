@@ -22,7 +22,7 @@ fn workspace() -> Workspace {
 
 #[tokio::test]
 async fn search_through_the_api() {
-    let router = router(workspace());
+    let router = router(workspace(), true);
     let (status, body) = get(&router, "/api/v1/search?q=Musterstra%C3%9Fe%207-9%20Musterstadt&limit=1").await;
     assert_eq!(status, StatusCode::OK);
     let hits: Vec<HitView> = serde_json::from_str(&body).unwrap();
@@ -41,7 +41,54 @@ async fn search_through_the_api() {
 #[test]
 fn the_description_names_every_route() {
     let description = openapi();
-    for part in ["/api/v1/search", "HitView", "partial_block"] {
+    for part in
+        ["/api/v1/search", "/api/v1/search/structured", "/api/v1/health", "/api/v1/data", "HitView", "partial_block"]
+    {
         assert!(description.contains(part), "{part}");
+    }
+}
+
+#[tokio::test]
+async fn options_fields_health_and_data() {
+    let router = router(workspace(), true);
+    let hits = |body: &str| serde_json::from_str::<Vec<HitView>>(body).unwrap();
+    let (status, body) = get(&router, "/api/v1/search?q=Karl-Ma&complete=true").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hits(&body)[0].street, "Karl-Marx-Allee");
+    let (status, body) =
+        get(&router, "/api/v1/search/structured?street=Musterstra%C3%9Fe&housenumber=7-9&place=Musterstadt").await;
+    assert_eq!((status, hits(&body)[0].quality), (StatusCode::OK, QualityView::Block));
+    assert!(body.contains(r#""municipality_key":null"#), "the new fields are always there");
+    assert_eq!(get(&router, "/api/v1/search/structured?housenumber=7").await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(get(&router, "/api/v1/search?q=x&lat=52").await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(get(&router, "/api/v1/search?q=x&bbox=1,2").await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, body) =
+        get(&router, "/api/v1/search?q=Bismarckstra%C3%9Fe%201&lat=52.1&lon=13.1&bbox=13,52,14,53").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(hits(&body).iter().all(|h| (13.0..=14.0).contains(&h.lon)));
+    assert_eq!(get(&router, "/api/v1/health").await, (StatusCode::OK, r#"{"status":"ok"}"#.to_owned()));
+    let (status, body) = get(&router, "/api/v1/data").await;
+    assert_eq!(status, StatusCode::OK);
+    let data: DataView = serde_json::from_str(&body).unwrap();
+    assert_eq!(data.version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(data.files[0].name, "musterstadt.csv");
+    assert!(data.sources.iter().any(|s| s.id == "osm" && s.attribution.is_some() && s.addresses > 0));
+    assert_eq!(data.coverage.iter().map(|s| s.addresses).sum::<usize>(), data.addresses);
+}
+
+#[tokio::test]
+async fn the_api_alone() {
+    let router = router(workspace(), false);
+    assert_eq!(get(&router, "/").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(get(&router, "/api/v1/health").await.0, StatusCode::OK);
+}
+
+/// spec § 9: the server logs nothing about a query. Without a logging crate it cannot; whoever adds one must make sure
+/// it logs route, status and duration only – and then change this test.
+#[test]
+fn no_logging() {
+    let manifest = include_str!("../Cargo.toml");
+    for crate_name in ["tracing", "log ", "log=", "tower-http", "env_logger"] {
+        assert!(!manifest.contains(crate_name), "{crate_name}: read spec § 9 first");
     }
 }

@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The open API of birdokulo: HTTP and JSON under `/api/v1`, described in OpenAPI (`api/openapi.json`), and the web
 //! app around it, embedded into the binary. Like every interface, it works through the workspace of `birdokulo-service`
-//! only. It listens on the device itself; OPEN: authentication and TLS before it listens anywhere else.
+//! only. It listens on the device itself by default; anywhere else only behind a reverse proxy that brings TLS and,
+//! where wanted, authentication (docs/operation.md) – it has neither itself.
+//!
+//! It logs nothing: no query, no coordinate, no header, no address of a client (spec § 9). If access logs ever come,
+//! they hold route, status and duration only.
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{collections::BTreeMap, net::SocketAddr, sync::Arc};
 
 use axum::{
     Json, Router,
@@ -15,7 +19,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, OpenApi, ToSchema};
 
-use birdokulo_service::{AppError, Quality, Workspace};
+use birdokulo_service::{AppError, Options, Quality, Query as Asked, Structured, Workspace};
 
 /// The description of the API in OpenAPI.
 #[derive(Debug, OpenApi)]
@@ -24,8 +28,8 @@ use birdokulo_service::{AppError, Quality, Workspace};
         title = "birdokulo",
         description = "The open API of birdokulo: free, self-hosted geocoding – official address data and OpenStreetMap, in Rust."
     ),
-    paths(search),
-    components(schemas(Problem, HitView, QualityView))
+    paths(search, structured, health, data),
+    components(schemas(Problem, HitView, QualityView, Health, DataView, FileView, SourceView, StateView))
 )]
 pub struct ApiDoc;
 
@@ -96,6 +100,13 @@ pub struct HitView {
     pub sources: Vec<String>,
     /// What the sources' licences ask a client to show with the result.
     pub attribution: Vec<String>,
+    /// The municipality's official key – in Germany the *Amtlicher Gemeindeschlüssel*, 8 digits – where the found
+    /// addresses share one; none where the data has none.
+    pub municipality_key: Option<String>,
+    /// The state as an ISO 3166-2 code (`DE-BE`), from the municipality key.
+    pub state: Option<String>,
+    /// The country as an ISO 3166-1 code (`DE`), from the municipality key.
+    pub country: Option<String>,
 }
 
 impl From<birdokulo_core::Hit> for HitView {
@@ -114,6 +125,9 @@ impl From<birdokulo_core::Hit> for HitView {
             score: hit.score,
             sources: hit.sources,
             attribution: hit.attribution,
+            municipality_key: hit.municipality_key,
+            state: hit.state,
+            country: hit.country,
         }
     }
 }
@@ -126,10 +140,65 @@ pub struct SearchParams {
     /// How many results at most, 1 to 50.
     #[serde(default = "default_limit")]
     pub limit: usize,
+    /// Search as you type: the last word may be unfinished – the start of a street or place name, or after a house
+    /// number the start of a postcode. For a search box that asks with every key.
+    #[serde(default)]
+    pub complete: bool,
+    /// With `lon`: a point – among equally good answers the closer comes first (namesake streets).
+    pub lat: Option<f64>,
+    /// With `lat`: a point – among equally good answers the closer comes first.
+    pub lon: Option<f64>,
+    /// Only answers inside the box `west,south,east,north`, in degrees (WGS 84).
+    pub bbox: Option<String>,
+}
+
+/// Where answers should lie.
+struct Near<'a> {
+    lat: Option<f64>,
+    lon: Option<f64>,
+    bbox: Option<&'a str>,
+}
+
+/// What a structured search asks: fields instead of free text. A street or a place is needed.
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+pub struct StructuredParams {
+    /// The street.
+    #[serde(default)]
+    pub street: String,
+    /// The house number, a block (`7-9`) or a list (`72/74`).
+    #[serde(default)]
+    pub housenumber: String,
+    /// Five digits.
+    #[serde(default)]
+    pub postcode: String,
+    /// The place or district.
+    #[serde(default)]
+    pub place: String,
+    /// How many results at most, 1 to 50.
+    #[serde(default = "default_limit")]
+    pub limit: usize,
+    /// With `lon`: a point – among equally good answers the closer comes first (namesake streets).
+    pub lat: Option<f64>,
+    /// With `lat`: a point – among equally good answers the closer comes first.
+    pub lon: Option<f64>,
+    /// Only answers inside the box `west,south,east,north`, in degrees (WGS 84).
+    pub bbox: Option<String>,
 }
 
 fn default_limit() -> usize {
     5
+}
+
+impl Near<'_> {
+    fn options(&self, limit: usize, complete: bool) -> Result<Options, ApiError> {
+        let focus = match (self.lat, self.lon) {
+            (Some(lat), Some(lon)) => Some((lat, lon)),
+            (None, None) => None,
+            _ => return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, "lat and lon come together".into())),
+        };
+        let bbox = self.bbox.map(birdokulo_service::bbox).transpose()?;
+        Ok(Options { limit, focus, bbox, complete })
+    }
 }
 
 /// An error: what was refused or went wrong.
@@ -169,8 +238,145 @@ async fn search(
     State(workspace): State<Shared>,
     Query(params): Query<SearchParams>,
 ) -> Result<Json<Vec<HitView>>, ApiError> {
-    let hits = workspace.search(&params.q, params.limit)?;
+    let near = Near { lat: params.lat, lon: params.lon, bbox: params.bbox.as_deref() };
+    let options = near.options(params.limit, params.complete)?;
+    let hits = workspace.find(Asked::Text(&params.q), options)?;
     Ok(Json(hits.into_iter().map(HitView::from).collect()))
+}
+
+/// Forward geocoding of an address in fields: no splitting into readings, each field is what it says.
+#[utoipa::path(get, path = "/api/v1/search/structured", params(StructuredParams),
+    responses((status = 200, body = Vec<HitView>), (status = 422, body = Problem)))]
+async fn structured(
+    State(workspace): State<Shared>,
+    Query(params): Query<StructuredParams>,
+) -> Result<Json<Vec<HitView>>, ApiError> {
+    let near = Near { lat: params.lat, lon: params.lon, bbox: params.bbox.as_deref() };
+    let options = near.options(params.limit, false)?;
+    let fields = Structured {
+        street: params.street,
+        housenumber: params.housenumber,
+        postcode: params.postcode,
+        place: params.place,
+    };
+    let hits = workspace.find(Asked::Structured(&fields), options)?;
+    Ok(Json(hits.into_iter().map(HitView::from).collect()))
+}
+
+/// Whether the server answers.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct Health {
+    /// Always `ok`: the server listens only once its data is loaded.
+    pub status: String,
+}
+
+/// Whether the server is ready: it listens only once its data is loaded, so any answer means ready – for a reverse
+/// proxy or a service manager to wait for after a restart (docs/operation.md).
+#[utoipa::path(get, path = "/api/v1/health", responses((status = 200, body = Health)))]
+async fn health() -> Json<Health> {
+    Json(Health { status: "ok".into() })
+}
+
+/// A file served.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct FileView {
+    /// Its name, without the directories.
+    pub name: String,
+    /// The layout of an index file (1 or 2); none for a file in the intermediate format.
+    pub layout: Option<u8>,
+    /// Its streets; for the intermediate format, those of all such files together.
+    pub streets: usize,
+    /// Its addresses; for the intermediate format, those of all such files together.
+    pub addresses: usize,
+}
+
+/// A source of the data.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SourceView {
+    /// Its code: `osm`, or the official source (`be`, `bb`, …).
+    pub id: String,
+    /// The date of its data (`YYYY-MM-DD`), as the index file says; none where the build was not told.
+    pub date: Option<String>,
+    /// What its licence asks a client to show; none where none is on record.
+    pub attribution: Option<String>,
+    /// Its addresses; an address from two sources counts for each.
+    pub addresses: usize,
+}
+
+/// What the data covers in one state.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StateView {
+    /// The state as an ISO 3166-2 code; none for addresses without a municipality key.
+    pub state: Option<String>,
+    /// Its addresses.
+    pub addresses: usize,
+    /// Of them, those with an official coordinate.
+    pub official: usize,
+    /// Its addresses per source; an address from two sources counts for each.
+    pub sources: BTreeMap<String, usize>,
+}
+
+/// What the server serves.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DataView {
+    /// The version of birdokulo.
+    pub version: String,
+    /// The files loaded: index files in the order given, then files in the intermediate format.
+    pub files: Vec<FileView>,
+    /// Streets in all; a street in two files counts twice.
+    pub streets: usize,
+    /// Addresses in all; an address in two files counts twice.
+    pub addresses: usize,
+    /// The sources, with date, attribution and addresses.
+    pub sources: Vec<SourceView>,
+    /// What the data covers, per state.
+    pub coverage: Vec<StateView>,
+}
+
+/// What the server serves: version, files, each source with the date of its data and its attribution, and the
+/// addresses per state and source. The first call after a start reads every address (about a second for Germany).
+#[utoipa::path(get, path = "/api/v1/data", responses((status = 200, body = DataView)))]
+async fn data(State(workspace): State<Shared>) -> Json<DataView> {
+    let info = workspace.data();
+    let coverage = workspace.coverage();
+    let mut per_source: BTreeMap<String, usize> = BTreeMap::new();
+    for state in &coverage.states {
+        for (source, n) in &state.sources {
+            *per_source.entry(source.clone()).or_default() += n;
+        }
+    }
+    for source in info.dates.keys() {
+        per_source.entry(source.clone()).or_default();
+    }
+    Json(DataView {
+        version: info.version.to_owned(),
+        files: info
+            .files
+            .into_iter()
+            .map(|f| FileView { name: f.name, layout: f.layout, streets: f.size.0, addresses: f.size.1 })
+            .collect(),
+        streets: info.size.0,
+        addresses: info.size.1,
+        sources: per_source
+            .into_iter()
+            .map(|(id, addresses)| SourceView {
+                date: info.dates.get(&id).cloned(),
+                attribution: birdokulo_core::attribution::attribution(&id).map(str::to_owned),
+                id,
+                addresses,
+            })
+            .collect(),
+        coverage: coverage
+            .states
+            .iter()
+            .map(|s| StateView {
+                state: s.state.clone(),
+                addresses: s.addresses,
+                official: s.official,
+                sources: s.sources.clone(),
+            })
+            .collect(),
+    })
 }
 
 async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
@@ -219,24 +425,55 @@ async fn web_app(uri: axum::http::Uri) -> Response {
         .into_response()
 }
 
-/// The router: the API under `/api/v1`, and the web app around it.
-pub fn router(workspace: Workspace) -> Router {
+/// The answer where the web app is switched off: not found, so that nothing but the API is served.
+async fn no_web() -> ApiError {
+    ApiError(StatusCode::NOT_FOUND, "this server serves the API alone, under /api/v1".into())
+}
+
+/// The router: the API under `/api/v1`, and – with `web` – the web app around it.
+pub fn router(workspace: Workspace, web: bool) -> Router {
     let api = Router::new()
         .route("/openapi.json", get(openapi_json))
         .route("/search", get(search))
+        .route("/search/structured", get(structured))
+        .route("/health", get(health))
+        .route("/data", get(data))
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "no such route of the API".into()) });
-    Router::new().nest("/api/v1", api).fallback(web_app).with_state(Arc::new(workspace))
+    let router = Router::new().nest("/api/v1", api);
+    let router = if web { router.fallback(web_app) } else { router.fallback(no_web) };
+    router.with_state(Arc::new(workspace))
 }
 
-/// Serves a workspace on the device itself, at `port`, until interrupted; `ready` is told the address.
-pub async fn serve(workspace: Workspace, port: u16, ready: impl FnOnce(SocketAddr)) -> std::io::Result<()> {
-    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?;
+/// Serves a workspace at `address` until interrupted or terminated (SIGTERM, as a service manager stops it); `ready`
+/// is told the address. Without `web`, the API alone.
+pub async fn serve(
+    workspace: Workspace,
+    address: SocketAddr,
+    web: bool,
+    ready: impl FnOnce(SocketAddr),
+) -> std::io::Result<()> {
+    let listener = tokio::net::TcpListener::bind(address).await?;
     ready(listener.local_addr()?);
-    axum::serve(listener, router(workspace))
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await
+    axum::serve(listener, router(workspace, web)).with_graceful_shutdown(stopped()).await
+}
+
+/// Until Ctrl-C, or on Unix SIGTERM.
+async fn stopped() {
+    #[cfg(unix)]
+    {
+        let mut term = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(term) => term,
+            Err(_) => return std::future::pending().await,
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 #[cfg(test)]

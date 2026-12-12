@@ -10,8 +10,11 @@ pub mod intermediate;
 pub mod layers;
 pub mod normalize;
 pub mod query;
+pub mod region;
 
 pub use frozen::{Frozen, FrozenError};
 pub use housenumber::{HouseNumber, HouseNumbers};
-pub use index::{Geocoder, Hit, Index, Quality, Record};
+pub use index::{
+    Bbox, Coverage, Geocoder, Hit, Index, Meta, Options, Quality, Query, Record, StateCoverage, Structured,
+};
 pub use layers::{Layer, Layers};

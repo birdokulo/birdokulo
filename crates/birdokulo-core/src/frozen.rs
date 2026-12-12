@@ -4,10 +4,14 @@
 //! endian. [`Frozen`] reads any bytes – a file read into memory, or a memory map – and checks all of them once when
 //! it opens them, so that a search never reads outside them.
 //!
-//! Layout: the magic `BIRDO` 0 0 1, then a header of [`FIELDS`] u64 (offsets and counts of the sections), then the
+//! Layout 2: the magic `BIRDO` 0 0 2, then a header of [`FIELDS`] u64 (offsets and counts of the sections), then the
 //! sections: strings (UTF-8, referenced as offset and length), streets ([`STREET`] bytes each), houses ([`HOUSE`]
 //! bytes each, per street in house-number order), lists of street ids (u32), the three key maps (street, place and
-//! postcode key → a list, as start << 32 | length), the postcodes and the sources (string references).
+//! postcode key → a list, as start << 32 | length), the postcodes and the sources (string references), and what the
+//! file says about its data (UTF-8 lines `date<TAB>source<TAB>YYYY-MM-DD`).
+//!
+//! Layout 1 (magic `BIRDO` 0 0 1, or `FALGIS` 0 1 from before the rename) is still read: its streets have no
+//! municipality key and it has no dates (spec § 7.2: the current layout and the one before it are read).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -15,24 +19,42 @@ use fst::{IntoStreamer, Map, MapBuilder, Streamer, automaton::Levenshtein};
 
 use crate::{
     housenumber::HouseNumber,
-    index::{Geocoder, Hit, House, Index, Store, StreetView, closest, search, source_names},
+    index::{
+        Coverage, Geocoder, Hit, House, Index, Meta, Options, Query, Store, StreetView, closest, find, source_names,
+    },
     normalize::distance,
 };
 
 /// The first bytes of an index file; the last one is the version of the layout.
-pub const MAGIC: &[u8; 8] = b"BIRDO\x00\x00\x01";
-/// The same layout, written before the project was renamed from falgis (2026-12-12). Read, never written; remove once
-/// no index file from before the rename is in use.
+pub const MAGIC: &[u8; 8] = b"BIRDO\x00\x00\x02";
+/// Layout 1, still read (spec § 7.2).
+pub const MAGIC_1: &[u8; 8] = b"BIRDO\x00\x00\x01";
+/// Layout 1, written before the project was renamed from falgis (2026-12-12). Read, never written.
 pub const OLD_MAGIC: &[u8; 8] = b"FALGIS\x00\x01";
 
-/// Whether bytes start like an index file of this version.
-pub fn is_magic(head: &[u8]) -> bool {
-    head.len() >= MAGIC.len() && (&head[..MAGIC.len()] == MAGIC || &head[..MAGIC.len()] == OLD_MAGIC)
+/// The layout of an index file from its first bytes: 2, 1, or none.
+fn layout(head: &[u8]) -> Option<u8> {
+    let head = head.get(..MAGIC.len())?;
+    if head == MAGIC {
+        Some(2)
+    } else if head == MAGIC_1 || head == OLD_MAGIC {
+        Some(1)
+    } else {
+        None
+    }
 }
-const FIELDS: usize = 19;
-const HEADER: usize = MAGIC.len() + FIELDS * 8;
-/// A street: name, key, place, district (each offset and length), first house, house count, addresses in the place.
-const STREET: usize = 4 * 8 + 3 * 4;
+
+/// Whether bytes start like an index file of a layout this version reads.
+pub fn is_magic(head: &[u8]) -> bool {
+    layout(head).is_some()
+}
+/// Header fields of layout 2; layout 1 has the first [`FIELDS_1`].
+const FIELDS: usize = 21;
+const FIELDS_1: usize = 19;
+/// A street: name, key, place, district, municipality key (each offset and length), first house, house count,
+/// addresses in the place. Layout 1 has no municipality key.
+const STREET: usize = 5 * 8 + 3 * 4;
+const STREET_1: usize = 4 * 8 + 3 * 4;
 /// A house: number, suffix (offset and length), postcode, longitude, latitude, sources, official.
 const HOUSE: usize = 4 + 8 + 4 + 8 + 8 + 4 + 4;
 
@@ -47,12 +69,14 @@ const POSTCODES_MAP: usize = 12;
 const POSTCODES: usize = 14;
 const SOURCES: usize = 16;
 const ADDRESSES: usize = 18;
+/// What the file says about its data: offset and length in bytes.
+const META: usize = 19;
 
 /// Why bytes are not an index file of this version.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum FrozenError {
-    /// Not an index file, or one of another version.
-    #[error("not a birdokulo index file of this version")]
+    /// Not an index file, or one of a layout this version does not read.
+    #[error("not a birdokulo index file of layout 1 or 2 – the layouts this version reads")]
     Magic,
     /// A section or reference lies outside the file, or is not what it should be.
     #[error("the index file is damaged: {0}")]
@@ -106,7 +130,7 @@ pub(crate) fn write(index: &Index, out: &mut impl std::io::Write) -> std::io::Re
     let mut houses = Vec::with_capacity(index.addresses * HOUSE);
     let mut first = 0u32;
     for street in &index.streets {
-        for text in [&street.name, &street.key, &street.place, &street.district] {
+        for text in [&street.name, &street.key, &street.place, &street.district, &street.area] {
             reference(&mut streets, w.text(text));
         }
         let size = index.place_sizes.get(&street.place_id()).copied().unwrap_or(0) as u32;
@@ -137,7 +161,8 @@ pub(crate) fn write(index: &Index, out: &mut impl std::io::Write) -> std::io::Re
         reference(&mut sources, w.text(text));
     }
     let lists: Vec<u8> = lists.iter().flat_map(|id| id.to_le_bytes()).collect();
-    let sections: [(usize, &[u8], usize); 9] = [
+    let meta: String = index.meta.dates.iter().map(|(source, date)| format!("date\t{source}\t{date}\n")).collect();
+    let sections: [(usize, &[u8], usize); 10] = [
         (STRINGS, &w.strings, w.strings.len()),
         (STREETS, &streets, index.streets.len()),
         (HOUSES, &houses, houses.len() / HOUSE),
@@ -147,9 +172,10 @@ pub(crate) fn write(index: &Index, out: &mut impl std::io::Write) -> std::io::Re
         (POSTCODES_MAP, &postcodes_map, postcodes_map.len()),
         (POSTCODES, &postcodes, index.tables.postcodes.len()),
         (SOURCES, &sources, index.tables.sources.len()),
+        (META, meta.as_bytes(), meta.len()),
     ];
     let mut header = [0u64; FIELDS];
-    let mut at = HEADER;
+    let mut at = MAGIC.len() + FIELDS * 8;
     for (field, bytes, count) in sections {
         header[field] = at as u64;
         header[field + 1] = count as u64;
@@ -182,6 +208,8 @@ fn f64_at(data: &[u8], at: usize) -> f64 {
 pub struct Frozen<B> {
     data: B,
     header: [u64; FIELDS],
+    /// The layout: 1 or 2.
+    layout: u8,
 }
 
 impl<B> std::fmt::Debug for Frozen<B> {
@@ -194,30 +222,47 @@ impl<B: AsRef<[u8]>> Frozen<B> {
     /// Opens an index file and checks every section, reference and list in it.
     pub fn open(data: B) -> Result<Self, FrozenError> {
         let bytes = data.as_ref();
-        if bytes.len() < HEADER || !is_magic(bytes) {
+        let layout = layout(bytes).ok_or(FrozenError::Magic)?;
+        let fields = if layout == 1 { FIELDS_1 } else { FIELDS };
+        if bytes.len() < MAGIC.len() + fields * 8 {
             return Err(FrozenError::Magic);
         }
         let mut header = [0u64; FIELDS];
-        for (i, field) in header.iter_mut().enumerate() {
+        for (i, field) in header.iter_mut().take(fields).enumerate() {
             *field = u64::from_le_bytes(self::bytes(bytes, MAGIC.len() + i * 8));
         }
-        let frozen = Frozen { data, header };
+        if layout == 1 {
+            // No dates: an empty section at the end of the header.
+            header[META] = (MAGIC.len() + fields * 8) as u64;
+        }
+        let frozen = Frozen { data, header, layout };
         frozen.check()?;
         Ok(frozen)
+    }
+
+    /// The bytes of one street record.
+    fn street_size(&self) -> usize {
+        if self.layout == 1 { STREET_1 } else { STREET }
+    }
+
+    /// The number of string references at the start of a street record; the three u32 follow them.
+    fn street_texts(&self) -> usize {
+        if self.layout == 1 { 4 } else { 5 }
     }
 
     fn check(&self) -> Result<(), FrozenError> {
         let data = self.data.as_ref();
         let h = &self.header;
+        let header = (MAGIC.len() + if self.layout == 1 { FIELDS_1 } else { FIELDS } * 8) as u64;
         let span = |field: usize, size: usize| -> Result<(), FrozenError> {
             let end = h[field].checked_add(h[field + 1].checked_mul(size as u64).ok_or(FrozenError::Damaged("size"))?);
             match end {
-                Some(end) if h[field] >= HEADER as u64 && end <= data.len() as u64 => Ok(()),
+                Some(end) if h[field] >= header && end <= data.len() as u64 => Ok(()),
                 _ => Err(FrozenError::Damaged("a section lies outside the file")),
             }
         };
         span(STRINGS, 1)?;
-        span(STREETS, STREET)?;
+        span(STREETS, self.street_size())?;
         span(HOUSES, HOUSE)?;
         span(LISTS, 4)?;
         for map in [KEYS, PLACES, POSTCODES_MAP] {
@@ -225,6 +270,10 @@ impl<B: AsRef<[u8]>> Frozen<B> {
         }
         span(POSTCODES, 8)?;
         span(SOURCES, 8)?;
+        span(META, 1)?;
+        if std::str::from_utf8(self.section(META)).is_err() {
+            return Err(FrozenError::Damaged("what the file says about its data"));
+        }
         if h[SOURCES + 1] > 32 {
             return Err(FrozenError::Damaged("more than 32 sources"));
         }
@@ -238,12 +287,13 @@ impl<B: AsRef<[u8]>> Frozen<B> {
             }
         };
         let (streets, houses) = (h[STREETS + 1] as usize, h[HOUSES + 1] as usize);
+        let texts = self.street_texts();
         for i in 0..streets {
-            let at = h[STREETS] as usize + i * STREET;
-            for field in 0..4 {
+            let at = h[STREETS] as usize + i * self.street_size();
+            for field in 0..texts {
                 text(at + field * 8)?;
             }
-            let (first, count) = (u32_at(data, at + 32) as usize, u32_at(data, at + 36) as usize);
+            let (first, count) = (u32_at(data, at + texts * 8) as usize, u32_at(data, at + texts * 8 + 4) as usize);
             if first + count > houses {
                 return Err(FrozenError::Damaged("a street's houses"));
             }
@@ -281,7 +331,7 @@ impl<B: AsRef<[u8]>> Frozen<B> {
     fn section(&self, field: usize) -> &[u8] {
         let (at, count) = (self.header[field] as usize, self.header[field + 1] as usize);
         let size = match field {
-            STREETS => STREET,
+            STREETS => self.street_size(),
             HOUSES => HOUSE,
             LISTS => 4,
             POSTCODES | SOURCES => 8,
@@ -341,7 +391,26 @@ impl<B: AsRef<[u8]>> Frozen<B> {
     }
 
     fn street_at(&self, id: usize) -> usize {
-        self.header[STREETS] as usize + id * STREET
+        self.header[STREETS] as usize + id * self.street_size()
+    }
+
+    /// The values of the first `keys` keys of a map that start with `prefix`, in key order.
+    fn with_prefix(&self, field: usize, prefix: &str, keys: usize) -> Vec<u64> {
+        let map = self.map(field);
+        let mut stream = map.range().ge(prefix).into_stream();
+        let mut found = Vec::new();
+        while let Some((key, value)) = stream.next() {
+            if !key.starts_with(prefix.as_bytes()) || found.len() == keys {
+                break;
+            }
+            found.push(value);
+        }
+        found
+    }
+
+    /// The layout of the file: 1 or 2.
+    pub fn layout(&self) -> u8 {
+        self.layout
     }
 }
 
@@ -381,7 +450,8 @@ impl<B: AsRef<[u8]>> Store for Frozen<B> {
     fn street(&self, id: usize) -> StreetView<'_> {
         let at = self.street_at(id);
         let data = self.data.as_ref();
-        let (first, count) = (u32_at(data, at + 32) as usize, u32_at(data, at + 36) as usize);
+        let numbers = at + self.street_texts() * 8;
+        let (first, count) = (u32_at(data, numbers) as usize, u32_at(data, numbers + 4) as usize);
         let houses = (first..first + count)
             .map(|i| {
                 let h = self.header[HOUSES] as usize + i * HOUSE;
@@ -396,11 +466,12 @@ impl<B: AsRef<[u8]>> Store for Frozen<B> {
                 (number, house)
             })
             .collect();
-        StreetView { name: self.text(at), place: self.text(at + 16), district: self.text(at + 24), houses }
+        let area = if self.layout == 1 { "" } else { self.text(at + 32) };
+        StreetView { name: self.text(at), place: self.text(at + 16), district: self.text(at + 24), area, houses }
     }
 
     fn place_size(&self, id: usize) -> usize {
-        u32_at(self.data.as_ref(), self.street_at(id) + 40) as usize
+        u32_at(self.data.as_ref(), self.street_at(id) + self.street_texts() * 8 + 8) as usize
     }
 
     fn postcode(&self, id: u32) -> &str {
@@ -415,10 +486,30 @@ impl<B: AsRef<[u8]>> Store for Frozen<B> {
         let at = self.header[SOURCES] as usize;
         source_names((0..self.header[SOURCES + 1] as usize).map(|i| self.text(at + i * 8)), bits)
     }
+
+    fn street_count(&self) -> usize {
+        self.header[STREETS + 1] as usize
+    }
+
+    fn streets_with_prefix(&self, prefix: &str, keys: usize) -> Vec<usize> {
+        self.with_prefix(KEYS, prefix, keys).into_iter().flat_map(|v| self.list(v)).collect()
+    }
+
+    fn places_with_prefix(&self, prefix: &str, keys: usize) -> Vec<usize> {
+        self.with_prefix(PLACES, prefix, keys).into_iter().flat_map(|v| self.list(v)).collect()
+    }
+
+    fn streets_by_postcode_prefix(&self, prefix: &str) -> Option<Vec<usize>> {
+        let found: Vec<usize> =
+            self.with_prefix(POSTCODES_MAP, prefix, usize::MAX).into_iter().flat_map(|v| self.list(v)).collect();
+        (!found.is_empty()).then_some(found)
+    }
 }
 
-/// How many automata a thread keeps: the readings of one query, in every key map and layer.
-const AUTOMATA: usize = 32;
+/// How many automata a thread keeps: the readings of one query, in every key map and layer. One for two typing errors
+/// takes megabytes; with 32 a server for Germany grew by 1.1 GB within 600 queries, with 8 by 0.6 GB at the same
+/// answer times (2026-12-12, four threads; spec § 9).
+const AUTOMATA: usize = 8;
 
 /// Automata by the text and the errors they allow; none where one would grow too big.
 type Automata = Vec<((String, usize), Option<std::rc::Rc<Levenshtein>>)>;
@@ -449,12 +540,28 @@ fn automaton(wanted: &str, max: usize) -> Option<std::rc::Rc<Levenshtein>> {
 }
 
 impl<B: AsRef<[u8]>> Geocoder for Frozen<B> {
-    fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
-        search(self, query, limit)
+    fn find(&self, query: &Query, options: &Options) -> Vec<Hit> {
+        find(self, query, options)
     }
 
     fn size(&self) -> (usize, usize) {
         (self.header[STREETS + 1] as usize, self.header[ADDRESSES] as usize)
+    }
+
+    fn meta(&self) -> Meta {
+        // Checked as UTF-8 when the file was opened; lines of another kind are for later versions.
+        let text = std::str::from_utf8(self.section(META)).unwrap_or_default();
+        let mut meta = Meta::default();
+        for line in text.lines() {
+            if let ["date", source, date] = line.split('\t').collect::<Vec<_>>()[..] {
+                meta.dates.insert(source.to_owned(), date.to_owned());
+            }
+        }
+        meta
+    }
+
+    fn coverage(&self) -> Coverage {
+        crate::index::coverage(self)
     }
 }
 
@@ -498,19 +605,79 @@ mod tests {
         assert!(matches!(Frozen::open(&bytes[..bytes.len() - 1]), Err(FrozenError::Damaged(_))));
         // A street's first house far beyond the houses.
         let mut wrong = bytes.clone();
-        let at = u64::from_le_bytes(self::bytes(&bytes, MAGIC.len() + STREETS * 8)) as usize + 32;
+        let at = u64::from_le_bytes(self::bytes(&bytes, MAGIC.len() + STREETS * 8)) as usize + 40;
         wrong[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(matches!(Frozen::open(&wrong[..]), Err(FrozenError::Damaged(_))));
     }
 
     #[test]
-    fn files_from_before_the_rename_still_open() {
+    fn other_magic_is_refused() {
         let mut bytes = Vec::new();
         write(&index(), &mut bytes).unwrap();
         assert!(Frozen::open(&bytes[..]).is_ok());
-        bytes[..MAGIC.len()].copy_from_slice(OLD_MAGIC);
-        assert!(Frozen::open(&bytes[..]).is_ok());
         bytes[..5].copy_from_slice(b"OTHER");
         assert!(matches!(Frozen::open(&bytes[..]), Err(FrozenError::Magic)));
+    }
+
+    /// Layout 1, as 0.1 wrote it: the header without the dates, streets without the municipality key.
+    fn layout_1(index: &Index, magic: &[u8; 8]) -> Vec<u8> {
+        let two = index.to_bytes();
+        let frozen = Frozen::open(&two[..]).unwrap();
+        let h = frozen.header;
+        let shift = (FIELDS - FIELDS_1) * 8;
+        let streets = h[STREETS + 1] as usize;
+        let mut out = magic.to_vec();
+        let mut header = h;
+        for field in [STRINGS, STREETS, HOUSES, LISTS, KEYS, PLACES, POSTCODES_MAP, POSTCODES, SOURCES] {
+            header[field] -= shift as u64;
+            if field > STREETS {
+                header[field] -= (streets * (STREET - STREET_1)) as u64;
+            }
+        }
+        out.extend(header[..FIELDS_1].iter().flat_map(|v| v.to_le_bytes()));
+        out.extend_from_slice(frozen.section(STRINGS));
+        for chunk in frozen.section(STREETS).chunks(STREET) {
+            out.extend_from_slice(&chunk[..32]);
+            out.extend_from_slice(&chunk[40..]);
+        }
+        for field in [HOUSES, LISTS, KEYS, PLACES, POSTCODES_MAP, POSTCODES, SOURCES] {
+            out.extend_from_slice(frozen.section(field));
+        }
+        out
+    }
+
+    #[test]
+    fn layout_1_still_opens() {
+        let mut index = index();
+        index.add(&crate::Record {
+            source: "be".into(),
+            street: "Amtsweg".into(),
+            housenumber: "1".into(),
+            postcode: String::new(),
+            place: "Musterstadt".into(),
+            district: String::new(),
+            area: "11000000".into(),
+            lon: 13.2,
+            lat: 52.2,
+        });
+        index.set_date("be", "2026-12-01");
+        let two = Frozen::open(index.to_bytes()).unwrap();
+        assert_eq!(two.layout(), 2);
+        assert_eq!(two.meta().dates.get("be").map(String::as_str), Some("2026-12-01"));
+        assert_eq!(two.search("Amtsweg 1", 1)[0].state.as_deref(), Some("DE-BE"));
+        for magic in [MAGIC_1, OLD_MAGIC] {
+            let one = Frozen::open(layout_1(&index, magic)).unwrap();
+            assert_eq!(one.layout(), 1);
+            assert_eq!(one.meta(), Meta::default(), "no dates in layout 1");
+            let hit = &one.search("Amtsweg 1", 1)[0];
+            assert_eq!((hit.municipality_key.as_deref(), hit.lon), (None, 13.2), "no key in layout 1");
+            for query in ["Musterstraße 7-9 Musterstadt", "Bismarkstrasse 1 Musterstadt", "Musterstadt"] {
+                let strip = |mut hits: Vec<Hit>| {
+                    hits.iter_mut().for_each(|h| h.locate(""));
+                    hits
+                };
+                assert_eq!(strip(one.search(query, 5)), strip(two.search(query, 5)), "{query}");
+            }
+        }
     }
 }

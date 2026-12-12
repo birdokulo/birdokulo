@@ -47,6 +47,10 @@ enum Command {
         /// Where to write the index file.
         #[arg(long)]
         out: PathBuf,
+        /// The date of a source's data, written into the index file and shown at /api/v1/data: `source=YYYY-MM-DD`
+        /// (e.g. `osm=2026-12-01`); once per source.
+        #[arg(long = "date")]
+        dates: Vec<String>,
     },
     /// Writes the intermediate format from the sources (docs/spec.md § 7.2).
     Build {
@@ -68,6 +72,9 @@ enum Command {
         /// How many results at most.
         #[arg(long, default_value_t = 5)]
         limit: usize,
+        /// The last word may be unfinished, as in a search box (docs/spec.md § 5.5).
+        #[arg(long)]
+        complete: bool,
         #[command(flatten)]
         data: Data,
     },
@@ -76,11 +83,23 @@ enum Command {
         #[command(flatten)]
         data: Data,
     },
-    /// The API and the web app on this device.
+    /// The API and the web app. It listens on this device only unless told otherwise; to serve others, put a
+    /// reverse proxy with TLS in front (docs/operation.md).
     Serve {
         /// The port on 127.0.0.1.
-        #[arg(long, default_value_t = 18095)]
+        #[arg(long, default_value_t = 18095, conflicts_with = "listen")]
         port: u16,
+        /// Address and port to listen on instead, e.g. 127.0.0.1:8080 or [::1]:8080; 0.0.0.0:8080 listens on every
+        /// network – only inside a container or behind a firewall, with a reverse proxy in front.
+        #[arg(long)]
+        listen: Option<std::net::SocketAddr>,
+        /// Serve the API alone, without the web app.
+        #[arg(long)]
+        no_web: bool,
+        /// Threads that answer queries; each keeps its own cache of typing-error automata (docs/operation.md).
+        /// Default: the processors, at most 4.
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..=256))]
+        threads: Option<u16>,
         #[command(flatten)]
         data: Data,
     },
@@ -88,11 +107,20 @@ enum Command {
     Openapi,
 }
 
+/// The threads that answer queries by default: the processors, at most [`THREADS`] – more answer no faster at the
+/// minimum size (2 vCPU) and each holds its own automata (docs/spec.md § 9).
+fn default_threads() -> usize {
+    std::thread::available_parallelism().map_or(2, usize::from).min(THREADS)
+}
+
+/// The most threads by default.
+const THREADS: usize = 4;
+
 pub fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
-        Command::Index { data, out } => {
+        Command::Index { data, out, dates } => {
             let started = std::time::Instant::now();
-            let (streets, addresses, bytes, loaded) = birdokulo_service::index(&data, &out)?;
+            let (streets, addresses, bytes, loaded) = birdokulo_service::index(&data, &out, &dates)?;
             eprintln!(
                 "birdokulo: wrote {} – {addresses} addresses in {streets} streets ({} skipped), {:.1} MB, in {:.1?}",
                 out.display(),
@@ -112,18 +140,25 @@ pub fn main() -> anyhow::Result<()> {
             }
             eprintln!("birdokulo: wrote {} in {:.1?}", out.display(), started.elapsed());
         }
-        Command::Search { query, limit, data } => {
+        Command::Search { query, limit, complete, data } => {
             let workspace = data.load()?;
             let started = std::time::Instant::now();
-            let hits = workspace.search(&query, limit)?;
+            let options = birdokulo_service::Options { complete, ..birdokulo_service::Options::limit(limit) };
+            let hits = workspace.find(birdokulo_service::Query::Text(&query), options)?;
             eprintln!("birdokulo: {} results in {:.1?}", hits.len(), started.elapsed());
             println!("{}", serde_json::to_string_pretty(&hits)?);
         }
         Command::Tui { data } => birdokulo_tui::run(&data.load()?)?,
-        Command::Serve { port, data } => {
+        Command::Serve { port, listen, no_web, threads, data } => {
             let workspace = data.load()?;
+            let address = listen.unwrap_or_else(|| std::net::SocketAddr::from(([127, 0, 0, 1], port)));
+            let threads = threads.map_or_else(default_threads, usize::from);
             let ready = |address: std::net::SocketAddr| println!("birdokulo at http://{address} – Ctrl-C ends");
-            tokio::runtime::Runtime::new()?.block_on(birdokulo_http::serve(workspace, port, ready))?;
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(threads)
+                .enable_all()
+                .build()?
+                .block_on(birdokulo_http::serve(workspace, address, !no_web, ready))?;
         }
         Command::Openapi => println!("{}", birdokulo_http::openapi()),
     }

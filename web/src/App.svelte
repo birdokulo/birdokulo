@@ -20,7 +20,9 @@
       error = "";
       return;
     }
-    const { data, error: problem } = await api.GET("/api/v1/search", { params: { query: { q: query, limit: 10 } } });
+    const { data, error: problem } = await api.GET("/api/v1/search", {
+      params: { query: { q: query, limit: 10, complete: true } },
+    });
     if (mine !== asked) return;
     hits = data ?? [];
     error = problem?.error ?? "";
@@ -43,7 +45,7 @@
         <strong>{hit.label}</strong>
         <span class="quality">{hit.quality.replace("_", " ")}</span>
         <small>
-          {hit.lat.toFixed(5)}, {hit.lon.toFixed(5)} · {hit.sources.join(", ")}
+          {hit.lat.toFixed(5)}, {hit.lon.toFixed(5)}{#if hit.state}&nbsp;· {hit.state}{/if} · {hit.sources.join(", ")}
           {#if hit.missing.length}· missing: {hit.missing.join(", ")}{/if}
         </small>
       </li>

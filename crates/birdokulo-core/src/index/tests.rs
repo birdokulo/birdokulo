@@ -284,3 +284,110 @@ fn a_stray_osm_place_is_no_namesake() {
     assert_eq!(places.len(), 1, "{places:?}");
     assert!((places[0].lon - 10.0).abs() < 0.01);
 }
+
+#[test]
+fn results_name_municipality_state_and_country() {
+    let mut index = Index::new();
+    let mut r = record("Buchenweg", "7", "Altdorf", "");
+    (r.source, r.area) = ("bw".into(), "08115001".into());
+    assert!(index.add(&r));
+    let hit = first(&index, "Buchenweg 7 Altdorf");
+    assert_eq!(hit.municipality_key.as_deref(), Some("08115001"));
+    assert_eq!((hit.state.as_deref(), hit.country.as_deref()), (Some("DE-BW"), Some("DE")));
+    let place = first(&index, "Altdorf");
+    assert_eq!((place.quality, place.state.as_deref()), (Quality::Place, Some("DE-BW")));
+    // Without a key, nothing is claimed.
+    let musterstadt = first(&self::index(), "Bismarckstraße 1 Musterstadt");
+    assert_eq!((musterstadt.municipality_key, musterstadt.state, musterstadt.country), (None, None, None));
+}
+
+fn find(index: &Index, query: Query, options: Options) -> Vec<Hit> {
+    Geocoder::find(index, &query, &options)
+}
+
+#[test]
+fn search_as_you_type() {
+    let index = index();
+    let typing = Options { complete: true, ..Options::limit(5) };
+    // The start of a street, with and without a place.
+    for query in ["Bismarcks", "Karl-Ma", "Beispielstadt, Seegef", "Seegef"] {
+        assert!(!find(&index, Query::Text(query), typing).is_empty(), "{query}");
+        assert!(index.search(query, 5).iter().all(|h| h.quality != Quality::Street), "only when asked: {query}");
+    }
+    let hits = find(&index, Query::Text("Karl-Ma"), typing);
+    assert_eq!(hits[0].street, "Karl-Marx-Allee");
+    // A finished name stays before what it completes to, and too short a start completes nothing.
+    assert!(find(&index, Query::Text("Mu"), typing).iter().all(|h| h.quality == Quality::Place));
+    // The start of a place, alone or after the street.
+    let hits = find(&index, Query::Text("Beispiels"), typing);
+    assert_eq!((hits[0].quality, hits[0].place.as_str()), (Quality::Place, "Beispielstadt"));
+    let hits = find(&index, Query::Text("Bismarckstraße 27, Musters"), typing);
+    assert_eq!((hits[0].quality, hits[0].place.as_str()), (Quality::Exact, "Musterstadt"));
+    // The start of a postcode after the house number.
+    let hits = find(&index, Query::Text("Bismarckstraße 1, 543"), typing);
+    assert!(!hits.is_empty() && hits.iter().all(|h| h.place == "Beispielstadt"), "{hits:?}");
+    assert!(find(&index, Query::Text("Bismarckstraße 1, 999"), typing).is_empty());
+    // A space does not end a name, a comma does.
+    assert_eq!(find(&index, Query::Text("Straße des "), typing)[0].street, "Straße des 17. Juni");
+    assert!(find(&index, Query::Text("Seegef,"), typing).is_empty());
+    // A place of exactly the typed name does not hide the longer ones.
+    let mut both = Index::new();
+    for (street, place) in [("Dorfstraße", "Düssel"), ("Brinellstraße", "Düsseldorf")] {
+        assert!(both.add(&record(street, "1", place, "")));
+    }
+    let hits = find(&both, Query::Text("Brinellstraße 1, Düssel"), typing);
+    assert_eq!(hits[0].place, "Düsseldorf");
+}
+
+#[test]
+fn fields_instead_of_free_text() {
+    let index = index();
+    let fields = |street: &str, housenumber: &str, postcode: &str, place: &str| Structured {
+        street: street.into(),
+        housenumber: housenumber.into(),
+        postcode: postcode.into(),
+        place: place.into(),
+    };
+    let one = |f: Structured| find(&index, Query::Structured(&f), Options::limit(5));
+    let hits = one(fields("Musterstraße", "7-9", "", "Musterstadt"));
+    assert_eq!(hits[0].quality, Quality::Block);
+    let hits = one(fields("Straße des 17. Juni", "3", "", ""));
+    assert_eq!((hits[0].quality, hits[0].street.as_str()), (Quality::Exact, "Straße des 17. Juni"));
+    assert!(one(fields("Bismarckstraße", "1", "", "Nirgendwo")).is_empty());
+    assert!(one(fields("Bismarckstraße", "x", "", "")).is_empty(), "no house number");
+    let place = one(fields("", "", "", "Beispielstadt"));
+    assert_eq!((place[0].quality, place[0].label.as_str()), (Quality::Place, "Beispielstadt"));
+    assert!(one(fields("", "", "", "")).is_empty());
+}
+
+#[test]
+fn closeness_and_a_box() {
+    let mut index = Index::new();
+    for (place, lon) in [("Westdorf", 8.0), ("Ostdorf", 14.0)] {
+        let mut r = record("Lindenweg", "1", place, "");
+        r.lon = lon;
+        assert!(index.add(&r));
+    }
+    let near = |lon: f64| Options { focus: Some((52.5, lon)), ..Options::limit(5) };
+    let places = |hits: Vec<Hit>| hits.into_iter().map(|h| h.place).collect::<Vec<_>>();
+    assert_eq!(places(find(&index, Query::Text("Lindenweg 1"), near(13.0))), ["Ostdorf", "Westdorf"]);
+    assert_eq!(places(find(&index, Query::Text("Lindenweg 1"), near(7.0))), ["Westdorf", "Ostdorf"]);
+    let west = Bbox { west: 5.0, south: 50.0, east: 10.0, north: 55.0 };
+    let boxed = Options { bbox: Some(west), ..Options::limit(5) };
+    assert_eq!(places(find(&index, Query::Text("Lindenweg 1"), boxed)), ["Westdorf"]);
+}
+
+#[test]
+fn what_an_index_covers() {
+    let mut index = index();
+    let mut r = record("Amtsweg", "1", "Berlin", "");
+    (r.source, r.area) = ("be".into(), "11000000".into());
+    assert!(index.add(&r));
+    let coverage = Geocoder::coverage(&index);
+    let berlin = &coverage.states[0];
+    assert_eq!((berlin.state.as_deref(), berlin.addresses, berlin.official), (Some("DE-BE"), 1, 1));
+    let unknown = coverage.states.last().unwrap();
+    assert_eq!(unknown.state, None, "without a key last");
+    assert_eq!(unknown.addresses + 1, index.size().1);
+    assert!(unknown.sources["osm"] > 0 && unknown.sources["be"] > 0);
+}

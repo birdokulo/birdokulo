@@ -69,7 +69,10 @@ impl<'a> App<'a> {
     }
 
     fn search(&mut self) {
-        match self.workspace.search(&self.query, LIMIT) {
+        match self.workspace.find(
+            birdokulo_service::Query::Text(&self.query),
+            birdokulo_service::Options { complete: true, ..birdokulo_service::Options::limit(LIMIT) },
+        ) {
             Ok(hits) => {
                 self.message = format!("{} results", hits.len());
                 self.hits = hits;
