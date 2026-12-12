@@ -2,11 +2,29 @@
 
 **Free, self-hosted geocoding – official address data and OpenStreetMap, in Rust.** A [falkOSS](https://falkoss.org) project.
 
-<!-- OPEN: what it is, for whom, how to try it. -->
-birdokulo is at its beginning: a prototype of forward geocoding – house numbers as a type of their own (blocks like
-`7-9`, lists like `72 & 74`), German spellings, official data and OpenStreetMap as separate layers. The design is in
-the [specification](docs/spec.md) (draft).
-The documentation is at [birdokulo.dev](https://birdokulo.dev).
+birdokulo finds addresses – on your own server, from data you load yourself: the states' official house coordinates
+and OpenStreetMap, as separate layers. House numbers are a type of their own (blocks like `7-9`, lists like
+`72 & 74`), German spellings are understood. For anyone who needs geocoding without sending every address to a third
+party: administrations, companies, apps, and people who run their own services. Version 0.1 is an early release – Berlin
+and Brandenburg first, the rest of Germany to follow; the design is in the [specification](docs/spec.md) (draft).
+The documentation is at [birdokulo.github.io/birdokulo](https://birdokulo.github.io/birdokulo/).
+
+## Install
+
+```sh
+cargo install birdokulo            # the geocoder: command line, terminal interface, API and web app
+cargo install birdokulo-map-prep   # the map's tiles: prepare, pack, serve
+```
+
+Rust 1.99 or later. Then load data and serve it – the sources and where to get them are in
+[the specification](docs/spec.md#71-sources):
+
+```sh
+birdokulo build --hk adressen-be.txt --osm brandenburg-latest.osm.pbf --out bb-be.csv
+birdokulo index --data bb-be.csv --out bb-be.birdokulo
+birdokulo serve --data bb-be.birdokulo       # the API and the web app on http://127.0.0.1:18095
+birdokulo tui --data bb-be.birdokulo         # or search in the terminal
+```
 
 | Path | What |
 |---|---|
@@ -19,7 +37,7 @@ The documentation is at [birdokulo.dev](https://birdokulo.dev).
 
 The brand kit lives in its own repository, [birdokulo/brand](https://github.com/birdokulo/brand).
 
-## Try it
+## From the source
 
 ```sh
 (cd web && pnpm install && pnpm build)   # the web app the binary embeds

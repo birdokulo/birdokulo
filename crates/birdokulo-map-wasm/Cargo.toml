@@ -7,7 +7,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-publish.workspace = true
+# Not on crates.io: the Flutter package and the npm SDK ship it built.
+publish = false
 
 [lib]
 crate-type = ["cdylib", "rlib"]

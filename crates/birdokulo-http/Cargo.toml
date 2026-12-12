@@ -7,7 +7,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+homepage.workspace = true
+readme = "README.md"
+# The web app is built into web/ (gitignored); it is packed with the crate, so the crate builds from crates.io.
+include = ["src/**", "web/**", "README.md", "LICENSE"]
+keywords = ["geocoding", "geocoder", "api", "openapi", "http"]
+categories = ["science::geo", "web-programming::http-server"]
 
 [dependencies]
 birdokulo-service.workspace = true

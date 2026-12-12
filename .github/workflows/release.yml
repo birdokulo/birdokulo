@@ -4,16 +4,12 @@
 # may be pushed together with its commit), and then
 #   – every crate goes to crates.io as it is (Trusted Publishing, no stored token),
 #   – a draft release with the changelog's section as its notes.
-# No test, lint or build runs here. Environment `crates-io`: crates.io's trusted publisher of each crate names this
-# repository, this workflow (release.yml) and this environment; an approval there is the maintainer's. By hand
-# (workflow_dispatch) only from a tag: repeats what is not done yet.
+# No test or lint runs here; only the web app is built again, which birdokulo-http packs. Environment `crates-io`:
+# crates.io's trusted publisher of each crate names this repository, this workflow (release.yml) and this environment;
+# an approval there is the maintainer's. By hand (workflow_dispatch) only from a tag: repeats what is not done yet.
 #
-# OPEN before the first release:
-#   – `publish = false` in Cargo.toml's [workspace.package] goes (birdokulo-map-ffi and -map-wasm keep their own
-#     `publish = false`: the Flutter package and the npm SDK ship them built).
-#   – birdokulo-http embeds `../../web/dist`, outside the crate: cargo does not pack it, so the crate would not build
-#     from crates.io. The web app's build has to move into the crate (or be copied there) first.
-#   – The Flutter package (pub.dev) and the TypeScript SDK (npm) are not released here yet.
+# Not released here yet (OPEN): the Flutter package (pub.dev) and the TypeScript SDK (npm); birdokulo-map-ffi and
+# -map-wasm stay off crates.io (`publish = false`) – those packages ship them built.
 name: Release
 
 on:
@@ -105,6 +101,19 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # birdokulo-http packs the web app's build (crates/birdokulo-http/web/), so it is built first – as in CI.
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+      - name: Web app – build
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          test -f ../crates/birdokulo-http/web/index.html
       - name: Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install
       - uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18 # v1.0.5

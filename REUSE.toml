@@ -62,3 +62,9 @@ path = ["crates/birdokulo-map/assets/fonts/NotoSans.ttf"]
 precedence = "override"
 SPDX-FileCopyrightText = "2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)"
 SPDX-License-Identifier = "OFL-1.1"
+
+# The READMEs of the map's MIT crates, under their crates' licence (the rule for **/*.md above says AGPL).
+[[annotations]]
+path = ["crates/birdokulo-map/README.md", "crates/birdokulo-map-format/README.md"]
+SPDX-FileCopyrightText = "falkOSS – Falcon Lake Open Source Software gUG (haftungsbeschränkt) i. G. and the birdokulo contributors"
+SPDX-License-Identifier = "MIT"

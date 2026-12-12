@@ -3,7 +3,7 @@
 
 # The web app: its packages and its build, which the binary embeds and CI builds.
 /web/node_modules
-/web/dist
+/crates/birdokulo-http/web
 
 # The map packages: their builds, packages and the generated WASM binding.
 /packages/ts/node_modules

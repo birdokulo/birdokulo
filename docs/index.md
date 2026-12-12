@@ -7,4 +7,24 @@ nav_order: 1
 
 **Free, self-hosted geocoding – official address data and OpenStreetMap, in Rust.** A [falkOSS](https://falkoss.org) project – everything included, no telemetry.
 
-<!-- OPEN: what it is, for whom, how to install it. -->
+birdokulo finds addresses – on your own server, from data you load yourself: the states' official house coordinates
+and OpenStreetMap, as separate layers. House numbers are a type of their own (blocks like `7-9`, lists like
+`72 & 74`), German spellings are understood. Version 0.1 is an early release: Berlin and Brandenburg first, the rest of
+Germany to follow. It brings its own map as well – vector tiles drawn on the GPU, with packages for Flutter and the web.
+
+## Install
+
+```sh
+cargo install birdokulo            # the geocoder: command line, terminal interface, API and web app
+cargo install birdokulo-map-prep   # the map's tiles: prepare, pack, serve
+```
+
+```sh
+birdokulo build --hk adressen-be.txt --osm brandenburg-latest.osm.pbf --out bb-be.csv
+birdokulo index --data bb-be.csv --out bb-be.birdokulo
+birdokulo serve --data bb-be.birdokulo       # the API and the web app on http://127.0.0.1:18095
+```
+
+Where the data comes from: [Sources](sources.md). The API: [API](api.md). The design: [Specification](spec.md).
+The map: [Map](map.md). What changed: [Changelog](changelog.md). The code:
+[github.com/birdokulo/birdokulo](https://github.com/birdokulo/birdokulo).
