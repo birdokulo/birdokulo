@@ -3,7 +3,8 @@
 # that CI has checked: the gate asks whether CI passed for exactly this commit (and waits for a run still going – a tag
 # may be pushed together with its commit), and then
 #   – every crate goes to crates.io as it is (Trusted Publishing, no stored token),
-#   – the TypeScript SDK goes to npm (@birdokulo/sdk, Trusted Publishing, with provenance),
+#   – the TypeScript SDK is staged on npm (@birdokulo/sdk, Trusted Publishing, with provenance): it goes public only
+#     when a maintainer approves it on npmjs.com, with 2FA (npm's staged publishing),
 #   – a draft release with the changelog's section as its notes.
 # No test or lint runs here; only what a package ships built is built again: the web app (birdokulo-http packs it) and
 # the SDK with its WASM core. Environments `crates-io` and `npm`: the trusted publisher on crates.io (each crate) and on
@@ -135,8 +136,9 @@ jobs:
             cargo publish --locked --no-verify -p "$name"
           done
 
-  # The SDK on npm: the WASM core built as in CI (map.yml), the package built and published with npm – the npm CLI does
-  # the OIDC exchange with npm itself (11.5.1 or later). A version already there is skipped.
+  # The SDK on npm: the WASM core built as in CI (map.yml), the package built and staged with npm – the npm CLI does the
+  # OIDC exchange with npm itself (staging needs 11.15.0 or later). The staged version goes public when a maintainer
+  # approves it (npmjs.com → the package → Staged Packages, or `npm stage approve`). A version already public is skipped.
   npm:
     name: The SDK on npm
     needs: gate
@@ -173,12 +175,13 @@ jobs:
           VERSION: ${{ needs.gate.outputs.version }}
         run: |
           npm --version
-          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); process.exit(a>11||(a==11&&(b>5||(b==5&&c>=1)))?0:1)' "$(npm --version)" \
-            || { echo "::error::npm $(npm --version) cannot publish with OIDC: 11.5.1 or later"; exit 1; }
+          node -e 'const [a,b]=process.argv[1].split(".").map(Number); process.exit(a>11||(a==11&&b>=15)?0:1)' "$(npm --version)" \
+            || { echo "::error::npm $(npm --version) cannot stage a package: 11.15.0 or later"; exit 1; }
           if npm view "@birdokulo/sdk@$VERSION" version >/dev/null 2>&1; then
             echo "@birdokulo/sdk $VERSION is on npm already"; exit 0
           fi
-          npm publish
+          npm stage publish
+          echo "::notice::@birdokulo/sdk $VERSION is staged: approve it on npmjs.com (Staged Packages) to publish it"
 
   draft:
     name: A draft release
