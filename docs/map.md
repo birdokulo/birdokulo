@@ -1299,9 +1299,17 @@ Properties by kind of class:
 | fills (`residential`, `industrial`, `grass`, `park`, `forest`, `pitch`, `pedestrian`, `water`) | `color`, `visible`, `min_zoom`, `max_zoom` |
 | buildings by use (`building`, `building_residential`, `building_commercial`, `building_industrial`, `building_public`, `building_religious`, `building_transport`, `building_outbuilding`) | same as fills; walls and roof in one colour, lit in the shader |
 | lines (`stream`, `canal`, `river`, `coastline`, `boundary_state`, `boundary_country`, `rail`, `path`, `service`, `minor`, `tertiary`, `secondary`, `primary`, `trunk`, `motorway`) | `color`, `casing`, `width`, `casing_width`, `dash`, `visible`, `min_zoom`, `max_zoom` |
-| labels (`state`, `city`, `town`, `village`, `suburb`, `hamlet`, `station`, `poi`, `house_number`, `water_name`, `area_name`, `road_name`, `waterway_name`) | `color`, `halo`, `size` (4–64 logical px), `caps`, `visible`, `min_zoom`, `max_zoom` |
+| labels (`state`, `city`, `town`, `village`, `suburb`, `hamlet`, `station`, `poi`, `house_number`, `water_name`, `area_name`, `road_name`, `waterway_name`) | `color`, `halo`, `size` (4–64 logical px), `caps`, `italic`, `visible`, `min_zoom`, `max_zoom` |
 
 - **Colours:** `#rgb`, `#rrggbb` or `#rrggbbaa` (sRGB, straight alpha).
+- **Colours by zoom** (since 0.2.3): `color` (every kind) and `casing` (lines) also take stops,
+  `[[zoom, "#rrggbb"], …]` – at most 16, zooms 0–24 strictly increasing, interpolated linearly in sRGB (alpha
+  included), constant outside. The colour is looked up with the widths whenever the zoom changes, so it costs
+  nothing per frame. Example – a forest that darkens as one zooms in: `"forest": {"color": [[12, "#dff0b6"], [23,
+  "#9ab66d"]]}`.
+- **Italic labels** (since 0.2.3): `"italic": true` slants a label's glyphs by about 12° (the angle of Noto Sans
+  Italic). Only the upright Noto Sans is embedded, so this is an oblique drawn from it (the quads are sheared, the
+  glyphs are the same), not a true italic; it works for point labels and names along lines.
 - **Widths:** `[[zoom, px], …]`, at most 16 stops, zooms 0–24 strictly increasing, widths 0–256 logical pixels;
   exponential between stops (linear where one end is 0), constant outside. `casing_width` is the casing beyond the
   line on each side.
@@ -1350,31 +1358,93 @@ the added styles. wasm `add_style`, `set_appearance`, `theme()` with the pair; T
   in one muted amber that deepens with rank (motorway `#b07d34`), water a dark blue with lighter linework,
   buildings by use in muted mid tones a little lighter than the ground (slate residential, violet commercial,
   grey-teal public, mauve religious). Same widths as cigno (it extends it).
-- In all of them (2026-12-12): parks, grass, pitches in greens of their own, pedestrian areas and squares a little
-  lighter than the ground, industrial land a cool grey, footways as thin light lines from z15; outlines and
-  shadows (cigno 0.3 / 0.22, korvo 0.18 / 0.4, amtlich outlines only).
-- *amtlich* – in the spirit of German official topographic maps, restrained and technical: near-white paper,
-  settlement areas in a pale red, forest pale green, water pale blue with strong blue linework, roads coded by
-  colour (white → pale yellow → yellow → orange-yellow → orange → red) with thin dark casings, administrative
-  boundaries in violet and dashed (state `[7, 3]`, country `[12, 4]`), railways as black-and-white dashes on a dark
-  casing (`[8, 8]`, since 0.2.1), labels black. These are general conventions of such maps; colours are our own,
-  not taken from any official symbol catalogue or product.
+- In cigno and korvo (2026-12-12): parks, grass, pitches in greens of their own, pedestrian areas and squares a
+  little lighter than the ground, industrial land a cool grey, footways as thin light lines from z15; outlines and
+  shadows (cigno 0.3 / 0.22, korvo 0.18 / 0.4; amtlich outlines 0.15, no shadows).
+- *amtlich* (reworked in 0.2.3) – after the official German web map, basemap.de Web Vektor in its colour style
+  (`bm_web_col`): cream paper, lilac settlement areas that turn a cool grey for industry from z14.5, grey buildings
+  with public ones in red-brown, forest that darkens with the zoom, water pale blue with light blue linework, roads
+  by their official rank (motorways blue, federal roads orange-yellow, state roads yellow, district and municipal
+  roads white, all with grey casings), boundaries as lilac bands with a dashed violet line, railways as plain grey
+  lines, labels in dark grey on cream halos with water, area and hamlet names in italic and water names blue. The
+  values are taken from the published style (see below); the theme is our own, written for this engine.
 
-**amtlich and the official conventions** (written from general knowledge of the AdV's ATKIS signature catalogues
-for the DTK series and of the basemap.de web map style; **not checked against the published documents – OPEN**,
-and nothing is copied from them):
+**amtlich and the official maps** (researched 2026-12-13). The theme follows the AdV's web map **basemap.de Web
+Vektor**, the official topographic web map of the German federal and state surveying offices; where it and the
+printed topographic map (DTK25) differ, the web map wins, because it is made for screens and the zoom levels this
+engine shows. Colours and widths are facts read from the published style files and written into our own theme; no
+style file, sprite, font or symbol was copied.
 
-| | official maps (as remembered, OPEN) | amtlich |
+Sources:
+
+| Source | What it gave | Terms |
 |---|---|---|
-| railways | black line with alternating white fields (DTK), grey in basemap.de | black/white dashes on a dark casing – same idea |
-| state and national boundaries | dash–dot patterns in violet/purple, ranked by width and pattern | violet, simple dashes of two lengths; no dash–dot (one pattern per class) |
-| motorways, federal roads | orange/yellow fills with dark casings by rank | white → yellow → orange → red by rank with thin dark casings – close |
-| settlement | red/pink settlement areas, buildings grey or red-brown | pale red land use, buildings by use in pale tones – differs in the buildings |
-| forest, water | green areas (with tree symbols in DTK), blue water with darker shore lines | pale green, pale blue with strong blue lines; no area symbols |
-| labels | typefaces and sizes by feature class, water names italic blue | one sans-serif (Noto Sans), colours by class; no italics |
+| [basemap.de Web Vektor, style `bm_web_col.json`](https://sgx.geodatenzentrum.de/gdz_basemapde_vektor/styles/bm_web_col.json) (style version 6.0.0; also `bm_web_gry.json`, `bm_web_top.json`), read 2026-12-13 | every colour, width, dash and font below | basemap.de products under CC BY 4.0, alternatively dl-de/by-2-0 (["Nutzungsbedingungen und Quellenvermerk basemap.de"](https://sgx.geodatenzentrum.de/public/gdz/lizenz/deu/nutzungsbedingungen_basemapde.pdf)); whether the style file itself carries terms of its own is not stated there – **OPEN**. We take values (facts), not the file. |
+| ["Dokumentation basemap.de Web Vektor"](https://sg.geodatenzentrum.de/web_public/gdz/dokumentation/deu/basemap.de_web_vektor.pdf) (BKG, as of 2025-03-03) | the three styles: colour (`bm_web_col`, no relief), grey (`bm_web_gry`), relief (`bm_web_top`, hillshade and contours) | as above |
+| ["Farbcodetabelle der DTK25 rgb"](https://vermka-rheinhessen-nahe.rlp.de/fileadmin/lvermgeo/testdaten/weitere/Farbcodetabelle_DTK25_rgb.pdf) (LVermGeo Rheinland-Pfalz) | the colour layers of the printed DTK25, for comparison (table below) | public document of a state survey office; only colour values cited |
 
-Missing for an official look: dash–dot patterns, area hatching and symbols, italic water names, a scale-bound
-generalisation – OPEN, and only as far as it does not copy the catalogues.
+Zoom levels: the style is written for MapLibre, whose zoom levels count 512-pixel tiles; this engine counts 256
+(`WORLD_PIXELS`), so **basemap.de's zoom z is our z + 1** and every stop below was shifted by one. MapLibre dash
+lengths are multiples of the line width; ours are pixels, so they were multiplied out at a typical width.
+
+| Feature | basemap.de (`bm_web_col`, its zooms) | amtlich |
+|---|---|---|
+| background, farmland | `rgb(255,253,238)` | `#fffdee` |
+| settlement (`Siedlung`) | `rgb(238,221,255)` at z9 → `rgb(242,236,249)` at z13; from z14 `rgb(242,236,249)` | `residential` the same ramp, z10 → z14 |
+| industry and commerce | `rgb(214,210,219)` from z14 (below: settlement) | `industrial` settlement colours, `#d6d2db` from z14.5 |
+| grassland, cemeteries | `rgb(223,240,182)` | `grass` `#dff0b6` |
+| sport, leisure, recreation | `rgb(230,247,210)` | `park`, `pitch` `#e6f7d2` |
+| forest (`Wald`) | `rgb(223,240,182)` at z11 → `rgb(154,182,109)` at z22, fading in z6–8 | `forest` the same ramp (z12 → z23, 30 % at z7) |
+| pedestrian zone | `rgb(182,223,210)` (squares `Platz`: white) | `pedestrian` `#b6dfd2` – our class holds both; the pedestrian zone's colour won |
+| water areas / water lines | `rgb(210,232,250)` / `rgb(170,204,255)`, line widths by the river's width class | `water` `#d2e8fa`; `stream`, `canal`, `river`, `coastline` `#aaccff`, widths from the 3 m, 12 m and 200 m classes |
+| buildings | not public `rgb(168,168,168)`, public `rgb(232,179,158)`; 3D the same at 0.8 opacity | `#a8a8a8`; `building_public`, `building_religious` `#e8b39e` (which of our uses count as public is our mapping; transport stays grey – **OPEN**) |
+| motorway | fill `rgb(89,143,236)`, casing `rgb(153,153,153)`; per carriageway 5 px at z14 → 33 px at z20 | `motorway` `#598fec` on `#999999`, the same widths |
+| federal road (`Bundesstraße`) | `rgb(255,203,79)` on `rgb(153,153,153)`, 4.5 px at z14 | `primary`, `trunk` `#ffcb4f` (in OpenStreetMap federal roads are mostly `primary`, some `trunk`) |
+| state road (`Landes-/Staatsstraße`) | `rgb(255,243,105)` on grey | `secondary` `#fff369` |
+| district and municipal roads | white on grey; casing `rgb(202,194,249)` below z12 | `tertiary`, `minor`, `service` white, casing `#cac2f9` → `#999999` at z12–13 |
+| footways | grey `rgb(153,153,153)` dashed `[4, 2]` × width, 1 → 4 px | `path` `#999999`, `[6, 3]`, no casing |
+| railways | `rgb(102,102,102)` (`rgb(127,127,127)` at low zoom), 1 → 4 px, solid; S-Bahn green, U-Bahn blue, tram red | `rail` `#7f7f7f` → `#666666`, solid, no casing (one rail class: no S-Bahn, U-Bahn or tram colours) |
+| boundaries | all levels `rgb(203,159,230)`, solid; state 2 → 9 px, Land 1 → 7 px, Kreis, Gemeinde narrower | the band as casing `#cb9fe6` of the same total width; on it a dashed line in the DTK's violet `#9900ff` (country `[12, 4]`, state `[6, 3]`, dashes our own). The tiles hold only levels 2 and 4 – no Kreis or Gemeinde boundaries (**OPEN**, map data) |
+| power lines, pipelines | `rgb(188,111,78)` at 50 %, 1.2 px | `#bc6f4e80`, 1.2 px |
+| parcels | not in basemap.de | `#999999`, thin – our own (the cadastre's own catalogue, ALKIS, not checked – **OPEN**) |
+| place labels | `rgb(51,51,51)`, Roboto Bold, halo `rgb(255,253,238)` 2 px; districts `rgb(102,102,102)` Roboto Medium | `#333333` on `#fffdee`; `suburb` `#666666`; sizes per class (ours are fixed per class, basemap.de's grow with zoom and population) |
+| hamlets (`Wohnplatz`) | Roboto Italic | `hamlet` italic |
+| water names | `rgb(68,170,255)`, Noto Sans Italic | `water_name`, `waterway_name` `#44aaff`, italic |
+| names of areas, public buildings | `rgb(51,51,51)`, Noto Sans Italic | `area_name`, `poi` italic |
+| street names | `rgb(51,51,51)`, Noto Sans ExtraCondensed Light 13 px, white halo | `road_name` 12 px (regular width), halo `#ffffff` |
+| states | `rgb(153,0,204)`, Noto Sans Regular | `state` `#9900cc`, no capitals |
+| house numbers (`Hauskoordinate`) | black, halo `rgb(201,201,201)` | `house_number` `#000000` on `#c9c9c9` |
+| hillshade | none in `bm_web_col` (in `bm_web_top`) | 0.3 where the tiles carry terrain (as before) |
+
+**Fonts:** basemap.de uses Roboto (Regular, Medium, Bold, Italic, Medium Italic) for places and Noto Sans (Regular,
+Bold, Italic, ExtraCondensed Light) for everything else, served as glyph files. This engine embeds one face, Noto
+Sans Regular, and loads nothing; italic is a slanted oblique of it (`italic`), bold and condensed are not available
+– **OPEN** (would need more embedded faces).
+
+The printed **DTK25**, for comparison (layer colours of the state survey office of Rhineland-Palatinate, source
+above): black railways and lettering `#000000`; brown road casings, paths, power lines `#660000`; contours
+`#cc6666`; water linework and lettering `#0080ff`, water areas `#bfffff`; administrative boundaries `#9900ff`;
+buildings `#666666`, public buildings and high-rises `#ff0000`; settlement `#ff99b3`, industry `#cccccc`; farmland
+`#ffffe6`; forest `#bff280`; meadows `#e6ffcc`; parks and sport `#99ffb3`; motorways and federal roads `#ffb300`;
+state roads `#ffff00`. A DTK-like style of one's own can be written with `extends: "amtlich"` and these colours.
+
+**What still differs from basemap.de** (compared by eye with renders of Berlin, a rural area in the Uckermark, the
+Rhine at the Loreley, the Oder border at Frankfurt (Oder), the Frankfurt airport motorways, tilted 3D of Berlin
+Mitte; screenshots are not checked in):
+
+- labels: no bold, medium or condensed faces; sizes fixed per class instead of growing with zoom and population;
+  no road shields (basemap.de: white bold numbers on blue for motorways, on yellow for federal roads; here the
+  numbers run along the line like street names); street-name halos are white, not in the road's colour.
+- one class each for railways and boundaries of a level: no S-Bahn, U-Bahn or tram colours, no Kreis or Gemeinde
+  boundaries; boundaries are dashed here, solid bands in basemap.de.
+- no outlines around lakes and rivers drawn as areas (basemap.de draws them 2–3 px in the line colour);
+  `coastline` only.
+- no motorway centre line, ramps in the motorway's colour (basemap.de: the same blue), no bridges, tunnels,
+  embankments, dams, contour lines, spot heights, area symbols or point symbols of its own; the engine's point
+  symbols (stations, museums, …) keep their colours (OPEN: symbol colours in themes).
+- buildings: light and outlines (0.15) in 3D, none in basemap.de; buildings rise from z14.8 here, from z16 (our
+  z17) there.
+- whether basemap.de's look is "the" official look is a choice: the printed DTK series differ (above).
 
 ## Labels
 
@@ -1411,8 +1481,8 @@ already taken, so a test costs a few boxes, not all of them.
   ratio 2, M1 Max, snapshot): 63 labels left out (63 placed instead of 74), label placement 1.20–1.25 ms with the test
   against 1.09–1.31 ms without (≈ 0.1–0.2 ms, within noise); `birdokulo_map_stat` 8/9 report both per frame.
   Labels are left out, not faded (fading needs state across frames; OPEN).
-- **Style:** size, colour, halo, capitals and zoom range per class from the theme (`Theme::label`); the
-  symbols' colours are the same in every theme (`style.rs`, `icon_look`; OPEN: symbol colours in themes), and
+- **Style:** size, colour (by zoom, since 0.2.3), halo, capitals, italic (since 0.2.3) and zoom range per class
+  from the theme (`Theme::label`); the symbols' colours are the same in every theme (`style.rs`, `icon_look`; OPEN: symbol colours in themes), and
   the marker takes the theme's colours.
 
 ## Host layers
@@ -1865,8 +1935,10 @@ triangles in 73 ms.
 - **Seams** between tiles at high zoom for some water areas (visible on the Spree at z15).
 - **Styles, next steps:** dash–dot patterns and dashes continuous across tile edges, symbol colours, per-class opacity of
   buildings that also stops their depth writes, loading a style from a URL in the web demo (deliberately not: only files
-  read locally), a file picker in the Flutter demo (the sandboxed app takes pasted JSON). The amtlich palette is
-  not checked against the official symbol catalogues (OPEN).
+  read locally), a file picker in the Flutter demo (the sandboxed app takes pasted JSON). amtlich follows
+  basemap.de's published style (0.2.3); the AdV's symbol catalogues themselves (ATKIS SK, GeoInfoDok) were not read
+  (OPEN), nor what that would need beyond the theme: more embedded faces (bold, condensed), road shields, labels
+  sized by population, more line classes (S-Bahn, Kreis and Gemeinde boundaries), outlines of water areas.
 - **Flutter:** zero-copy texture; Windows/Linux builds of the example (the native libraries are built in CI, the
   example is not run there).
 - **Raster fallback:** none in the engine (see "When the GPU cannot draw"); whether to offer prepared raster tiles
