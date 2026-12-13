@@ -105,9 +105,17 @@ file: on Unix the server keeps reading the old one through the handle it holds �
 reload swaps it, and its disk space is freed when the server lets go of it. A file written over in place (`cp new
 de.birdokulo`, a download into the same name) changes under the running server: answers would lose house numbers or
 get wrong ones until the reload – never a crash, every house is checked as it is read, but wrong answers. `birdokulo
-index` itself writes beside its target and renames. On Windows the server opens files so that they may be renamed and
-deleted while open, but whether moving a file over one held open works there is **OPEN** (not tried); with
-`--memory full` the file is read whole and closed, so it can be replaced freely.
+index` itself writes beside its target and renames.
+
+**On Windows** the server opens its files with `FILE_SHARE_DELETE` (Rust's default), so they may be renamed over and
+deleted while open, and Rust's `std::fs::rename` – what `birdokulo index` uses – first tries `MoveFileExW` and, where
+the target is held open, renames with POSIX semantics (`FileRenameInfoEx`, `FILE_RENAME_FLAG_POSIX_SEMANTICS`): the
+open file keeps its old data, as on Unix (Rust's `library/std/src/sys/fs/windows.rs`, read 2026-12-13). CI runs the
+store's tests on Windows, among them a new index file renamed over one held open and loaded again (job `windows` in
+`.github/workflows/ci.yml`, since 0.2.3; **OPEN** until its first run). Other tools may not do the same: `move` or
+PowerShell's `Move-Item -Force` may fail on a file held open (**OPEN**, not tried). Where renaming over the open file
+fails, either swap with a pause (below), or serve with `--memory full`: the file is read whole and closed, so it can
+be replaced freely, at the cost of holding all of it in memory.
 
 **Memory during a reload:** while the new file is read, the old data still answers, and queries that started on it
 hold it until they end – so both are held for a moment, but with `--memory disk` only what each keeps in memory, not
@@ -140,16 +148,16 @@ Behind a reverse proxy, requests in that half second get an error from the proxy
   places –, and a street's houses are read from the file when a search needs them, one read per street. The operating
   system's page cache keeps what was read: shared with other processes, given back when memory is short, and not
   counted as the server's own. Germany (1.17 GB file): **287 MB after the start**, 0.35–0.57 s to the first answer;
-  0.8–1.2 GB after some thousand queries. Answers within a few tenths of a millisecond of `full`
-  ([spec § 9](spec.md#9-operation), 2026-12-13).
-- **`full`**: each file is read into memory whole and closed, as up to 0.2.1. Germany: 1.18 GB after the start,
-  1.6–2.1 GB after some thousand queries; between 1.6 and 1.9 GB over a million mixed queries on 4 threads, with no
-  trend (2026-12-12). For a disk too slow for random reads (network storage; OPEN: measured only on an SSD), or where a
+  since 0.2.3 **0.39 GB after 100,000 to 300,000 mixed queries** (0.2.2: 0.8–1.2 GB). Answers within a few tenths of a
+  millisecond of `full` ([spec § 9](spec.md#9-operation), 2026-12-13).
+- **`full`**: each file is read into memory whole and closed, as up to 0.2.1. Germany: 1.18 GB after the start;
+  up to 0.2.2 1.6–2.1 GB after some thousand queries, since 0.2.3 1.27 GB after 100,000 mixed queries (below). For a disk too slow for random reads (network storage; OPEN: measured only on an SSD), or where a
   file must be replaceable in place.
 
-The server grows beyond what it holds of the files with its first queries, then stays: each thread keeps its own cache
-of typing-error automata, and the allocator keeps what a query that looks at many streets allocated
-([spec § 9](spec.md#9-operation)). Fewer threads hold less. The minimum is a VM with 2 vCPU and 4 GB. Building index
+Up to 0.2.2 the server grew beyond what it holds of the files with its first queries: each thread kept the last eight
+typing-error automata, up to 40 MB each. Since 0.2.3 typing errors are found without them, and a query holds only what
+it needs while it runs: with `--memory disk` 0.29 GB after the start, 0.36 GB after 10,000 and 0.39 GB after 100,000 to
+300,000 mixed queries on 4 threads ([spec § 9](spec.md#9-operation), 2026-12-13). The minimum is a VM with 2 vCPU and 4 GB. Building index
 files needs far more memory; they come built ([getting the data](data.md)).
 
 ## Logs
