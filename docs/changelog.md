@@ -8,6 +8,64 @@ nav_order: 10
 What changed from release to release – newest first. A release (`.github/workflows/release.yml`) takes its notes from
 its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the code has (`scripts/release-version.py`).
 
+## [0.2.2] – 2026-12-13
+
+A quarter of the memory, the right place for a name, and the map split into a base and a 3D add-on.
+
+Geocoder:
+
+- Index files are read on demand: everything but the houses stays in memory, a street's houses are read from the
+  file when needed (positional reads, no `unsafe`), cached by the operating system. Germany: 287 MB after the start
+  instead of 1.18 GB, 0.8–1.2 GB under load instead of 1.6–2.1 GB, start in about 0.4 s; answers are the same.
+  `--memory disk|full` (default `disk`; `full` reads the file whole as before).
+- A reload on SIGHUP no longer needs twice the index: Germany peaks at 660 MB instead of 2.44 GB. Replace an index
+  file by renaming a new one over it, never by writing into it – the server keeps it open.
+- Named places of the same name rank by prominence – category weight and importance from OpenStreetMap (Wikidata,
+  Wikipedia, area): "Hauptbahnhof Leipzig" gives the station, "Fernsehturm" the one in Berlin.
+- OpenStreetMap relations (multipolygon, site, public_transport) are read as named places, multipolygons also as
+  addresses.
+- Endpoints shaped like Nominatim's: `/nominatim/search` and `/nominatim/reverse` (json, jsonv2, geojson).
+- The Photon-shaped endpoints use Photon's defaults (15 results; reverse 1 within 1 km), clamp limits, and answer
+  errors as 400 `{"message"}`.
+- Reverse geocoding in the terminal interface (type "lat, lon", or F3) and the web app ("nearby", "near me").
+- A place's answer groups its streets without reading their houses; completing a named place's name no longer scans
+  quadratically.
+- `docs/data.md`: how far OpenStreetMap's address points lie from the official ones (16 million addresses: median
+  4.0 m, 95 % within 10.4 m).
+
+Map engine (C ABI 1.3):
+
+- Split maps: a 2D base map and a 3D add-on (terrain, buildings) that the engine lays over it –
+  `birdokulo_map_addon_*`, WASM `addon_*`, TypeScript `addAddon`/`removeAddon`, Flutter `addonArchivePaths`.
+- `birdokulo_map_present_read` reads back the frame a surface map presented; Flutter `MapEngine.presentRead()`.
+- Surface maps draw in 8-bit BGRA or RGBA where the surface offers it; a surface map without a context passes the
+  host's display to wgpu (OpenGL/EGL on Linux and Android) and honours `WGPU_BACKEND`.
+- The header declares its functions `extern "C"` for C++ hosts.
+- `examples/hosts/`: host programs that embed the engine without an SDK and check a frame, for every surface kind
+  but SwapChainPanel – macOS and the iOS simulator tested here; Linux (Wayland, Xlib, XCB), Windows (HWND,
+  DirectComposition) and Android run in the new CI workflow *Map engine, hosts* without a GPU.
+
+Map data:
+
+- `--water`: the sea from osmdata.openstreetmap.de's water polygons, so Germany's own extract gets its sea.
+- `--addon-of <base>` builds a 3D add-on for a base map; `meta.json` names its `"layer"` (`base`, `3d`, `full`);
+  tile format 8 is unchanged.
+- The preparation needs less memory: Germany's base map peaks at 8.8 GB instead of 13.9 GB (`--strips` builds a zoom
+  level in strips).
+- `serve --raster` is checked on Mesa lavapipe in CI, and built into the macOS and Windows programs (not the static
+  Linux ones, which cannot load a GPU driver).
+- The workflow *Map data* builds base and add-on, by hand only.
+
+Project:
+
+- The container image is attested again (Docker's credentials for the attestation; missing in 0.2.1).
+
+Breaking:
+
+- The Flutter package needs a native library with C ABI 1.3.
+- The intermediate format has a twelfth column, `importance`; index files of 0.2.1 are read, but rank named places by
+  category only – build them again.
+
 ## [0.2.1] – 2026-12-12
 
 birdokulo can stand in for a hosted geocoder and map stack: reverse geocoding and named places, and a map engine

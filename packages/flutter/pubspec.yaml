@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 name: birdokulo_sdk
 description: "The birdokulo SDK for Flutter, for now the map: the Rust core via dart:ffi and a map widget – vector tiles and 3D buildings drawn on the device."
-version: 0.2.1
+version: 0.2.2
 homepage: https://birdokulo.github.io/birdokulo/map.html
 repository: https://github.com/birdokulo/birdokulo/tree/main/packages/flutter
 issue_tracker: https://github.com/birdokulo/birdokulo/issues
