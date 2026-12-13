@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The terminal interface of birdokulo: type an address, the results follow as you type. Keyboard and mouse – a click on
-//! a result selects it, on an action does what its key does, the wheel moves like the arrow keys. It works through the
+//! The terminal interface of birdokulo: type an address, the results follow as you type; type a point – latitude and
+//! longitude, `52.5208, 13.4094` – and the addresses nearest to it follow (reverse geocoding, spec § 5.7); F3 shows
+//! those near the selected result. Keyboard and mouse – a click on a result selects it, on an action does what its key
+//! does, the wheel moves like the arrow keys. It works through the
 //! workspace of `birdokulo-service` only, like every other interface.
 
 use ratatui::{
@@ -30,7 +32,7 @@ pub enum TuiError {
 }
 
 /// The actions at the bottom: what they do and their key – clickable as well.
-const ACTIONS: [(&str, &str); 2] = [("F2", "mouse"), ("Esc", "quit")];
+const ACTIONS: [(&str, &str); 3] = [("F2", "mouse"), ("F3", "nearby"), ("Esc", "quit")];
 
 /// How many results to show.
 const LIMIT: usize = 20;
@@ -60,7 +62,7 @@ impl<'a> App<'a> {
             query: String::new(),
             hits: Vec::new(),
             selected: None,
-            message: format!("{addresses} addresses in {streets} streets – type an address"),
+            message: format!("{addresses} addresses in {streets} streets – type an address, or a point: lat, lon"),
             mouse: true,
             quit: false,
             list: Rect::default(),
@@ -69,6 +71,20 @@ impl<'a> App<'a> {
     }
 
     fn search(&mut self) {
+        if let Some((lat, lon)) = point(&self.query) {
+            match self.workspace.reverse(lat, lon, LIMIT, None) {
+                Ok(hits) => {
+                    self.message = format!("{} addresses within 1 km of {lat:.5}, {lon:.5}", hits.len());
+                    self.hits = hits;
+                }
+                Err(error) => {
+                    self.message = error.to_string();
+                    self.hits.clear();
+                }
+            }
+            self.selected = (!self.hits.is_empty()).then_some(0);
+            return;
+        }
         match self.workspace.find(
             birdokulo_service::Query::Text(&self.query),
             birdokulo_service::Options { complete: true, ..birdokulo_service::Options::limit(LIMIT) },
@@ -92,6 +108,12 @@ impl<'a> App<'a> {
             KeyCode::Esc => self.quit = true,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => self.quit = true,
             KeyCode::F(2) => self.mouse = !self.mouse,
+            KeyCode::F(3) => {
+                if let Some(hit) = self.selected.and_then(|at| self.hits.get(at)) {
+                    self.query = format!("{:.6}, {:.6}", hit.lat, hit.lon);
+                    self.search();
+                }
+            }
             KeyCode::Down if count > 0 => self.selected = Some(self.selected.map_or(0, |s| (s + 1).min(count - 1))),
             KeyCode::Up if count > 0 => self.selected = Some(self.selected.map_or(0, |s| s.saturating_sub(1))),
             KeyCode::Backspace => {
@@ -127,10 +149,25 @@ impl<'a> App<'a> {
     }
 }
 
-/// One result in one line.
+/// A point typed as latitude and longitude – `52.5208, 13.4094` or `52.5208 13.4094` –, if the query is one.
+fn point(query: &str) -> Option<(f64, f64)> {
+    let parts: Vec<&str> = query.split([',', ' ', ';']).filter(|p| !p.is_empty()).collect();
+    let [lat, lon] = parts[..] else { return None };
+    // A number with a decimal point each: "10115 Berlin" or "7 9" are no point.
+    if !(lat.contains('.') && lon.contains('.')) {
+        return None;
+    }
+    let (lat, lon) = (lat.parse::<f64>().ok()?, lon.parse::<f64>().ok()?);
+    ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then_some((lat, lon))
+}
+
+/// One result in one line; a result of a reverse search with its distance.
 fn row(hit: &Hit) -> String {
     let quality = quality_name(hit);
-    format!("{:<14} {}  ({:.5}, {:.5})", quality, hit.label, hit.lat, hit.lon)
+    match hit.distance {
+        Some(metres) => format!("{metres:>7.0} m  {}  ({:.5}, {:.5})", hit.label, hit.lat, hit.lon),
+        None => format!("{:<14} {}  ({:.5}, {:.5})", quality, hit.label, hit.lat, hit.lon),
+    }
 }
 
 fn quality_name(hit: &Hit) -> &'static str {
@@ -187,7 +224,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         let label = if key == "F2" && !app.mouse { "mouse off" } else { label };
         let text = format!(" {key} {label} ");
         let width = text.chars().count() as u16;
-        let code = if key == "F2" { KeyCode::F(2) } else { KeyCode::Esc };
+        let code = match key {
+            "F2" => KeyCode::F(2),
+            "F3" => KeyCode::F(3),
+            _ => KeyCode::Esc,
+        };
         app.actions.push((Rect::new(x, bar.y, width, 1), code));
         spans.push(Span::styled(text, highlight));
         spans.push(Span::raw(" "));
@@ -255,6 +296,22 @@ mod tests {
         assert!(!app.mouse, "F2 mouse");
         app.mouse(click(79, 13));
         assert!(!app.quit, "nothing there");
+        // F3: the addresses near the selected result, the nearest first, with their distance.
+        app.key(KeyCode::F(3).into());
+        assert!(app.query.contains(", "), "{}", app.query);
+        assert!(app.hits.iter().all(|h| h.distance.is_some()) && !app.hits.is_empty());
+        assert_eq!(app.hits[0].distance, Some(0.0));
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        // A point typed by hand, and things that are not one.
+        app.query.clear();
+        for c in "52.1001 13.1001".chars() {
+            app.key(KeyCode::Char(c).into());
+        }
+        assert_eq!(app.hits[0].distance, Some(0.0), "{}", app.message);
+        assert_eq!(point("10115 Berlin"), None);
+        assert_eq!(point("7 9"), None);
+        assert_eq!(point("95.0, 13.0"), None);
+        assert_eq!(point("52.5;13.4"), Some((52.5, 13.4)));
         app.key(KeyCode::Esc.into());
         assert!(app.quit);
     }

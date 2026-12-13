@@ -88,3 +88,19 @@ li small {
   font-size: 0.8rem;
   opacity: 0.75;
 }
+
+.ask {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.note {
+  opacity: 0.75;
+}
+
+button.link {
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+  text-decoration: underline;
+}
