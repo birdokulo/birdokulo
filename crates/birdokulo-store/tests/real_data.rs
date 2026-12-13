@@ -93,3 +93,66 @@ fn on_disk_answers_as_in_memory_on_real_data() {
     }
     eprintln!("{queries} queries, the same answers");
 }
+
+/// What the named places cost search as you type (docs/spec.md § 9): every start from three characters of 100 random
+/// addresses, asked of an index file with named places and of one with the same addresses alone, in turns which first,
+/// three times – the first round only warms the page cache. In one process, without HTTP: the difference per query
+/// does not depend on how busy the machine is as much as two servers measured one after the other do.
+///
+/// ```sh
+/// BIRDOKULO_INDEX=de.birdokulo BIRDOKULO_ADDRESSES=de-addresses.birdokulo BIRDOKULO_SAMPLE=measure-sample.json \
+///   cargo test --release -p birdokulo-store --test real_data named_places_cost -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "needs two index files and a sample outside the repository"]
+fn named_places_cost_as_you_type() {
+    let vars = ["BIRDOKULO_INDEX", "BIRDOKULO_ADDRESSES", "BIRDOKULO_SAMPLE"].map(std::env::var);
+    let [Ok(names), Ok(addresses), Ok(sample)] = vars else {
+        panic!("set BIRDOKULO_INDEX, BIRDOKULO_ADDRESSES and BIRDOKULO_SAMPLE");
+    };
+    let sample: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(sample).unwrap()).unwrap();
+    let (with, without) = (open(&names, Memory::Disk), open(&addresses, Memory::Disk));
+    let field = |a: &serde_json::Value, k: &str| a[k].as_str().unwrap_or_default().to_owned();
+    let mut typed = Vec::new();
+    for a in sample["addresses"].as_array().unwrap().iter().take(100) {
+        let text = format!("{} {}, {}", field(a, "street"), field(a, "housenumber"), field(a, "place"));
+        typed.extend(
+            text.char_indices().map(|(at, _)| at).skip(3).chain([text.len()]).map(|end| text[..end].to_owned()),
+        );
+    }
+    let options = Options { complete: true, ..Options::limit(5) };
+    let timed = |data: &Data, q: &str| {
+        let started = Instant::now();
+        let hits = data.find(&Query::Text(q), &options);
+        (started.elapsed(), hits.len())
+    };
+    for round in 0..3 {
+        let (mut a, mut b, mut more) = (Vec::new(), Vec::new(), Vec::new());
+        for (i, q) in typed.iter().enumerate() {
+            let ((x, _), (y, _)) = if i % 2 == 0 {
+                (timed(&with, q), timed(&without, q))
+            } else {
+                let y = timed(&without, q);
+                (timed(&with, q), y)
+            };
+            more.push((x.as_secs_f64() * 1000.0 - y.as_secs_f64() * 1000.0, q.as_str()));
+            a.push(x);
+            b.push(y);
+        }
+        more.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if round > 0 {
+            eprintln!(
+                "round {round}, {} starts: with named places {}; addresses alone {}; the difference per query: 5 % \
+                 {:.2} ms, median {:.2} ms, 95 % {:.2} ms",
+                typed.len(),
+                times(a),
+                times(b),
+                more[more.len() * 5 / 100].0,
+                more[more.len() / 2].0,
+                more[more.len() * 95 / 100].0
+            );
+            let most: Vec<String> = more.iter().rev().take(10).map(|(ms, q)| format!("{q:?} {ms:.1} ms")).collect();
+            eprintln!("  costing most: {}", most.join(", "));
+        }
+    }
+}
