@@ -187,6 +187,16 @@ int32_t birdokulo_map_set_label_occlusion(BirdokuloMap *map, int32_t on); // 1 h
 // birdokulo_map_error(NULL) 0 the surface was busy (draw again), 3 it cannot be read back (_error_text(NULL): why).
 const uint8_t *birdokulo_map_present_read(BirdokuloMap *map, uint32_t *width, uint32_t *height);
 
+// 1.3 (birdokulo 0.2.2) – docs/map.md, "Split maps: base and 3D add-on". A 3D add-on (terrain, buildings; meta.json
+// with "layer": "3d") laid over the base set: fetch its tiles like base tiles; a base tile is drawn once the add-on
+// tiles asked for with it have been answered (loaded or missing) – answer every request.
+uint32_t birdokulo_map_addon_add(BirdokuloMap *map, const uint8_t *json, size_t len); // its meta.json; id, 0: error (meta_text 2)
+int32_t birdokulo_map_addon_remove(BirdokuloMap *map, uint32_t addon);               // 1 removed, 0 none
+const uint32_t *birdokulo_map_addon_requests(BirdokuloMap *map); // n, then n × (addon, z, x, y)
+// The first len bytes of the staging buffer (birdokulo_map_staging) are that add-on tile; 0 or -1
+int32_t birdokulo_map_addon_loaded(BirdokuloMap *map, uint32_t addon, uint32_t z, uint32_t x, uint32_t y, size_t len);
+void birdokulo_map_addon_missing(BirdokuloMap *map, uint32_t addon, uint32_t z, uint32_t x, uint32_t y);
+
 #ifdef __cplusplus
 }
 #endif

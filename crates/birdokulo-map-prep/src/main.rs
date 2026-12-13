@@ -15,6 +15,7 @@ mod sea;
 mod serve;
 mod terrain;
 mod tiles;
+mod water;
 mod zip;
 
 use std::fs;
@@ -23,7 +24,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use birdokulo_map_format::{
-    OPENSTREETMAP, SOURCE_INFO, SOURCE_LOD2_BY, SOURCE_TERRAIN, Source, VERSION, world_to_lon_lat,
+    OPENSTREETMAP, OSM_WATER_POLYGONS, SOURCE_INFO, SOURCE_LOD2_BY, SOURCE_TERRAIN, Source, VERSION, world_to_lon_lat,
 };
 use clap::{Parser, Subcommand};
 
@@ -34,6 +35,8 @@ struct Cli {
     command: Command,
 }
 
+// Parsed once from the command line: the size of the largest variant does not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Reads an .osm.pbf file and writes tiles (`<out>/<z>/<x>/<y>.bmt`) and `<out>/meta.json`.
@@ -81,6 +84,12 @@ enum Command {
         /// Without it such a sea is left out, with a warning.
         #[arg(long)]
         sea_guess: bool,
+        /// The sea from ready-made water polygons instead of the extract's coastline: the directory
+        /// `water-polygons-split-4326.zip` from osmdata.openstreetmap.de unpacks into (or its `water_polygons.shp`),
+        /// clipped to the extract's box. A country's extract cut along its border works then (the coastline alone
+        /// does not close).
+        #[arg(long)]
+        water: Option<PathBuf>,
         /// Adds power lines (`power=line` from z12, `power=minor_line` z14) and pipelines (`man_made=pipeline`,
         /// z13) as line classes of their own. Tiles with them need an engine of 0.2.1 or later.
         #[arg(long)]
@@ -98,6 +107,18 @@ enum Command {
         /// their outlines (repeatable). Tiles with them need an engine of 0.2.1 or later.
         #[arg(long, value_parser = overlay::parse_arg)]
         overlay: Vec<(PathBuf, u8)>,
+        /// Builds the 3D add-on of a base map (0.2.2) instead of a tile set of its own: only the terrain grids
+        /// (`--terrain`, every tile in the base's bounds) and the buildings (`--buildings`, `--lod2`) standing on
+        /// them, no roads, areas or labels. The engine lays it over the base (`Map::add_addon`): its terrain
+        /// replaces the base's flat ground, its buildings replace the base's in every tile it has. The value is the
+        /// base's `meta.json` (or its directory), for bounds, zoom levels and the data date; build both from the
+        /// same extract.
+        #[arg(long)]
+        addon_of: Option<PathBuf>,
+        /// Strips of columns the highest zoom level is built in, one after the other (half as many one level
+        /// below, and so on): more strips, less memory (the pieces of one strip at a time), a little more time.
+        #[arg(long, default_value_t = 8)]
+        strips: u32,
     },
     /// Reads an elevation model (GeoTIFF in ETRS89 / UTM, such as the BKG DGM200) and prints its height at points.
     TerrainCheck {
@@ -173,17 +194,30 @@ fn main() -> Result<()> {
             lang,
             no_sea,
             sea_guess,
+            water,
             utilities,
             context,
             context_max_zoom,
             overlay,
+            addon_of,
+            strips,
         } => {
             if let Some(lang) = &lang {
                 labels::set_language(lang).map_err(anyhow::Error::msg)?;
             }
             let buildings = (buildings || !buildings_bbox.is_empty()).then_some((buildings_bbox, building_bands));
             lod2.extend(lod2_by.into_iter().map(|p| (SOURCE_LOD2_BY, p)));
-            let layers = Layers { sea: !no_sea, sea_guess, utilities, context, context_max_zoom, overlay };
+            let layers = Layers {
+                sea: !no_sea,
+                sea_guess,
+                water,
+                utilities,
+                context,
+                context_max_zoom,
+                overlay,
+                addon_of,
+                strips,
+            };
             build(input, out, max_zoom, buildings, &lod2, terrain.as_deref(), lang.as_deref(), &layers)
         }
         Command::TerrainCheck { terrain, at } => {
@@ -266,10 +300,40 @@ fn parse_lod2(s: &str) -> Result<(u32, PathBuf), String> {
 struct Layers {
     sea: bool,
     sea_guess: bool,
+    water: Option<PathBuf>,
     utilities: bool,
     context: Vec<PathBuf>,
     context_max_zoom: u8,
     overlay: Vec<(PathBuf, u8)>,
+    /// The base's `meta.json` when building a 3D add-on.
+    addon_of: Option<PathBuf>,
+    /// Strips of columns at the highest level (`--strips`).
+    strips: u32,
+}
+
+/// What a 3D add-on takes from its base's `meta.json`.
+struct Base {
+    bounds: [f64; 4],
+    max_zoom: u8,
+    data_date: Option<String>,
+}
+
+fn read_base(path: &std::path::Path) -> Result<Base> {
+    let path = if path.is_dir() { path.join("meta.json") } else { path.to_path_buf() };
+    let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let meta: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("{}", path.display()))?;
+    if meta.get("layer").and_then(|l| l.as_str()) == Some("3d") {
+        bail!("{} is a 3D add-on itself, not a base", path.display());
+    }
+    let bounds: Vec<f64> = meta
+        .get("bounds")
+        .and_then(|b| b.as_array())
+        .map(|b| b.iter().filter_map(|v| v.as_f64()).collect())
+        .unwrap_or_default();
+    let [w, s, e, n] = bounds[..] else { bail!("{}: no bounds", path.display()) };
+    let max_zoom = meta.get("maxzoom").and_then(|z| z.as_u64()).filter(|z| *z <= 16).context("no maxzoom")? as u8;
+    let data_date = meta.get("data_date").and_then(|d| d.as_str()).map(str::to_owned);
+    Ok(Base { bounds: [w, s, e, n], max_zoom, data_date })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -289,6 +353,18 @@ fn build(
     if layers.context_max_zoom > max_zoom {
         bail!("--context-max-zoom above --max-zoom");
     }
+    let base = layers.addon_of.as_deref().map(read_base).transpose()?;
+    if let Some(base) = &base {
+        if base.max_zoom != max_zoom {
+            bail!("the base's maxzoom is {}, this build's {max_zoom} (--max-zoom)", base.max_zoom);
+        }
+        if terrain.is_none() && buildings.is_none() {
+            bail!("a 3D add-on needs --terrain or --buildings");
+        }
+        if !layers.overlay.is_empty() || !layers.context.is_empty() || layers.water.is_some() || layers.utilities {
+            bail!("--overlay, --context, --water and --utilities belong to the base, not to a 3D add-on");
+        }
+    }
     // Read the overlays first: a broken file fails here, not after the main stage.
     let mut overlay_lines = Vec::new();
     for (path, class) in &layers.overlay {
@@ -297,6 +373,11 @@ fn build(
         eprintln!("overlay {}: {} lines in {:.1?}", path.display(), lines.len(), t.elapsed());
         overlay_lines.extend(lines);
     }
+    let water = match &layers.water {
+        Some(path) if layers.sea => Some(water::find(path)?),
+        Some(_) => bail!("--water and --no-sea exclude each other"),
+        None => None,
+    };
     if buildings.is_none() && !lod2.is_empty() {
         bail!("--lod2 needs --buildings (or --buildings-bbox)");
     }
@@ -331,8 +412,23 @@ fn build(
         eprintln!("LoD2 index: {} documents in {:.1?}", units.len(), t_index.elapsed());
     }
     let data_date = osm::data_date(&input).with_context(|| format!("reading {}", input.display()))?;
+    if let Some(base) = &base
+        && base.data_date != data_date
+    {
+        eprintln!(
+            "warning: the extract's date ({}) is not the base's ({}): build base and add-on from the same extract, or \
+             buildings may be missing or doubled where they meet",
+            data_date.as_deref().unwrap_or("none"),
+            base.data_date.as_deref().unwrap_or("none")
+        );
+    }
     let options = osm::Options { utilities: layers.utilities, keep_ids: !layers.context.is_empty(), context: None };
-    let mut data = osm::read(&input, &options).with_context(|| format!("reading {}", input.display()))?;
+    // A 3D add-on reads no roads, areas or labels: the buildings stage reads the extract on its own.
+    let mut data = if base.is_some() {
+        osm::Data::default()
+    } else {
+        osm::read(&input, &options).with_context(|| format!("reading {}", input.display()))?
+    };
     if let Some(ids) = data.ids.take() {
         for path in &layers.context {
             let t = Instant::now();
@@ -353,6 +449,25 @@ fn build(
         }
     }
     data.lines.extend(overlay_lines);
+    if base.is_none() {
+        let line_points: usize = data.lines.iter().map(|l| l.points.len()).sum();
+        let area_points: usize = data.areas.iter().flat_map(|a| &a.rings).map(Vec::len).sum();
+        let label_points: usize = data.labels.lines.iter().map(|l| l.points.len()).sum();
+        eprintln!(
+            "in memory: {} lines with {line_points} points, {} areas with {area_points} points, {} labels along \
+             {label_points} points, {} house numbers (about {:.0} MB)",
+            data.lines.len(),
+            data.areas.len(),
+            data.labels.lines.len(),
+            data.labels.numbers.len(),
+            ((line_points + area_points) * 8
+                + label_points * 16
+                + data.lines.len() * 32
+                + data.areas.len() * 56
+                + data.labels.numbers.len() * 24) as f64
+                / 1e6
+        );
+    }
     let terrain = match terrain {
         Some(path) => {
             let t = Instant::now();
@@ -366,7 +481,9 @@ fn build(
     let used = SOURCE_INFO
         .iter()
         .filter(|s| lod2.iter().any(|(b, _)| *b == s.bit) || (s.bit == SOURCE_TERRAIN && terrain.is_some()));
-    let sources: Vec<String> = std::iter::once(&OPENSTREETMAP).chain(used).map(source_json).collect();
+    let water_source = water.as_ref().map(|_| &OSM_WATER_POLYGONS);
+    let sources: Vec<String> =
+        std::iter::once(&OPENSTREETMAP).chain(water_source).chain(used).map(source_json).collect();
     let sources = sources.join(",\n    ");
     let data_date = data_date.map_or("null".to_owned(), |d| format!("\"{d}\""));
     let lang = lang.map_or("null".to_owned(), |l| format!("\"{l}\""));
@@ -375,17 +492,44 @@ fn build(
     // Bounds from all line points (good enough for the client's initial view; country borders alone cover only
     // part of an extract of a state).
     let (mut x0, mut y0, mut x1, mut y1) = (1.0f64, 1.0f64, 0.0f64, 0.0f64);
-    for p in data.lines.iter().flat_map(|l| &l.points) {
+    for p in data.lines.iter().flat_map(|l| &l.points).map(|c| geom::unpack(*c)) {
         x0 = x0.min(p[0]);
         y0 = y0.min(p[1]);
         x1 = x1.max(p[0]);
         y1 = y1.max(p[1]);
     }
+    if let Some(Base { bounds: [w, s, e, n], .. }) = &base {
+        (x0, y0) = birdokulo_map_format::lon_lat_to_world(*w, *n);
+        (x1, y1) = birdokulo_map_format::lon_lat_to_world(*e, *s);
+    }
     let (west, north) = world_to_lon_lat(x0, y0);
     let (east, south) = world_to_lon_lat(x1, y1);
 
+    // The sea from water polygons, clipped to the bounds (docs/map.md, "Sea").
+    if let Some(shp) = &water {
+        let t = Instant::now();
+        data.coast.clear();
+        let (polygons, stats) = water::read(shp, geom::Rect { x0, y0, x1, y1 })?;
+        eprintln!(
+            "sea: {} water polygons ({} points) from {} of {} records of {} in {:.1?}",
+            stats.polygons,
+            stats.points,
+            stats.inside,
+            stats.records,
+            shp.display(),
+            t.elapsed()
+        );
+        data.areas.extend(polygons.into_iter().map(|rings| osm::AreaFeature {
+            min_zoom: 0,
+            keep_small: true,
+            ..osm::AreaFeature::new(
+                birdokulo_map_format::Class::Water,
+                rings.iter().map(|r| geom::pack_all(r)).collect(),
+            )
+        }));
+    }
     // The sea, from the coastlines of all extracts (each way once), inside the bounds.
-    if layers.sea && !data.coast.is_empty() {
+    if layers.sea && water.is_none() && !data.coast.is_empty() {
         let t = Instant::now();
         let mut coast = std::mem::take(&mut data.coast);
         coast.sort_by_key(|(id, _)| *id);
@@ -418,21 +562,26 @@ fn build(
         } else {
             eprintln!(
                 "warning: the sea is left out: the ends where the extract cuts the coast (above) do not pair up along \
-                 its box, so where the sea lies beyond them is not known. Cut the extract along a box (osmium extract -b), add \
-                 the neighbouring extracts with --context, or draw a guess with --sea-guess."
+                 its box, so where the sea lies beyond them is not known. Give water polygons with --water, cut the extract \
+                 along a box (osmium extract -b), add the neighbouring extracts with --context, or draw a guess with \
+                 --sea-guess."
             );
             Vec::new()
         };
         data.areas.extend(polygons.into_iter().map(|rings| osm::AreaFeature {
             min_zoom: 0,
-            ..osm::AreaFeature::new(birdokulo_map_format::Class::Water, rings)
+            ..osm::AreaFeature::new(
+                birdokulo_map_format::Class::Water,
+                rings.iter().map(|r| geom::pack_all(r)).collect(),
+            )
         }));
     }
 
     let mut zooms = Vec::new();
     for z in 0..=max_zoom {
         let bounds = geom::Rect { x0, y0, x1, y1 };
-        let stats = tiles::build_zoom(&data, z, max_zoom, &out, terrain.as_ref(), bounds)?;
+        let strips = (layers.strips >> (max_zoom - z).min(31)).max(1);
+        let stats = tiles::build_zoom(&data, z, max_zoom, &out, terrain.as_ref(), bounds, strips)?;
         eprintln!(
             "z{:>2}: {:>7} tiles, {:>9.1} MB in {:>6.1} s",
             z,
@@ -487,10 +636,18 @@ fn build(
             format!("{{\"z\": {}, \"tiles\": {}, \"bytes\": {}, \"seconds\": {:.1}}}", z.z, z.tiles, z.bytes, z.seconds)
         })
         .collect();
+    // Which part of a split map this is (0.2.2): `base` (2D, no terrain, no LoD2), `3d` (an add-on), or `full`.
+    let layer = if base.is_some() {
+        "3d"
+    } else if terrain.is_none() && lod2.is_empty() {
+        "base"
+    } else {
+        "full"
+    };
     let name = input.file_name().and_then(|n| n.to_str()).unwrap_or("input").replace(['"', '\\'], "");
     let meta = format!(
         "{{\n  \"format\": \"birdokulo-map-tiles\",\n  \"version\": {VERSION},\n  \"tiles\": \"{{z}}/{{x}}/{{y}}.bmt\",\n  \
-         \"minzoom\": 0,\n  \"maxzoom\": {max_zoom},\n  \"bounds\": [{west:.5}, {south:.5}, {east:.5}, {north:.5}],\n  \
+         \"layer\": \"{layer}\",\n  \"minzoom\": 0,\n  \"maxzoom\": {max_zoom},\n  \"bounds\": [{west:.5}, {south:.5}, {east:.5}, {north:.5}],\n  \
          \"attribution\": \"© OpenStreetMap contributors, ODbL 1.0\",\n  \"source\": \"{name}\",\n  \
          \"data_date\": {data_date},\n  \"lang\": {lang},\n  \"buildings\": {building_count},\n  \"sources\": [\n    {sources}\n  ],\n  \"tile_count\": {total_tiles},\n  \"bytes\": {total_bytes},\n  \"read_seconds\": {read_seconds:.1},\n  \
          \"total_seconds\": {seconds:.1},\n  \"zooms\": [\n    {}\n  ]\n}}\n",

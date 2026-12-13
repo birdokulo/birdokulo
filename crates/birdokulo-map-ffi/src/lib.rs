@@ -13,6 +13,7 @@
 //! functions are added (`docs/map.md`, "Using the C ABI directly").
 #![allow(unsafe_code)] // The C ABI needs raw pointers; every use is checked and commented.
 
+pub mod addons;
 pub mod v12;
 pub mod v13;
 

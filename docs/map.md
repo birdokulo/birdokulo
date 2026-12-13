@@ -296,6 +296,9 @@ New in ABI 1.1 (0.2): `birdokulo_map_abi_version`, `_error`, `_error_text`, `_vi
 `_add_style`, `_set_appearance`; `birdokulo_map_view` 5/6 (zoom range) and 7 (2D); `birdokulo_map_theme_text` 2/3
 (the pair).
 
+New in ABI 1.3 (0.2.2): `birdokulo_map_addon_add`, `_addon_remove`, `_addon_requests`, `_addon_loaded`,
+`_addon_missing` – 3D add-ons over a base map (see "Split maps: base and 3D add-on").
+
 ## Using the WASM module directly
 
 A web app that does not want the TypeScript SDK can load the engine's WebAssembly module itself – the same files the
@@ -343,22 +346,30 @@ written against the 0.2.1 `.d.ts`, not run as it stands (OPEN).
 
 ## Ready-made tile sets
 
-The workflow *Map data* (`.github/workflows/map-data.yml`, the 4th of each month and by hand) builds the 2D base map
-of Germany with OpenStreetMap buildings – `birdokulo-map-prep build --buildings`, no LoD2, no terrain – from
-Geofabrik's extract, packs it into one archive and drafts a release `map-YYYY-MM` that a maintainer publishes: the
-archive in numbered parts (GitHub takes no release asset of 2 GiB or more), `meta.json` (with `data_date`, the
-extract's own date) and `SHA256SUMS` of the archive and of each part, attested like the software releases. To use
-it:
+The workflow *Map data* (`.github/workflows/map-data.yml`, **by hand only** since 0.2.2 – publishing ready-made data
+waits for the maintainer's go, so there is no schedule) builds a split map of Germany (see "Split maps: base and 3D
+add-on") from Geofabrik's extract:
+
+- `de-YYYY-MM-base.bmap` – the 2D base: `build --buildings --water` with OpenStreetMap's water polygons (fetched in
+  the job from osmdata.openstreetmap.de; no checksum published there, the job logs the file's date and size);
+- `de-YYYY-MM-3d.bmap` – its 3D add-on: `build --addon-of … --terrain --buildings` with the BKG's DGM200 (fetched
+  and checked against its `.md5`). The states' LoD2 models are not fetched in CI (OPEN: one download per state, each
+  under the state's own terms), so the add-on of the workflow has terrain and OSM buildings on it.
+
+Each archive is packed and split into numbered parts (GitHub takes no release asset of 2 GiB or more), with both
+`meta.json` files (with `data_date`, the extract's own date) and `SHA256SUMS` of the archives and of each part,
+attested like the software releases, in a draft release `map-YYYY-MM` that a maintainer publishes. To use it:
 
 ```sh
-cat de-2027-01.bmap.part-* > de-2027-01.bmap          # the parts in order: 000, 001, …
-sha256sum -c SHA256SUMS --ignore-missing               # the archive and the parts
-birdokulo-map-prep serve --archive de-2027-01.bmap     # or any static host with range requests
+cat de-2027-01-base.bmap.part-* > de-2027-01-base.bmap   # the parts in order: 000, 001, …
+cat de-2027-01-3d.bmap.part-* > de-2027-01-3d.bmap
+sha256sum -c SHA256SUMS --ignore-missing                  # the archives and the parts
+birdokulo-map-prep serve --archive de-2027-01-base.bmap   # or any static host with range requests
 ```
 
 **OPEN:** the first run (it publishes data – the maintainer's go), its time, memory and disk on a hosted runner
-(16 GB of memory; on an M1 Max: about 7 minutes and 6.8 GB peak with buildings, 11–12 GB of tiles before packing),
-and whether GitHub releases are the right host for about 11 GB a month or another host is needed.
+(16 GB of memory; disk after "Make room" OPEN; measured locally: see "Split maps for Germany"), and whether
+GitHub releases are the right host for the archives every month or another host is needed.
 
 ## Headless drawing in CI
 
@@ -584,6 +595,7 @@ Every source has a stable id, a licence (SPDX id where there is one) and a link 
 | Id | Licence | Source |
 |---|---|---|
 | `osm` | `ODbL-1.0` | © OpenStreetMap contributors – always |
+| `osm-water-polygons` | `ODbL-1.0` | © OpenStreetMap contributors – the sea from osmdata.openstreetmap.de's water polygons (`--water`, 0.2.2) |
 | `lod2-<state>` (`by`, `bw`, `be`, `bb`, `hb`, `hh`, `he`, `mv`, `ni`, `nw`, `rp`, `sl`, `sn`, `st`, `sh`, `th`) | `CC-BY-4.0`, `DL-DE-BY-2.0` or `DL-DE-ZERO-2.0` per state (Hessen: empty, OPEN) | the state's LoD2 buildings |
 | `terrain-bkg-dgm200` | `DL-DE-BY-2.0` | © GeoBasis-DE / BKG, DGM200 |
 
@@ -772,6 +784,13 @@ where not – places, streets, waters, areas, points of interest alike. Without 
 the language (`"lang"`). One tile set has one language; a map in two languages is two tile sets (switching per
 label at runtime: OPEN).
 
+**Memory (0.2.2):** points of lines and areas are kept as packed 32-bit fixed-point pairs (8 bytes), the ways'
+node lists as zig-zag varints of their differences in one buffer per pass, the needed node ids as 32-bit low parts
+with a table of the high parts; each zoom level is built in column strips (`--strips`, default 8 at the highest
+level, half as many one level below …) so only one strip's pieces are in memory at a time; buildings are read in
+bands of longitude (`--building-bands`). The log names what is in memory after reading (`in memory: …`). For
+Germany see "Split maps for Germany" under Measurements.
+
 `birdokulo-map-prep serve` is a small std-only HTTP server for these files (only `meta.json` and `digits/digits/digits.bmt`
 are served, CORS `*`, keep-alive). Any static web server works too.
 
@@ -915,12 +934,39 @@ are sea, as OSM's coastline runs along the dikes. The log names every cut (`coas
 
 **Germany's own extract** (`germany-latest.osm.pbf`, cut by Geofabrik along the border) cuts the coast in the
 Dollart, at the Danish border on land and at sea, and in the Szczecin Lagoon: 4 open chains whose ends do not pair
-up along the box (3), so the sea is left out (checked 2026-12-12: with `--sea-guess` the North Sea came out as
-wedges from the Dollart to the box's corner). **OPEN – a sea for all of Germany needs data that is not here:**
-either the neighbours' coast (`--context` with Geofabrik's `europe/netherlands-latest.osm.pbf`,
-`denmark-latest.osm.pbf` and `poland-latest.osm.pbf`; whether their cuts then pair up is not tested), or ready-made
-sea polygons (`water-polygons-split-4326.zip` from osmdata.openstreetmap.de, ODbL, size OPEN; reading them is
-not implemented).
+up along the box (3), so the assembly leaves the sea out (checked 2026-12-12: with `--sea-guess` the North Sea came
+out as wedges from the Dollart to the box's corner). For such extracts, use water polygons (`--water`, 0.2.2).
+
+### Sea from water polygons (`--water`, 0.2.2)
+
+`--water <path>` takes the sea from OpenStreetMap's coastline as it is processed for the whole world by
+osmdata.openstreetmap.de – `water-polygons-split-4326.zip` (WGS 84, split into cells of at most 1°; ODbL 1.0,
+© OpenStreetMap contributors; `https://osmdata.openstreetmap.de/data/water-polygons.html`) – instead of assembling
+the extract's coastline. `<path>` is the unpacked directory (or its `water_polygons.shp`):
+
+```sh
+curl -fLO https://osmdata.openstreetmap.de/download/water-polygons-split-4326.zip
+unzip water-polygons-split-4326.zip 'water-polygons-split-4326/water_polygons.shp' -d water
+birdokulo-map-prep build --input germany-latest.osm.pbf --out de-base --buildings --water water
+```
+
+- The polygons that reach into the extract's box are clipped to it and drawn as sea (fill class 7) from z0, small
+  pieces included (they join seamlessly at the cell edges). The coastline assembly is skipped; the coastline ways
+  are still drawn. `--water` and `--no-sea` exclude each other.
+- `meta.json` names the source (`osm-water-polygons`, `ODbL-1.0`, "© OpenStreetMap contributors").
+- The reader (`crates/birdokulo-map-prep/src/water.rs`, no new dependency) reads only what this file uses: ESRI
+  shapefile polygons (type 5). The file is treated as untrusted data – every length is checked against the record
+  and the file before anything is read or allocated (a record at most 256 MiB), coordinates must be finite degrees
+  in range, and a broken record stops the run with its number. Records whose box lies outside the extract are
+  skipped by seeking. The `.dbf` and other files of the ZIP are not read.
+- Measured (2026-12-13, M1 Max): the file of 2026-12-11 (ZIP 910 844 316 bytes, `water_polygons.shp`
+  1 284 678 000 bytes, 53 326 records); for Germany's box 53 records reach in – 53 polygons with 248 484 points,
+  read and clipped in 2.5–3.6 s. Checked visually at z6.6–z9.5: the North Sea with the East Frisian islands and the
+  Dollart, the Flensburg Fjord, the Baltic Sea with Rügen and Usedom, the Szczecin Lagoon on both sides of the
+  border – no wedges, the sea ends straight at the box's edge (55.1° N, 15.0° E).
+- **Neighbours (0.2.2, D-7):** the water polygons are global, so the sea beyond the border (Dutch, Danish, Polish
+  waters inside the box) is right; the neighbours' **land** stays empty unless `--context` adds it (below). The
+  polygons do not hold lakes or rivers – those come from the extracts.
 
 ### Context extracts (`--context`, 0.2.1)
 
@@ -935,7 +981,9 @@ grow to cover the context (clients request nothing outside them).
 Tested with a Berlin box cut from `brandenburg-latest.osm.pbf` as the main extract and Brandenburg as the context
 (`osmium extract -b 13.25,52.42,13.55,52.6`; 2026-12-12): 3 246 lines, 74 354 areas, 1 956 places added in 6 s, peak
 RSS 394 MB; at z8.6 Brandenburg's roads, forests, lakes and towns surround Berlin, without it the map ends at the box.
-**Neighbours of Germany (OPEN, needs downloads):** Geofabrik's `europe/netherlands-latest.osm.pbf`,
+With `--water`, a context extract's coastline is not assembled either – the water polygons are the sea for the main
+extract and every context alike; with `--context` the bounds grow, and so does the clipped sea.
+**Neighbours of Germany (OPEN, needs downloads – not fetched in 0.2.2):** Geofabrik's `europe/netherlands-latest.osm.pbf`,
 `belgium-latest`, `luxembourg-latest`, `france-latest` (or the regions `france/alsace-latest`, `lorraine-latest`),
 `switzerland-latest`, `austria-latest`, `czech-republic-latest`, `poland-latest` and `denmark-latest` (all under
 `download.geofabrik.de/europe/`); memory and time with them are not measured.
@@ -978,6 +1026,69 @@ expose it, so the web demo (`?archive=<url>`) and later the Flutter plugin only 
 An archive whose tile format the engine does not read is refused when it is opened, with the range named.
 `birdokulo-map-prep serve --archive file.bmap` serves the tiles from an archive and the archive itself as
 `/archive.bmap` with range requests.
+
+## Split maps: base and 3D add-on (0.2.2)
+
+A map can come in two tile sets: a **2D base** – roads, areas, the sea, labels, house numbers and OpenStreetMap
+buildings, no terrain – and a **3D add-on** laid over it – the terrain grid and the buildings standing on it (LoD2
+models where there are, OpenStreetMap buildings elsewhere). The base alone is a complete map (flat ground, OSM
+buildings extruded); with the add-on it is the full 3D map. Built separately, each step needs less memory than the
+full build, the base can be shipped (and updated) without the much larger 3D data, and clients that only show a flat
+map never fetch it.
+
+**No change of the tile or archive format:** an add-on is an ordinary tile set of format 8 (and archive `BMA1`);
+only its `meta.json` says `"layer": "3d"`. `birdokulo-map-prep build` writes `"layer"` since 0.2.2: `"base"` (no
+terrain, no LoD2), `"3d"` (an add-on) or `"full"` (terrain or LoD2 in one set, as before). The engine refuses a
+`"3d"` set as the base (`set_meta`) and any other set as an add-on.
+
+**Building them:**
+
+```sh
+birdokulo-map-prep build --input germany-latest.osm.pbf --out de-base --buildings --water water
+birdokulo-map-prep build --input germany-latest.osm.pbf --out de-3d --addon-of de-base \
+  --terrain dgm200_utm32s.tif --buildings --lod2 be=lod2/be/files …
+birdokulo-map-prep pack --dir de-base --out de-base.bmap
+birdokulo-map-prep pack --dir de-3d --out de-3d.bmap
+```
+
+`--addon-of <base dir or its meta.json>` builds an add-on: it takes the base's bounds and highest zoom, reads only
+what the add-on needs from the extract (building ways and relations in bands, no roads, areas or labels), and
+writes per tile the terrain grid (with `--terrain`) and the buildings (with `--buildings`, `--buildings-bbox`,
+`--lod2…`; on the terrain when there is one). It needs `--terrain` or buildings; `--overlay`, `--context`, `--water`
+and `--utilities` belong to the base and are refused. The add-on should be built from the same extract as the base
+(a different `data_date` is warned about).
+
+**In the engine** (`crates/birdokulo-map/src/addons.rs`): for each base tile it requests, the engine also asks for
+the same tile of every add-on that covers it (its bounds and zoom range). A tile is put together once the base tile
+and its add-on tiles have arrived or are known to be missing: the add-on's terrain grid replaces the flat ground and
+the base's fills and lines are laid on it – cut along the grid as the preparation does for a full set
+(`birdokulo_map_format::drape`, shared with `birdokulo-map-prep`), with a tolerance of about half a pixel at that
+zoom; the add-on's buildings replace the base's where the add-on tile has buildings (and in every tile of its highest
+level); labels and everything else come from the base. Adding or removing an add-on fetches the visible tiles again.
+Exposed 1:1:
+
+| Rust (`Map`) | C ABI 1.3 | WASM (`WebMap`) |
+|---|---|---|
+| `add_addon(meta_json)` → id | `birdokulo_map_addon_add(map, json, len)` → id, 0 on error (`birdokulo_map_meta_text(map, 2)` says why) | `addon_add(json)` |
+| `remove_addon(id)` | `birdokulo_map_addon_remove` | `addon_remove` |
+| `addon_requests()` → (add-on, tile) | `birdokulo_map_addon_requests` → n, then n × (add-on, z, x, y) | `addon_requests()` |
+| `addon_loaded(id, tile, bytes)` | `birdokulo_map_addon_loaded` (bytes in the staging buffer) | `addon_loaded` |
+| `addon_missing(id, tile)` | `birdokulo_map_addon_missing` | `addon_missing` |
+
+A host answers `addon_requests` like `requests` – every request, with the tile or as missing, or the base tile
+waits. The SDKs do it: TypeScript `map.addAddon({ tiles: "/tiles-3d" })` or `addAddon({ archive: "de-3d.bmap" })`
+and `removeAddon(id)`; Flutter `MapView(addonArchivePaths: [...])` and `MapEngine.addAddon`, `removeAddon`,
+`addonRequests`, `addonLoaded`, `addonMissing`. The snapshot example takes an add-on directory in
+`BIRDOKULO_ADDON`. The ABI version is 1.3 (the five functions are new; nothing changed).
+
+**Cost on the client:** putting a tile together decodes both tiles, drapes the base's fills and lines and encodes
+the result again before it is uploaded. Berlin-Mitte at z16, tilted (7 tiles, M1 Max, 2026-12-13): 71 ms to read
+and upload the base alone, 319 ms with the add-on (907 246 triangles instead of 451 049 – terrain and LoD2
+buildings). Checked visually against the full set of 0.2.1 (screenshots below, "Split maps for Germany").
+
+**Brandenburg test** (2026-12-13, M1 Max, `brandenburg-latest.osm.pbf`, buildings for 13.3–13.45° E,
+52.48–52.55° N, LoD2 of Berlin): base with `--water` 21 515 tiles, 228.7 MB, 66 s, peak footprint 855 MB; add-on
+with DGM200 and LoD2 34 432 tiles, 137.2 MB, 75 s (641 813 LoD2 buildings replacing 42 386 OSM ones).
 
 ## Serving tile sets (0.2.1)
 
@@ -1054,10 +1165,23 @@ target/release/birdokulo-map-prep serve --archive de.bmap --raster
   are placed per tile, so a label at a tile's edge can be cut or appear in one tile only (OPEN: metatiles, several
   tiles drawn at once). Images are cached in memory (`--raster-cache-mb`, default 256), keyed by the set's tag.
 - **Without a GPU** the server takes wgpu's fallback adapter (`force_fallback_adapter`): a software rasteriser such
-  as lavapipe (Vulkan) or llvmpipe (GL) on Linux, WARP on Windows; `--raster-software` forces it. Tested only on
-  macOS with Metal (M1 Max): there wgpu has no fallback adapter, and `--raster-software` fails with "metal had no
-  fallback adapters". Linux with lavapipe, render times on a CPU, and whether the release's static musl builds can
-  load a Vulkan driver at all, are OPEN – the feature is off in the release builds for now.
+  as lavapipe (Vulkan) or llvmpipe (GL) on Linux, WARP on Windows; `--raster-software` forces it. On a Linux server
+  without a GPU install Mesa's Vulkan drivers (Debian/Ubuntu: `mesa-vulkan-drivers`): lavapipe is then the only
+  Vulkan device, and the server finds it either way. The log names the adapter (`raster images: drawn on …`).
+  On macOS with Metal (M1 Max) there is no fallback adapter: `--raster-software` fails with "metal had no fallback
+  adapters" (checked 2026-12-13).
+- **Checked in CI (0.2.2):** the job *headless drawing (lavapipe)* in `map.yml` runs `scripts/raster-check.sh`:
+  `serve --raster` on Ubuntu with lavapipe, once as found and once with `--raster-software`; each must name its
+  adapter and answer a 256- and a 512-pixel PNG tile and a `static` image of the synthetic town (PNG signature,
+  more than 2 000 bytes). Locally (macOS, Metal) the script passes for the first run and fails, as expected, for
+  the second; **whether lavapipe passes is proven only by the first CI run (OPEN until then)**, as are render
+  times on a CPU.
+- **Release programs (0.2.2):** `birdokulo-map-prep` is built with the feature on macOS (arm64) and Windows (x64),
+  where the GPU drivers are part of the system (`binaries.yml`). The Linux programs stay without it: they are static
+  musl builds, and wgpu loads the Vulkan or GL driver at run time with `dlopen` – a static musl program cannot load
+  the system's shared (glibc) driver libraries, so the feature could not draw there. On Linux build it from source
+  (`cargo build --release -p birdokulo-map-prep --features raster`, glibc). Whether the macOS and Windows builds
+  with the feature pass is proven by the first CI run (OPEN).
 - Render time per image, `Server-Timing` header (M1 Max, Metal, Germany set with LoD2 and terrain, machine shared
   with other jobs, load average 36–53; tile reading and PNG encoding included, 64 distinct tiles each): 256 px z9
   median 9.9 ms (p90 14.5), z13 12.3 ms (p90 16.3), z15 11.9 ms (p90 37.5); `@2x` z15 29.1 ms (p90 45.0), z16
@@ -1642,11 +1766,65 @@ are moved, not copied – that lowered the peak footprint by about 4 GB. RSS var
 the node positions and labels are read (about 13 GB sampled) and when z14 is written (11–14 GB) – all lines,
 areas and labels of Germany are in memory together then; the building bands stay at 5–7 GB.
 
-**8 GB is not reached (OPEN).** More `--building-bands` lower only the building stage, which is below 8 GB already.
+**8 GB is not reached (OPEN; 0.2.2: see "Split maps for Germany").** More `--building-bands` lower only the building stage, which is below 8 GB already.
 What would: writing z14 (and z13) in column strips instead of all pieces at once, and keeping way node lists on
 disk between passes (both in `crates/birdokulo-map-prep`, not done). The tile set itself is unchanged by this:
 `.local/data/map/de-2d` and `de-2d.bmap` beside the repository. The 3D variant (b) was not built again; its last
 measurement is above (1 931 s, 16.7 GB, 11.15 GB).
+
+### Split maps for Germany (2026-12-13)
+
+Base and 3D add-on (see "Split maps: base and 3D add-on") from `germany-latest.osm.pbf` (data of 2026-12-09), M1 Max,
+`/usr/bin/time -l` (peak memory footprint; RSS sampled every 2 s besides). Base: `build --buildings
+--building-bands 16 --water water`; the rows show the memory work of 0.2.2 step by step (same output each time:
+257 286 tiles, 7 599.8 MB).
+
+| Base run | Time | Peak RSS | Peak footprint |
+|---|---|---|---|
+| 0.2.1 code with `--water` | 1 284 s | 13.6 GB | 13.9 GB |
+| packed points, column strips, compact way node lists | 823 s | 10.7 GB | 9.8 GB |
+| node id list allocated once | 689 s | 11.0 GB | 9.0 GB |
+| line joining streamed, `--strips 16` (a map of lists for the ends) | 825 s | 11.8 GB | 11.6 GB |
+| **final:** compact node ids, one buffer for the ways' node lists, sorted end list | 1 407 s (beside the add-on build) | 9.4 GB | **8.8 GB** |
+
+The final base: `pack` 7 605.0 MB in 30 s (`.local/data/map/de-0.2.2-base.bmap` beside the repository).
+Reading takes 82–118 s; the peak is at its end, while the lines and areas are resolved: the node positions
+(187 M, 8 bytes each), the node ids (4 bytes each) and the features built from them (about 3.1 GB) are in memory
+together. Writing z0–z14 stays below 6.5 GB RSS (strips), the building bands below 7.7 GB. The footprint varies between runs by
+1–2 GB (the fourth row; macOS keeps freed pages while there is no pressure), so single runs are a rough guide.
+Reading alone (`--max-zoom 10`): 10.3 GB before the last three steps, 9.4 GB with compact node ids, 9.2 GB with
+point lists allocated at their size, 8.9 GB with one buffer for the node lists.
+
+**8 GB is not reached for the base (OPEN):** 8.8 GB (8.2 GiB). What would get there: keeping the house numbers and
+named lines of the way pass in buffers too (20.9 M house numbers), resolving areas and lines in batches and freeing
+each batch's node lists, or writing the node positions to a file and mapping it (`mmap` needs `unsafe`, not allowed
+outside `-map-ffi`).
+
+**3D add-on:** `build --addon-of de-0.2.2-base --terrain dgm200_utm32s.tif --buildings --lod2 <state>=… ` for the
+14 states with LoD2 here (bb, be, bw, by, hb, he, hh, mv, ni, nw, rp, sh, sn, st), DGM200. With
+`--building-bands 32` a band holds about 2 M LoD2 buildings and the RSS reached 26 GB (run stopped after 14 bands);
+the LoD2 models, not OSM, set the memory of the add-on. With `--building-bands 128` (2026-12-13, beside other builds for its first 25 minutes): 6 212 s (user 34 229 s),
+peak RSS 19.8 GB, **peak footprint 16.8 GB**; 210 031 tiles, 7 951.9 MB (`pack` 7 956.1 MB in 15 s,
+`.local/data/map/de-0.2.2-3d.bmap`); 54.9 M LoD2 buildings replacing 34.2 M OSM ones, 60.5 M drawn, 2 772 tiles over
+budget (the full build of 0.2, `de`: 54.9 M, 34.2 M, 60.5 M, 4 240 over budget). The RSS rises by 10–15 GB while a band's LoD2 documents
+are read (about 2 000 per band, several MB of CityGML each) and falls again band by band. This run used the code
+before the last change, which keeps a LoD2 model's surfaces in one 32-bit block: measured on all of
+Nordrhein-Westfalen in one band (11.9 M LoD2 buildings) that lowers the peak footprint from 39.3 to 28.1 GB; the
+Germany add-on with it is not measured again (OPEN). **8 GB is not reached for the add-on (OPEN):** next steps are
+reading a band's documents in smaller groups and keeping only the parsed models (the text of a document is
+freed, but the allocator keeps the room), and bands by the LoD2 documents' density rather than OSM nodes.
+
+**Snapshots** (`.local/data/map/screenshots/2026-12-13-0.2.2-*`, cigno, 1200 × 800): the base alone, base with
+add-on, and the full set of 0.2 (`de`) at Berlin-Mitte z14 flat, Berlin-Mitte z16 tilted (55°), München z16 tilted,
+and the Alps near Garmisch z11 tilted (60°). Base with add-on and the full set look the same – buildings, roofs,
+terrain and the draped roads and areas; the differences are labels (the extract is newer than the full set's and
+placement differs slightly). Triangles drawn, base + add-on / full set: Berlin tilted 905 625 / 905 609, München
+1 401 064 / 1 400 868, Berlin flat 286 607 / 286 761, Alps 137 271 / 137 278. Tiles read, merged and uploaded:
+202 / 223 ms, 310 / 337 ms, 576 / 725 ms, 66 / 26 ms. The base alone (flat, OSM buildings): Berlin tilted 450 958
+triangles in 73 ms.
+
+**Noticed (OPEN):** `--buildings-bbox` limits the OSM buildings, not the LoD2 models – an add-on built for a box with
+`--lod2 nw=…` holds all of Nordrhein-Westfalen's LoD2 buildings.
 
 ## OPEN / next
 
@@ -1669,8 +1847,9 @@ measurement is above (1 931 s, 16.7 GB, 11.15 GB).
   labels in and out instead of switching; text along a line is sampled at fractional positions (slightly softer
   than straight text); more kinds of points of interest (format 8 added food, cafés, shops, hotels, culture,
   sights, universities, sport, police) and choice of layers in the demos' UI (today `?labels=` and `BIRDOKULO_DEMO_LABELS`).
-- **Sea:** only the coastline is drawn today; land/water polygons for the sea (coastline assembly) are missing, and
-  the maritime boundary is skipped.
+- **Sea:** since 0.2.2 from water polygons (`--water`) or the coastline assembly; the maritime boundary is
+  skipped. **Neighbour data (OPEN):** the neighbours' land around Germany needs their extracts as `--context`
+  (not downloaded; memory and time with them not measured).
 - **Packaging:** the macOS app reads the archive from disk (since 2026-12-11); a file picker to choose another
   archive (with a security-scoped bookmark instead of the build-time read exception), a proper app name and icon, and
   notarisation for other Macs are OPEN. The Germany set with LoD2 and terrain is 12.7 GB – too large to ship whole: a download by
@@ -1692,7 +1871,7 @@ measurement is above (1 931 s, 16.7 GB, 11.15 GB).
   example is not run there).
 - **Raster fallback:** none in the engine (see "When the GPU cannot draw"); whether to offer prepared raster tiles
   for devices without a usable GPU is OPEN.
-- **Memory of the preparation** (19.2 GB peak RSS for Germany with all LoD2 and terrain, 35 min; 6.8 GB with OSM buildings
+- **Memory of the preparation** (0.2.2: base 8.8 GB peak footprint, see "Split maps for Germany"; before: 19.2 GB peak RSS for Germany with all LoD2 and terrain, 35 min; 6.8 GB with OSM buildings
   only – fits a 16 GB runner, not an 8 GB one) and incremental updates (OSM diffs).
 - **Dependency age:** one exception to the 14-day rule: `pin-project-lite` 0.2.19 (2026-12-02, via
   `futures-util` ← `js-sys` ← wgpu), because 0.2.16–0.2.18 are yanked. Re-run `check-age.py` after 2026-12-16.

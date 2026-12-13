@@ -6,6 +6,7 @@
 //! ([`Map::tile_loaded`], [`Map::tile_missing`]). Input arrives as pan and zoom calls; [`Map::render`] draws into
 //! any texture view of the format the map was created with.
 
+pub mod addons;
 mod edges;
 mod error;
 mod gpu;
@@ -382,6 +383,8 @@ pub struct Map {
     /// how many, and the milliseconds label placement took with the test.
     occlusion: bool,
     occlusion_stats: (u32, f64),
+    /// 3D add-ons laid over the tiles, and tiles waiting for theirs (`addons`, 0.2.2).
+    addons: addons::Addons,
 }
 
 impl std::fmt::Debug for Map {
@@ -476,6 +479,7 @@ impl Map {
             device_fault,
             occlusion: true,
             occlusion_stats: (0, 0.0),
+            addons: addons::Addons::default(),
         }
     }
 
@@ -898,6 +902,7 @@ impl Map {
                 }
                 e.insert(Slot::Requested);
                 self.in_flight += 1;
+                self.addons.requested(id);
                 out.push(id);
             }
         }
@@ -906,7 +911,7 @@ impl Map {
 
     /// Whether tiles are still being fetched.
     pub fn loading(&self) -> bool {
-        self.in_flight > 0
+        self.in_flight > 0 || self.addons.loading()
     }
 
     fn settle(&mut self, id: TileId) {
@@ -918,6 +923,14 @@ impl Map {
     /// A fetched tile. Bytes that are not a valid tile count as missing; the error says why.
     pub fn tile_loaded(&mut self, id: TileId, bytes: &[u8]) -> Result<(), format::Error> {
         self.settle(id);
+        if self.addons.base_arrived(id, Some(bytes)) {
+            return self.finish_addon_tile(id);
+        }
+        self.install(id, bytes)
+    }
+
+    /// Uploads a tile (compressed or raw); bytes that are not a valid tile leave it empty.
+    fn install(&mut self, id: TileId, bytes: &[u8]) -> Result<(), format::Error> {
         let bytes = match format::decompress(bytes) {
             Ok(bytes) => bytes,
             Err(e) => {
@@ -943,6 +956,10 @@ impl Map {
     /// A tile that does not exist (nothing there) or could not be fetched.
     pub fn tile_missing(&mut self, id: TileId) {
         self.settle(id);
+        if self.addons.base_arrived(id, None) {
+            let _ = self.finish_addon_tile(id);
+            return;
+        }
         self.tiles.insert(id, Slot::Empty);
         self.dirty = true;
     }

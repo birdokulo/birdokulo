@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 use birdokulo_map_format::{Class, NO_COLOUR, lon_lat_to_world};
 use rayon::prelude::*;
 
-use crate::buildings::{Building, Kind, Surface, metres_per_world};
+use crate::buildings::{Building, Kind, SurfaceInfo, Surfaces, metres_per_world};
 use crate::geom::{P, ring_area};
 
 /// A LoD2 building and its footprint (world coordinates), which replaces OpenStreetMap buildings there.
@@ -460,7 +460,7 @@ fn model(building: &str, zone: u8) -> Option<Model> {
     };
     let centre = to_world(centre_utm[0], centre_utm[1]);
 
-    let mut surfaces = Vec::new();
+    let mut surfaces = Surfaces::default();
     for (roof, rings) in parts {
         let raw = newell(&rings[0]);
         let len = (raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2]).sqrt();
@@ -480,23 +480,25 @@ fn model(building: &str, zone: u8) -> Option<Model> {
         if (roof && normal[2] < 0.0) || (!roof && away < 0.0) {
             normal = normal.map(|v| -v);
         }
-        surfaces.push(Surface {
+        let first = surfaces.points.len() as u32;
+        surfaces.points.extend(points.iter().map(|p| {
+            let w = to_world(p[0], p[1]);
+            [(w[0] - centre[0]) as f32, (w[1] - centre[1]) as f32, (p[2] - base) as f32]
+        }));
+        surfaces.triangles.extend(triangles.iter().map(|i| first + i));
+        // y of the tiles points south.
+        surfaces.parts.push(SurfaceInfo {
             roof,
-            points: points
-                .iter()
-                .map(|p| {
-                    let w = to_world(p[0], p[1]);
-                    [w[0], w[1], p[2] - base]
-                })
-                .collect(),
-            triangles,
-            // y of the tiles points south.
             normal: [normal[0] as f32, -normal[1] as f32, normal[2] as f32],
+            first,
         });
     }
-    if surfaces.is_empty() {
+    if surfaces.parts.is_empty() {
         return None;
     }
+    surfaces.points.shrink_to_fit();
+    surfaces.triangles.shrink_to_fit();
+    surfaces.parts.shrink_to_fit();
     let footprint: Vec<P> = outline.iter().map(|p| to_world(p[0], p[1])).collect();
     let m = metres_per_world(centre[1]);
     let area = ring_area(&footprint).abs() * m * m;
@@ -601,11 +603,18 @@ mod tests {
 "#;
         let m = model(gml, 32).unwrap();
         let Kind::Mesh(surfaces) = &m.building.kind else { panic!() };
-        assert_eq!(surfaces.len(), 2);
-        let roof = surfaces.iter().find(|s| s.roof).unwrap();
-        assert!(roof.normal[2] > 0.99 && roof.points.iter().all(|p| (p[2] - 6.0).abs() < 1e-9));
+        assert_eq!(surfaces.parts.len(), 2);
+        let roof = surfaces.parts.iter().position(|s| s.roof).unwrap();
+        let (from, to) = (
+            surfaces.parts[roof].first as usize,
+            surfaces.parts.get(roof + 1).map_or(surfaces.points.len(), |n| n.first as usize),
+        );
+        assert!(
+            surfaces.parts[roof].normal[2] > 0.99
+                && surfaces.points[from..to].iter().all(|p| (p[2] - 6.0).abs() < 1e-5)
+        );
         // The wall on the south side faces south (+y in tile terms).
-        let wall = surfaces.iter().find(|s| !s.roof).unwrap();
+        let wall = surfaces.parts.iter().find(|s| !s.roof).unwrap();
         assert!(wall.normal[1] > 0.99, "{:?}", wall.normal);
         assert!((m.building.area - 100.0).abs() < 2.0, "{}", m.building.area);
     }

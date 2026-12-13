@@ -13,7 +13,7 @@ use birdokulo_map_format::{Class, PIPELINE, POWER_LINE, POWER_MINOR_LINE, line_m
 use osmpbf::{BlobDecode, BlobReader, Element, RelMemberType};
 use rayon::prelude::*;
 
-use crate::geom::{P, point_in_ring, ring_area};
+use crate::geom::{P, Packed, pack, point_in_ring, ring_area, unpack_all};
 use crate::labels::{self, Labels, NodeLabels, WayLabels};
 
 /// A line to draw.
@@ -25,7 +25,7 @@ pub struct LineFeature {
     pub min_zoom: u8,
     /// The highest (context extracts stop early).
     pub max_zoom: u8,
-    pub points: Vec<P>,
+    pub points: Vec<Packed>,
 }
 
 /// A polygon to fill: outer ring first, then its holes.
@@ -34,12 +34,15 @@ pub struct AreaFeature {
     pub class: Class,
     pub min_zoom: u8,
     pub max_zoom: u8,
-    pub rings: Vec<Vec<P>>,
+    pub rings: Vec<Vec<Packed>>,
+    /// Drawn however small its outer ring is at a zoom level: the sea from water polygons comes in cells of 1°,
+    /// which would vanish at low levels one by one.
+    pub keep_small: bool,
 }
 
 impl AreaFeature {
-    pub fn new(class: Class, rings: Vec<Vec<P>>) -> AreaFeature {
-        AreaFeature { class, min_zoom: class.min_zoom(), max_zoom: class.max_zoom(), rings }
+    pub fn new(class: Class, rings: Vec<Vec<Packed>>) -> AreaFeature {
+        AreaFeature { class, min_zoom: class.min_zoom(), max_zoom: class.max_zoom(), rings, keep_small: false }
     }
 }
 
@@ -225,8 +228,9 @@ type Members = Vec<(i64, bool)>;
 
 #[derive(Debug, Default)]
 struct Pass1 {
-    /// Tagged ways: id, class (a fill class when an area), is area, minimum zoom, node ids.
-    ways: Vec<(i64, u8, bool, u8, Vec<i64>)>,
+    /// Tagged ways: id, class (a fill class when an area), is area, minimum zoom, node ids (in `way_refs`).
+    ways: Vec<(i64, u8, bool, u8, Span)>,
+    way_refs: RefArena,
     /// Multipolygon relations: id, class, (way id, is outer).
     multipolygons: Vec<(i64, Class, Members)>,
     /// Administrative boundaries: way id, class.
@@ -298,7 +302,13 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
                             && let Some(class) = area_class(&tags)
                         {
                             if keep(class as u8) {
-                                out.ways.push((way.id(), class as u8, true, class.min_zoom(), refs));
+                                out.ways.push((
+                                    way.id(),
+                                    class as u8,
+                                    true,
+                                    class.min_zoom(),
+                                    out.way_refs.push(&refs),
+                                ));
                             }
                         } else if let Some(class) = line_class(&tags, opts.utilities)
                             && keep(class)
@@ -306,7 +316,7 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
                             let link = tags.get("highway").is_some_and(|h| h.ends_with("_link"));
                             let zoom = line_min_zoom(class).unwrap_or(14);
                             let min_zoom = if link { zoom.max(11) } else { zoom };
-                            out.ways.push((way.id(), class, false, min_zoom, refs));
+                            out.ways.push((way.id(), class, false, min_zoom, out.way_refs.push(&refs)));
                         }
                     }
                     Element::Relation(rel) => {
@@ -354,7 +364,10 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
             out
         })
         .reduce(Pass1::default, |mut a, mut b| {
-            a.ways.append(&mut b.ways);
+            let offset = a.way_refs.append(&mut b.way_refs);
+            a.ways.extend(
+                b.ways.drain(..).map(|(id, c, area, z, s)| (id, c, area, z, Span { start: s.start + offset, ..s })),
+            );
             a.multipolygons.append(&mut b.multipolygons);
             a.boundaries.append(&mut b.boundaries);
             a.labels.append(&mut b.labels);
@@ -409,15 +422,21 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
 
     // Pass 3: nodes.
     let t = Instant::now();
-    let mut ids: Vec<i64> = pass1
-        .ways
-        .iter()
-        .flat_map(|(_, _, _, _, refs)| refs.iter().copied())
-        .chain(members.iter().flat_map(|(_, _, refs)| refs.iter().copied()))
-        .chain(pass1.labels.node_ids())
-        .collect();
+    // Counted first and allocated once: collected straight from the iterator, the list (hundreds of millions of
+    // ids for Germany, duplicates included) would grow by doubling, with old and new block alive at each step.
+    let all_ids = || {
+        pass1
+            .ways
+            .iter()
+            .flat_map(|(_, _, _, _, span)| pass1.way_refs.iter(*span))
+            .chain(members.iter().flat_map(|(_, _, refs)| refs.iter().copied()))
+            .chain(pass1.labels.node_ids())
+    };
+    let mut ids: Vec<i64> = Vec::with_capacity(all_ids().count());
+    ids.extend(all_ids());
     ids.par_sort_unstable();
     ids.dedup();
+    let ids = NodeIds::new(ids);
     // Positions as fixed-point world coordinates (2³² across the world, about 1 cm), written in place from the
     // parallel blocks: no list of (index, position) pairs in between, half the memory of f64 pairs.
     let coords: Vec<AtomicU64> = (0..ids.len()).map(|_| AtomicU64::new(MISSING)).collect();
@@ -431,7 +450,7 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
                     let (x, y) = lon_lat_to_world(lon, lat);
                     [x, y]
                 };
-                if let Ok(i) = ids.binary_search(&id) {
+                if let Some(i) = ids.find(id) {
                     coords[i].store(pack(point()), Ordering::Relaxed);
                 }
                 if context.is_some_and(|ids| Ids::has(&ids.nodes, id)) {
@@ -483,11 +502,16 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
     // Resolve geometry.
     let t = Instant::now();
     let mut data_ids = None;
-    let resolve = |refs: &[i64]| -> Option<Vec<P>> {
-        refs.iter()
-            .map(|id| ids.binary_search(id).ok().map(|i| coords[i]).filter(|c| *c != MISSING).map(unpack))
-            .collect()
+    let resolve_packed = |refs: &[i64]| -> Option<Vec<Packed>> {
+        // Allocated at its final size: collected from an iterator of options, the list would grow by doubling and
+        // keep up to twice the room it needs (hundreds of millions of points for Germany).
+        let mut points = Vec::with_capacity(refs.len());
+        for id in refs {
+            points.push(ids.find(*id).map(|i| coords[i]).filter(|c| *c != MISSING)?);
+        }
+        Some(points)
     };
+    let resolve = |refs: &[i64]| -> Option<Vec<P>> { resolve_packed(refs).map(|p| unpack_all(&p)) };
     let max_zoom = |class_max: u8| context_zoom.map_or(class_max, |z| z.min(class_max));
     if opts.keep_ids {
         let mut kept = Ids {
@@ -502,19 +526,20 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
         data_ids = Some(kept);
     }
     let mut data = Data { places, ids: data_ids, ..Data::default() };
-    let mut lines: Vec<(u8, u8, Vec<i64>)> = Vec::new();
+    let mut lines: Vec<(u8, u8, Span)> = Vec::new();
+    let mut way_refs = std::mem::take(&mut pass1.way_refs);
     // Taken, not cloned: the node lists of all ways are one of the largest blocks.
     for (id, class, is_area, min_zoom, refs) in std::mem::take(&mut pass1.ways) {
         if is_area {
             let class = Class::from_u8(class).expect("a fill class");
-            if let Some(points) = resolve(&refs) {
+            if let Some(points) = resolve_packed(&way_refs.to_vec(refs)) {
                 let mut area = AreaFeature::new(class, vec![points]);
                 area.max_zoom = max_zoom(area.max_zoom);
                 data.areas.push(area);
             }
         } else {
             if class == Class::Coastline as u8
-                && let Some(points) = resolve(&refs)
+                && let Some(points) = resolve(&way_refs.to_vec(refs))
             {
                 data.coast.push((id, points));
             }
@@ -537,26 +562,33 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
         if let Some((false, refs)) = member_refs.get(id)
             && (context.is_none() || context_class(*class as u8))
         {
-            lines.push((*class as u8, class.min_zoom(), (*refs).clone()));
+            lines.push((*class as u8, class.min_zoom(), way_refs.push(refs)));
         }
     }
     // Join lines of the same class and minimum zoom that share an end node: fewer, longer lines simplify better
     // and need fewer vertices (OSM splits roads at every bridge, speed limit or lane change).
     let before = lines.len();
-    let mut groups: HashMap<(u8, u8), Vec<Vec<i64>>> = HashMap::new();
-    for (class, min_zoom, refs) in lines {
-        groups.entry((class, min_zoom)).or_default().push(refs);
+    let mut groups: HashMap<(u8, u8), Vec<Span>> = HashMap::new();
+    for (class, min_zoom, span) in lines {
+        groups.entry((class, min_zoom)).or_default().push(span);
     }
     let merged: Vec<LineFeature> = groups
         .into_par_iter()
         .flat_map_iter(|((class, min_zoom), ways)| {
-            merge_lines(ways)
-                .into_iter()
-                .filter_map(|refs| resolve(&refs))
-                .map(move |points| LineFeature { class, min_zoom, max_zoom: max_zoom(u8::MAX), points })
-                .collect::<Vec<_>>()
+            let mut out = Vec::new();
+            merge_lines_by(
+                &ways,
+                |span| way_refs.to_vec(*span),
+                |refs| {
+                    if let Some(points) = resolve_packed(&refs) {
+                        out.push(LineFeature { class, min_zoom, max_zoom: max_zoom(u8::MAX), points });
+                    }
+                },
+            );
+            out
         })
         .collect();
+    drop(way_refs);
     eprintln!("merged {before} ways into {} lines", merged.len());
     data.lines = merged;
     let areas: Vec<AreaFeature> = pass1
@@ -572,6 +604,7 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
             };
             let outers: Vec<Vec<P>> = assemble(ways(true)).iter().filter_map(|r| resolve(r)).collect();
             let inners: Vec<Vec<P>> = assemble(ways(false)).iter().filter_map(|r| resolve(r)).collect();
+            let pack_ring = |r: Vec<P>| -> Vec<Packed> { r.iter().map(|p| pack(*p)).collect() };
             let mut polygons: Vec<Vec<Vec<P>>> = outers.into_iter().map(|o| vec![o]).collect();
             // Smallest outers first, so a hole goes to the smallest outer that contains it.
             polygons.sort_by(|a, b| ring_area(&a[0]).abs().total_cmp(&ring_area(&b[0]).abs()));
@@ -582,8 +615,8 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
             }
             polygons
                 .into_iter()
-                .map(|rings| {
-                    let mut area = AreaFeature::new(*class, rings);
+                .map(|rings: Vec<Vec<P>>| {
+                    let mut area = AreaFeature::new(*class, rings.into_iter().map(pack_ring).collect());
                     area.max_zoom = max_zoom(area.max_zoom);
                     area
                 })
@@ -601,43 +634,193 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
     Ok(data)
 }
 
+/// Node ids of a way, compact: zig-zag varints of the differences between neighbours (consecutive nodes of a way
+/// mostly have close ids: about 3 bytes each instead of 8).
+#[derive(Debug, Default)]
+pub struct Refs(Box<[u8]>);
+
+/// Appends node ids to `out` as zig-zag varints of their differences.
+fn encode_refs(ids: &[i64], out: &mut Vec<u8>) {
+    let mut last = 0i64;
+    for id in ids {
+        let d = id.wrapping_sub(last);
+        let mut z = ((d << 1) ^ (d >> 63)) as u64;
+        while z >= 0x80 {
+            out.push((z as u8) | 0x80);
+            z >>= 7;
+        }
+        out.push(z as u8);
+        last = *id;
+    }
+}
+
+/// The node ids of bytes written by [`encode_refs`].
+fn decode_refs(bytes: &[u8]) -> impl Iterator<Item = i64> + '_ {
+    let mut at = 0;
+    let mut last = 0i64;
+    std::iter::from_fn(move || {
+        if at >= bytes.len() {
+            return None;
+        }
+        let (mut z, mut shift) = (0u64, 0);
+        while at < bytes.len() {
+            let b = bytes[at];
+            at += 1;
+            z |= ((b & 0x7f) as u64) << shift;
+            shift += 7;
+            if b < 0x80 || shift >= 64 {
+                break;
+            }
+        }
+        last = last.wrapping_add(((z >> 1) as i64) ^ -((z & 1) as i64));
+        Some(last)
+    })
+}
+
+fn decode_refs_vec(bytes: &[u8]) -> Vec<i64> {
+    // At least one byte an id: room enough without growing.
+    let mut ids = Vec::with_capacity(bytes.len());
+    ids.extend(decode_refs(bytes));
+    ids
+}
+
+impl Refs {
+    pub fn new(ids: &[i64]) -> Refs {
+        let mut out = Vec::with_capacity(ids.len() * 3);
+        encode_refs(ids, &mut out);
+        Refs(out.into_boxed_slice())
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = i64> + '_ {
+        decode_refs(&self.0)
+    }
+
+    pub fn to_vec(&self) -> Vec<i64> {
+        decode_refs_vec(&self.0)
+    }
+}
+
+/// The node lists of many ways in one buffer (compact as [`Refs`]): no allocation of its own per way, and given
+/// back to the system in one piece – millions of small blocks, once freed, stay with the allocator.
+#[derive(Debug, Default)]
+pub struct RefArena(Vec<u8>);
+
+/// Where a way's node list lies in a [`RefArena`].
+#[derive(Clone, Copy, Debug)]
+pub struct Span {
+    start: u64,
+    len: u32,
+}
+
+impl RefArena {
+    fn push(&mut self, ids: &[i64]) -> Span {
+        let start = self.0.len();
+        encode_refs(ids, &mut self.0);
+        Span { start: start as u64, len: (self.0.len() - start) as u32 }
+    }
+
+    fn bytes(&self, span: Span) -> &[u8] {
+        &self.0[span.start as usize..span.start as usize + span.len as usize]
+    }
+
+    fn iter(&self, span: Span) -> impl Iterator<Item = i64> + '_ {
+        decode_refs(self.bytes(span))
+    }
+
+    fn to_vec(&self, span: Span) -> Vec<i64> {
+        decode_refs_vec(self.bytes(span))
+    }
+
+    /// Appends another arena; its spans move by the returned offset.
+    fn append(&mut self, other: &mut RefArena) -> u64 {
+        let offset = self.0.len() as u64;
+        self.0.append(&mut other.0);
+        offset
+    }
+}
+
+/// Sorted, distinct node ids in half the memory: the low 32 bits of each, and where each value of the high bits
+/// starts (OSM node ids are below 2³⁶ today – a handful of runs).
+pub struct NodeIds {
+    /// (high bits, index of the first id with them), ascending.
+    runs: Vec<(i64, usize)>,
+    low: Vec<u32>,
+}
+
+impl NodeIds {
+    /// From sorted, distinct ids.
+    pub fn new(ids: Vec<i64>) -> NodeIds {
+        let mut runs: Vec<(i64, usize)> = Vec::new();
+        let mut low = Vec::with_capacity(ids.len());
+        for (i, id) in ids.into_iter().enumerate() {
+            let high = id >> 32;
+            if runs.last().is_none_or(|r| r.0 != high) {
+                runs.push((high, i));
+            }
+            low.push(id as u32);
+        }
+        NodeIds { runs, low }
+    }
+
+    pub fn len(&self) -> usize {
+        self.low.len()
+    }
+
+    /// The index of `id`.
+    pub fn find(&self, id: i64) -> Option<usize> {
+        let high = id >> 32;
+        let r = self.runs.binary_search_by_key(&high, |r| r.0).ok()?;
+        let end = self.runs.get(r + 1).map_or(self.low.len(), |n| n.1);
+        let start = self.runs[r].1;
+        self.low[start..end].binary_search(&(id as u32)).ok().map(|i| start + i)
+    }
+}
+
 /// A node position not (yet) found.
 const MISSING: u64 = u64::MAX;
-const FIXED: f64 = 4_294_967_296.0;
-
-/// World coordinates as two 32-bit fixed-point numbers (the largest value is left for [`MISSING`]).
-fn pack(p: P) -> u64 {
-    let f = |v: f64| (v * FIXED).clamp(0.0, FIXED - 2.0) as u64;
-    f(p[0]) << 32 | f(p[1])
-}
-
-fn unpack(c: u64) -> P {
-    [(c >> 32) as f64 / FIXED, (c & 0xffff_ffff) as f64 / FIXED]
-}
 
 /// Joins ways (node id lists) that share an end node into longer lines, greedily.
-pub(crate) fn merge_lines(mut ways: Vec<Vec<i64>>) -> Vec<Vec<i64>> {
-    ways.retain(|w| w.len() >= 2);
-    let mut by_end: HashMap<i64, Vec<usize>> = HashMap::new();
-    for (i, w) in ways.iter().enumerate() {
-        by_end.entry(w[0]).or_default().push(i);
-        by_end.entry(*w.last().unwrap()).or_default().push(i);
-    }
-    let mut used = vec![false; ways.len()];
+#[cfg(test)]
+pub(crate) fn merge_lines(ways: Vec<Vec<i64>>) -> Vec<Vec<i64>> {
     let mut out = Vec::new();
+    merge_lines_by(&ways, |w| w.clone(), |line| out.push(line));
+    out
+}
+
+/// [`merge_lines`] over ways in any form (`nodes` gives a way's node ids), handing each joined line to `emit` as
+/// soon as it is complete – no list of all joined lines in between.
+pub(crate) fn merge_lines_by<W>(ways: &[W], nodes: impl Fn(&W) -> Vec<i64>, mut emit: impl FnMut(Vec<i64>)) {
+    let mut used = vec![false; ways.len()];
+    // End nodes with their way, sorted by node: 12 bytes an end (a map of lists took about 60 – for Germany's
+    // roads, all classes joined at once, that was gigabytes).
+    let mut ends: Vec<(i64, u32)> = Vec::with_capacity(ways.len() * 2);
+    for (i, w) in ways.iter().enumerate() {
+        let n = nodes(w);
+        if n.len() < 2 {
+            used[i] = true;
+            continue;
+        }
+        ends.push((n[0], i as u32));
+        ends.push((*n.last().unwrap(), i as u32));
+    }
+    ends.sort_unstable();
+    let unused_at = |node: i64, used: &[bool]| -> Option<usize> {
+        let from = ends.partition_point(|e| e.0 < node);
+        ends[from..].iter().take_while(|e| e.0 == node).map(|e| e.1 as usize).find(|i| !used[*i])
+    };
     for start in 0..ways.len() {
         if used[start] {
             continue;
         }
         used[start] = true;
-        let mut line = ways[start].clone();
+        let mut line = nodes(&ways[start]);
         // Grow at the end, then turn around and grow at the other end.
         for _ in 0..2 {
             loop {
                 let end = *line.last().unwrap();
-                let Some(&next) = by_end.get(&end).and_then(|c| c.iter().find(|i| !used[**i])) else { break };
+                let Some(next) = unused_at(end, &used) else { break };
                 used[next] = true;
-                let w = &ways[next];
+                let w = nodes(&ways[next]);
                 if w[0] == end {
                     line.extend_from_slice(&w[1..]);
                 } else {
@@ -649,9 +832,8 @@ pub(crate) fn merge_lines(mut ways: Vec<Vec<i64>>) -> Vec<Vec<i64>> {
             }
             line.reverse();
         }
-        out.push(line);
+        emit(line);
     }
-    out
 }
 
 /// Joins ways (node id lists) into closed rings by their end nodes; open leftovers are dropped.
@@ -734,9 +916,30 @@ mod tests {
     }
 
     #[test]
+    fn compact_node_ids() {
+        let list = vec![-5, 1, 2, 1 << 32, (1 << 32) + 7, 3 << 33, i64::MAX];
+        let ids = NodeIds::new(list.clone());
+        assert_eq!(ids.len(), list.len());
+        for (i, id) in list.iter().enumerate() {
+            assert_eq!(ids.find(*id), Some(i));
+        }
+        for id in [0, 3, (1 << 32) + 1, 5 << 32, i64::MIN] {
+            assert_eq!(ids.find(id), None);
+        }
+    }
+
+    #[test]
+    fn compact_refs() {
+        let ids = vec![1, 2, 3, 1_000_000_000_000, 5, -7, i64::MAX, i64::MIN, 0];
+        assert_eq!(Refs::new(&ids).to_vec(), ids);
+        assert!(Refs::new(&[]).to_vec().is_empty());
+        assert_eq!(Refs::new(&[100, 101, 102, 99]).0.len(), 2 + 3);
+    }
+
+    #[test]
     fn fixed_point_positions() {
         let (x, y) = lon_lat_to_world(13.4, 52.52);
-        let p = unpack(pack([x, y]));
+        let p = crate::geom::unpack(pack([x, y]));
         assert!((p[0] - x).abs() < 1e-9 && (p[1] - y).abs() < 1e-9);
         assert_ne!(pack([1.0, 1.0]), MISSING);
     }

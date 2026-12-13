@@ -46,22 +46,30 @@ pub enum Kind {
     /// An OpenStreetMap footprint (outer ring, then holes; world coordinates) between two heights in metres.
     /// `guessed`: the height is a default by type, not from the tags.
     Extruded { rings: Vec<Vec<P>>, height: f32, min_height: f32, guessed: bool, form: Form },
-    /// Triangulated surfaces of a LoD2 model.
-    Mesh(Vec<Surface>),
+    /// The triangulated surfaces of a LoD2 model.
+    Mesh(Surfaces),
 }
 
-/// A planar surface of a LoD2 model, triangulated.
-#[derive(Debug)]
-pub struct Surface {
-    /// A roof surface (the client tells roofs from walls by the geometry; kept for checks).
-    #[allow(dead_code)]
-    pub roof: bool,
-    /// World x, y and metres above the building's ground.
-    pub points: Vec<[f64; 3]>,
+/// The planar surfaces of a LoD2 model, triangulated, in one block (a band of Germany holds half a million models:
+/// one allocation per surface and 64-bit coordinates took gigabytes).
+#[derive(Debug, Default)]
+pub struct Surfaces {
+    /// World x, y relative to the building's centre, and metres above its ground.
+    pub points: Vec<[f32; 3]>,
+    /// Indices into `points`, three per triangle.
     pub triangles: Vec<u32>,
-    /// Unit normal: x east, y south, z up (only for orienting the surface; the client shades by the geometry).
+    /// Per surface: whether a roof, its unit normal (x east, y south, z up) and its first point – only for checks
+    /// (the client tells roofs from walls and shades by the geometry).
     #[allow(dead_code)]
+    pub parts: Vec<SurfaceInfo>,
+}
+
+#[derive(Debug)]
+#[allow(dead_code)]
+pub struct SurfaceInfo {
+    pub roof: bool,
     pub normal: [f32; 3],
+    pub first: u32,
 }
 
 /// Metres per world unit at a world y (Web Mercator scale).
@@ -830,7 +838,7 @@ pub struct Footprint {
 impl Footprint {
     pub fn of(m: &crate::lod2::Model) -> Footprint {
         let height = match &m.building.kind {
-            Kind::Mesh(surfaces) => surfaces.iter().flat_map(|s| s.points.iter().map(|p| p[2])).fold(0.0, f64::max),
+            Kind::Mesh(surfaces) => surfaces.points.iter().map(|p| p[2] as f64).fold(0.0, f64::max),
             Kind::Extruded { height, .. } => *height as f64,
         };
         Footprint { ring: m.footprint.clone(), area: m.building.area, height }
@@ -953,16 +961,16 @@ pub fn building_mesh(b: &Building, local: impl Fn(P) -> [f64; 2], unit: f64) -> 
             mesh(&rings, *height as f64, *min_height as f64, form, unit)
         }
         Kind::Mesh(surfaces) => {
-            let mut m = crate::roofs::Mesh::default();
-            for s in surfaces {
-                let base = m.points.len() as u32;
-                m.points.extend(s.points.iter().map(|p| {
-                    let q = local([p[0], p[1]]);
-                    [q[0], q[1], p[2]]
-                }));
-                m.triangles.extend(s.triangles.iter().map(|i| base + i));
-            }
-            m
+            let [cx, cy] = b.centre;
+            let points = surfaces
+                .points
+                .iter()
+                .map(|p| {
+                    let q = local([cx + p[0] as f64, cy + p[1] as f64]);
+                    [q[0], q[1], p[2] as f64]
+                })
+                .collect();
+            crate::roofs::Mesh { points, triangles: surfaces.triangles.clone() }
         }
     }
 }

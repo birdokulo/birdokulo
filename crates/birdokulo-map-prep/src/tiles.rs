@@ -11,7 +11,7 @@ use birdokulo_map_format::{Class, EXTENT, Icon, LINE_LABEL_BUFFER, Label, LineLa
 use rayon::prelude::*;
 
 use crate::geom::{
-    P, Q, Rect, clip_line, clip_ring, push_line, push_polygon, quantize, ring_area, simplify, split_on_terrain,
+    P, Q, Rect, clip_line, clip_ring, push_line, push_polygon, quantize, ring_area, simplify, unpack_all,
 };
 use crate::labels;
 use crate::osm::Data;
@@ -50,6 +50,8 @@ pub struct ZoomStats {
 struct Grid {
     z: u8,
     n: f64,
+    /// The columns (tile x, inclusive) of the strip being built.
+    cols: (u32, u32),
 }
 
 impl Grid {
@@ -69,13 +71,18 @@ impl Grid {
         Rect { x0: a.x0, y0: a.y0, x1: b.x1, y1: b.y1 }
     }
 
-    /// Tile range covering a rectangle (inclusive).
-    fn range(&self, r: Rect, buffer: f64) -> (u32, u32, u32, u32) {
+    /// Tile range covering a rectangle (inclusive), within the strip's columns; none outside them.
+    fn range(&self, r: Rect, buffer: f64) -> Option<(u32, u32, u32, u32)> {
         let b = buffer / EXTENT as f64;
         let max = self.n as i64 - 1;
         let t = |v: f64| ((v * self.n).floor() as i64).clamp(0, max) as u32;
         let (bx0, by0, bx1, by1) = (r.x0 - b / self.n, r.y0 - b / self.n, r.x1 + b / self.n, r.y1 + b / self.n);
-        (t(bx0), t(by0), t(bx1), t(by1))
+        let (x0, x1) = (t(bx0).max(self.cols.0), t(bx1).min(self.cols.1));
+        (x0 <= x1).then_some((x0, t(by0), x1, t(by1)))
+    }
+
+    fn in_strip(&self, x: u32) -> bool {
+        (self.cols.0..=self.cols.1).contains(&x)
     }
 
     fn local(&self, x: u32, y: u32, points: &[P]) -> Vec<Q> {
@@ -146,7 +153,7 @@ fn halves(x0: u32, y0: u32, x1: u32, y1: u32) -> [Range4; 2] {
 /// [`LINE_LABEL_BUFFER`] (the client places a name only where its middle lies in the tile).
 fn split_line_label(g: &Grid, l: &crate::labels::LineLabel, points: &[P], min_length: f64, out: &mut Vec<Piece>) {
     let buffer = LINE_LABEL_BUFFER as f64;
-    let (x0, y0, x1, y1) = g.range(Rect::bbox(points), buffer);
+    let Some((x0, y0, x1, y1)) = g.range(Rect::bbox(points), buffer) else { return };
     for x in x0..=x1 {
         for y in y0..=y1 {
             for piece in clip_line(points, g.tile_rect(x, y, buffer)) {
@@ -185,6 +192,10 @@ fn point_piece(g: &Grid, point: P, class: Class, icon: Icon, min_zoom: u8, rank:
 /// Builds all tiles of one zoom level and writes them below `out`. With `terrain`, every tile gets its terrain grid
 /// (tiles inside `bounds` that hold nothing else are written for their terrain alone) and its fills and lines are
 /// cut along the grid.
+///
+/// The level is built in `strips` strips of columns across `bounds`, one after the other: the pieces of one strip
+/// are in memory at a time (features reaching into several strips are cut once per strip).
+#[allow(clippy::too_many_arguments)]
 pub fn build_zoom(
     data: &Data,
     z: u8,
@@ -192,9 +203,44 @@ pub fn build_zoom(
     out: &Path,
     terrain: Option<&Terrain>,
     bounds: Rect,
+    strips: u32,
 ) -> Result<ZoomStats> {
     let t = Instant::now();
-    let g = Grid { z, n: (1u64 << z) as f64 };
+    let n = (1u64 << z) as f64;
+    let max = (1u64 << z) as i64 - 1;
+    let col = |v: f64| ((v * n).floor() as i64).clamp(0, max) as u32;
+    let (first, last) = (col(bounds.x0), col(bounds.x1));
+    let strips = strips.clamp(1, last - first + 1);
+    let width = (last - first + 1).div_ceil(strips);
+    let mut stats = ZoomStats { z, ..ZoomStats::default() };
+    for k in 0..strips {
+        // The first strip reaches to the left edge of the world and the last to the right one, so nothing outside
+        // the bounds is lost.
+        let from = if k == 0 { 0 } else { first + k * width };
+        let to = if k + 1 == strips { max as u32 } else { (first + (k + 1) * width - 1).min(max as u32) };
+        if from > to {
+            continue;
+        }
+        let s = build_strip(data, z, max_zoom, out, terrain, bounds, (from, to))?;
+        stats.tiles += s.tiles;
+        stats.bytes += s.bytes;
+    }
+    stats.seconds = t.elapsed().as_secs_f64();
+    Ok(stats)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_strip(
+    data: &Data,
+    z: u8,
+    max_zoom: u8,
+    out: &Path,
+    terrain: Option<&Terrain>,
+    bounds: Rect,
+    cols: (u32, u32),
+) -> Result<ZoomStats> {
+    let t = Instant::now();
+    let g = Grid { z, n: (1u64 << z) as f64, cols };
     let units_per_world = g.n * EXTENT as f64;
     // Simplify to about half a pixel; at the highest level keep (almost) everything, it is overzoomed.
     let tolerance = if z == max_zoom { 1.0 } else { EXTENT as f64 / TILE_PIXELS * 0.5 } / units_per_world;
@@ -211,55 +257,63 @@ pub fn build_zoom(
         .filter(|f| f.min_zoom <= z && z <= f.max_zoom)
         .flat_map_iter(|f| {
             let mut out = Vec::new();
-            let b = Rect::bbox(&f.points);
+            let all = unpack_all(&f.points);
+            let b = Rect::bbox(&all);
             if (b.x1 - b.x0).max(b.y1 - b.y0) < min_length {
                 return out;
             }
-            let points = simplify(&f.points, tolerance);
-            if points.len() >= 2 {
-                let range = g.range(Rect::bbox(&points), LINE_BUFFER);
+            let points = simplify(&all, tolerance);
+            if points.len() >= 2
+                && let Some(range) = g.range(Rect::bbox(&points), LINE_BUFFER)
+            {
                 split_line(&g, &points, range, f.class, &mut out);
             }
             out
         })
         .chain(data.areas.par_iter().filter(|f| f.min_zoom <= z && z <= f.max_zoom).flat_map_iter(|f| {
             let mut out = Vec::new();
-            if ring_area(&f.rings[0]).abs() < min_area {
+            let all: Vec<Vec<P>> = f.rings.iter().map(|r| unpack_all(r)).collect();
+            if !f.keep_small && ring_area(&all[0]).abs() < min_area {
                 return out;
             }
-            let rings: Vec<Vec<P>> = f
-                .rings
+            let rings: Vec<Vec<P>> = all
                 .iter()
                 .enumerate()
                 .filter(|(i, r)| *i == 0 || ring_area(r).abs() >= min_area)
                 .map(|(_, r)| simplify(r, tolerance))
                 .filter(|r| r.len() >= 3)
                 .collect();
-            if rings.first().is_some_and(|r| r.len() >= 3) {
-                let range = g.range(Rect::bbox(&rings[0]), FILL_BUFFER);
+            if rings.first().is_some_and(|r| r.len() >= 3)
+                && let Some(range) = g.range(Rect::bbox(&rings[0]), FILL_BUFFER)
+            {
                 split_polygon(&g, &rings, range, f.class, &mut out);
             }
             out
         }))
-        .chain(data.places.par_iter().filter(|p| shown(p.class) && z <= p.max_zoom).map(|p| {
-            let (x, y) = ((p.point[0] * g.n).floor() as u32, (p.point[1] * g.n).floor() as u32);
-            let q = g.local(x, y, &[p.point])[0];
-            let label = Label {
-                x: q[0],
-                y: q[1],
-                class: p.class,
-                population: p.population,
-                icon: Icon::None,
-                min_zoom: 0,
-                name: p.name.clone(),
-            };
-            Piece { x, y, class: p.class as u8, geom: Geom::Label(label) }
-        }))
+        .chain(
+            data.places
+                .par_iter()
+                .filter(|p| shown(p.class) && z <= p.max_zoom && g.in_strip((p.point[0] * g.n).floor() as u32))
+                .map(|p| {
+                    let (x, y) = ((p.point[0] * g.n).floor() as u32, (p.point[1] * g.n).floor() as u32);
+                    let q = g.local(x, y, &[p.point])[0];
+                    let label = Label {
+                        x: q[0],
+                        y: q[1],
+                        class: p.class,
+                        population: p.population,
+                        icon: Icon::None,
+                        min_zoom: 0,
+                        name: p.name.clone(),
+                    };
+                    Piece { x, y, class: p.class as u8, geom: Geom::Label(label) }
+                }),
+        )
         .chain(
             data.labels
                 .points
                 .par_iter()
-                .filter(|p| label_in(p.min_zoom, z, max_zoom))
+                .filter(|p| label_in(p.min_zoom, z, max_zoom) && g.in_strip((p.point[0] * g.n).floor() as u32))
                 .map(|p| point_piece(&g, p.point, p.class, p.icon, p.min_zoom, p.rank, p.name.to_string())),
         )
         .chain(data.labels.lines.par_iter().filter(|l| label_in(l.min_zoom, z, max_zoom)).flat_map_iter(|l| {
@@ -287,6 +341,7 @@ pub fn build_zoom(
                 let p = n.point();
                 ((p[0] * g.n).floor() as u32, (p[1] * g.n).floor() as u32, i as u32)
             })
+            .filter(|(x, _, _)| g.in_strip(*x))
             .collect()
     } else {
         Vec::new()
@@ -313,7 +368,7 @@ pub fn build_zoom(
     if terrain.is_some() {
         // Tiles with nothing but terrain, so that the ground has no holes.
         let have: std::collections::HashSet<(u32, u32)> = groups.iter().map(|g| g.0).collect();
-        let (x0, y0, x1, y1) = g.range(bounds, 0.0);
+        let (x0, y0, x1, y1) = g.range(bounds, 0.0).unwrap_or((1, 0, 0, 0));
         for x in x0..=x1 {
             for y in y0..=y1 {
                 if !have.contains(&(x, y)) {
@@ -354,7 +409,7 @@ pub fn build_zoom(
             for p in group.iter() {
                 match &p.geom {
                     Geom::Line(q) if let Some((t, tol)) = on_terrain => {
-                        push_line(&mut tile, p.class, &split_on_terrain(q, t, tol))
+                        push_line(&mut tile, p.class, &birdokulo_map_format::drape::split_on_terrain(q, t, tol))
                     }
                     Geom::Line(q) => push_line(&mut tile, p.class, q),
                     Geom::Polygon(rings) => {

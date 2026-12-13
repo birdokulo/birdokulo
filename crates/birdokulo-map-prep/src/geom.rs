@@ -1,11 +1,33 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Geometry for tiling: simplification, clipping to rectangles, line meshes and triangulation.
 
-use std::collections::HashMap;
-
-use birdokulo_map_format::{Class, EXTRUDE_SCALE, FillVertex, LineVertex, TERRAIN_STEP, TerrainGrid, Tile};
+use birdokulo_map_format::{Class, EXTRUDE_SCALE, FillVertex, LineVertex, TerrainGrid, Tile};
 
 pub type P = [f64; 2];
+
+/// A point as two 32-bit fixed-point world coordinates (2³² across the world, about 1 cm): half the memory of a
+/// [`P`]; how lines and areas are kept between reading and tiling.
+pub type Packed = u64;
+
+const FIXED: f64 = 4_294_967_296.0;
+
+/// Packs a point (the largest value, `u64::MAX`, is never produced: it marks a node not found).
+pub fn pack(p: P) -> Packed {
+    let f = |v: f64| (v * FIXED).clamp(0.0, FIXED - 2.0) as u64;
+    f(p[0]) << 32 | f(p[1])
+}
+
+pub fn unpack(c: Packed) -> P {
+    [(c >> 32) as f64 / FIXED, (c & 0xffff_ffff) as f64 / FIXED]
+}
+
+pub fn unpack_all(points: &[Packed]) -> Vec<P> {
+    points.iter().map(|c| unpack(*c)).collect()
+}
+
+pub fn pack_all(points: &[P]) -> Vec<Packed> {
+    points.iter().map(|p| pack(*p)).collect()
+}
 
 /// Douglas–Peucker simplification (iterative, keeps first and last point).
 pub fn simplify(points: &[P], tolerance: f64) -> Vec<P> {
@@ -287,205 +309,8 @@ pub fn push_line(tile: &mut Tile, class: u8, pts: &[Q]) {
     }
 }
 
-/// Where a segment crosses an edge or a diagonal of the terrain grid (`TerrainGrid`), as fractions of its length.
-fn crossings(a: [f64; 2], b: [f64; 2]) -> Vec<f64> {
-    let s = TERRAIN_STEP as f64;
-    let mut ts: Vec<f64> = Vec::new();
-    // x = k·s, y = k·s and x − y = k·s.
-    for (va, vb) in [(a[0], b[0]), (a[1], b[1]), (a[0] - a[1], b[0] - b[1])] {
-        if (vb - va).abs() < 1e-9 {
-            continue;
-        }
-        let (lo, hi) = (va.min(vb), va.max(vb));
-        let mut k = (lo / s).floor() + 1.0;
-        while k * s < hi {
-            ts.push((k * s - va) / (vb - va));
-            k += 1.0;
-        }
-    }
-    ts.sort_by(f64::total_cmp);
-    ts
-}
-
-/// Adds points to a line where the terrain under it bends by more than `tolerance` metres away from the straight
-/// segment between its points (at the grid's edges and diagonals, the worst first), so that it follows the
-/// terrain.
-pub fn split_on_terrain(pts: &[Q], terrain: &TerrainGrid, tolerance: f64) -> Vec<Q> {
-    fn refine(a: [f64; 2], b: [f64; 2], t: &TerrainGrid, tolerance: f64, out: &mut Vec<Q>, depth: u32) {
-        let (ha, hb) = (t.at(a[0], a[1]), t.at(b[0], b[1]));
-        let worst = crossings(a, b)
-            .into_iter()
-            .map(|f| {
-                let p = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
-                ((t.at(p[0], p[1]) - (ha + (hb - ha) * f)).abs(), p)
-            })
-            .max_by(|x, y| x.0.total_cmp(&y.0));
-        if let Some((dev, p)) = worst
-            && dev > tolerance
-            && depth < 64
-        {
-            refine(a, p, t, tolerance, out, depth + 1);
-            let q = [p[0].round() as i16, p[1].round() as i16];
-            if out.last() != Some(&q) {
-                out.push(q);
-            }
-            refine(p, b, t, tolerance, out, depth + 1);
-        }
-    }
-    let f = |q: Q| [q[0] as f64, q[1] as f64];
-    let mut out: Vec<Q> = Vec::with_capacity(pts.len());
-    for w in pts.windows(2) {
-        if out.last() != Some(&w[0]) {
-            out.push(w[0]);
-        }
-        refine(f(w[0]), f(w[1]), terrain, tolerance, &mut out, 0);
-    }
-    if let Some(last) = pts.last()
-        && out.last() != Some(last)
-    {
-        out.push(*last);
-    }
-    out
-}
-
-/// How far (metres) the terrain under a triangle departs from the plane through the terrain at its corners: at
-/// the grid points inside it and where its edges cross the grid's edges and diagonals.
-fn departure(tri: &[[f64; 2]; 3], t: &TerrainGrid) -> f64 {
-    let h = tri.map(|p| t.at(p[0], p[1]));
-    let (p0, p1, p2) = (tri[0], tri[1], tri[2]);
-    let det = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
-    if det.abs() < 1e-9 {
-        return 0.0;
-    }
-    // Barycentric coordinates; the plane's height is their mix of the corner heights.
-    let plane = |p: [f64; 2]| -> Option<f64> {
-        let u = ((p[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p[1] - p0[1])) / det;
-        let v = ((p1[0] - p0[0]) * (p[1] - p0[1]) - (p[0] - p0[0]) * (p1[1] - p0[1])) / det;
-        (u >= -1e-9 && v >= -1e-9 && u + v <= 1.0 + 1e-9).then(|| h[0] + (h[1] - h[0]) * u + (h[2] - h[0]) * v)
-    };
-    let mut worst: f64 = 0.0;
-    let mut check = |p: [f64; 2]| {
-        if let Some(z) = plane(p) {
-            worst = worst.max((t.at(p[0], p[1]) - z).abs());
-        }
-    };
-    for k in 0..3 {
-        let (a, b) = (tri[k], tri[(k + 1) % 3]);
-        for f in crossings(a, b) {
-            check([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]);
-        }
-    }
-    let s = TERRAIN_STEP as f64;
-    let lo = |k: usize| (tri.iter().map(|p| p[k]).fold(f64::MAX, f64::min) / s).ceil() as i64;
-    let hi = |k: usize| (tri.iter().map(|p| p[k]).fold(f64::MIN, f64::max) / s).floor() as i64;
-    for j in lo(1)..=hi(1) {
-        for i in lo(0)..=hi(0) {
-            check([i as f64 * s, j as f64 * s]);
-        }
-    }
-    worst
-}
-
-/// Clips a convex polygon to the half-plane `n · p >= c`.
-fn clip_half(poly: &[[f64; 2]], n: [f64; 2], c: f64) -> Vec<[f64; 2]> {
-    let inside = |p: &[f64; 2]| n[0] * p[0] + n[1] * p[1] - c;
-    let mut out = Vec::with_capacity(poly.len() + 2);
-    for i in 0..poly.len() {
-        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
-        let (da, db) = (inside(&a), inside(&b));
-        if da >= 0.0 {
-            out.push(a);
-        }
-        if (da >= 0.0) != (db >= 0.0) {
-            let t = da / (da - db);
-            out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
-        }
-    }
-    out
-}
-
-/// Cuts triangles (tile units) into pieces under which the terrain departs from a plane by at most `tolerance`
-/// metres: a quadtree over the grid's cells, each block halved only where needed, down to the two triangles of a
-/// cell (where the terrain is exactly planar).
-fn triangles_on_terrain(
-    coords: &[[f64; 2]],
-    triangles: &[usize],
-    terrain: &TerrainGrid,
-    tolerance: f64,
-) -> (Vec<[f64; 2]>, Vec<usize>) {
-    struct Out {
-        points: Vec<[f64; 2]>,
-        triangles: Vec<usize>,
-        index: HashMap<[i16; 2], usize>,
-    }
-    impl Out {
-        fn id(&mut self, p: [f64; 2]) -> usize {
-            let q = [p[0].round() as i16, p[1].round() as i16];
-            *self.index.entry(q).or_insert_with(|| {
-                self.points.push([q[0] as f64, q[1] as f64]);
-                self.points.len() - 1
-            })
-        }
-        /// A convex polygon as a fan; triangles that collapse when rounded are left out.
-        fn fan(&mut self, poly: &[[f64; 2]]) {
-            let ids: Vec<usize> = poly.iter().map(|p| self.id(*p)).collect();
-            for k in 1..ids.len().saturating_sub(1) {
-                let (a, b, c) = (ids[0], ids[k], ids[k + 1]);
-                let (pa, pb, pc) = (self.points[a], self.points[b], self.points[c]);
-                let area = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pc[0] - pa[0]) * (pb[1] - pa[1]);
-                if a != b && b != c && a != c && area.abs() > 1e-9 {
-                    self.triangles.extend([a, b, c]);
-                }
-            }
-        }
-    }
-    /// A convex polygon inside the block of `size` cells at cell `(i, j)`.
-    fn piece(poly: &[[f64; 2]], (i, j, size): (i64, i64, i64), t: &TerrainGrid, tol: f64, out: &mut Out) {
-        if poly.len() < 3 {
-            return;
-        }
-        let flat = (1..poly.len() - 1).all(|k| departure(&[poly[0], poly[k], poly[k + 1]], t) <= tol);
-        if flat {
-            out.fan(poly);
-            return;
-        }
-        let s = TERRAIN_STEP as f64;
-        if size == 1 {
-            // One cell: its two triangles, above and below the diagonal.
-            let (x0, y0) = (i as f64 * s, j as f64 * s);
-            for side in [1.0, -1.0] {
-                out.fan(&clip_half(poly, [side, -side], side * (x0 - y0)));
-            }
-            return;
-        }
-        let half = size / 2;
-        for (di, dj) in [(0, 0), (half, 0), (0, half), (half, half)] {
-            let (x0, y0) = ((i + di) as f64 * s, (j + dj) as f64 * s);
-            let w = half as f64 * s;
-            let mut part = poly.to_vec();
-            for (n, c) in [([1.0, 0.0], x0), ([-1.0, 0.0], -(x0 + w)), ([0.0, 1.0], y0), ([0.0, -1.0], -(y0 + w))] {
-                part = clip_half(&part, n, c);
-                if part.len() < 3 {
-                    break;
-                }
-            }
-            piece(&part, (i + di, j + dj, half), t, tol, out);
-        }
-    }
-    let s = TERRAIN_STEP as f64;
-    let mut out = Out { points: Vec::new(), triangles: Vec::new(), index: HashMap::new() };
-    for tri in triangles.as_chunks::<3>().0 {
-        let tri = [coords[tri[0]], coords[tri[1]], coords[tri[2]]];
-        let lo = |k: usize| (tri.iter().map(|p| p[k]).fold(f64::MAX, f64::min) / s).floor() as i64;
-        let hi = |k: usize| (tri.iter().map(|p| p[k]).fold(f64::MIN, f64::max) / s).ceil() as i64;
-        let size = (hi(0) - lo(0)).max(hi(1) - lo(1)).max(1) as u64;
-        piece(&tri, (lo(0), lo(1), size.next_power_of_two() as i64), terrain, tolerance, &mut out);
-    }
-    (out.points, out.triangles)
-}
-
 /// Triangulates a polygon (outer ring and holes, tile-local) with earcut and appends it; with a terrain grid and a
-/// tolerance (metres), cut along the grid where the terrain under it bends (see [`split_on_terrain`]).
+/// tolerance (metres), cut along the grid where the terrain under it bends (see `birdokulo_map_format::drape`).
 pub fn push_polygon(tile: &mut Tile, class: Class, rings: &[Vec<Q>], terrain: Option<(&TerrainGrid, f64)>) {
     let mut coords: Vec<f64> = Vec::new();
     let mut holes: Vec<usize> = Vec::new();
@@ -513,7 +338,7 @@ pub fn push_polygon(tile: &mut Tile, class: Class, rings: &[Vec<Q>], terrain: Op
         return;
     }
     let (points, triangles) = if let Some((grid, tolerance)) = terrain {
-        triangles_on_terrain(coords.as_chunks::<2>().0, &triangles, grid, tolerance)
+        birdokulo_map_format::drape::triangles_on_terrain(coords.as_chunks::<2>().0, &triangles, grid, tolerance)
     } else {
         (coords.as_chunks::<2>().0.to_vec(), triangles)
     };
@@ -527,6 +352,7 @@ pub fn push_polygon(tile: &mut Tile, class: Class, rings: &[Vec<Q>], terrain: Op
 #[cfg(test)]
 mod tests {
     use super::*;
+    use birdokulo_map_format::drape::{departure, split_on_terrain};
 
     #[test]
     fn interior_points_of_an_l_and_a_courtyard() {

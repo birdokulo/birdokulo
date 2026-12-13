@@ -1,20 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Ready-made map tiles (docs/map.md, "Ready-made tile sets"): the 2D base map of Germany with OpenStreetMap buildings –
-# no LoD2, no terrain – built with the birdokulo-map-prep of this commit from Geofabrik's extract, packed into one
-# archive (.bmap) and put into a draft release `map-YYYY-MM` with meta.json, SHA256SUMS and an attestation. GitHub
-# takes no release asset of 2 GiB or more, so the archive is split into numbered parts of 2000 MiB; `cat` joins them
-# (the notes say how). Draft, because a maintainer publishes it; the first run publishes data and needs the
-# maintainer's go (OPEN until then). Once a month and by hand. Actions are pinned by commit, with the version as a
-# comment.
+# Ready-made map tiles (docs/map.md, "Ready-made tile sets"), as a split map (0.2.2):
+#   - the 2D base map of Germany – roads, areas, labels, OpenStreetMap buildings, the sea from OpenStreetMap's water
+#     polygons (osmdata.openstreetmap.de) – no LoD2, no terrain;
+#   - its 3D add-on – the BKG's DGM200 terrain and the OpenStreetMap buildings standing on it (LoD2 models of the
+#     states are not fetched here: OPEN).
+# Both built with the birdokulo-map-prep of this commit from Geofabrik's extract, each packed into one archive (.bmap)
+# and put into a draft release `map-YYYY-MM` with both meta.json files, SHA256SUMS and an attestation. GitHub takes no
+# release asset of 2 GiB or more, so each archive is split into numbered parts of 2000 MiB; `cat` joins them (the notes
+# say how).
 #
-# Measured on an M1 Max (docs/map.md): Germany with buildings about 7 minutes, 6.8 GB peak memory, 11–12 GB of tiles –
-# a hosted runner has 16 GB of memory; its time and disk use here are OPEN until the first run. Disk: the extract
-# (4.5 GB) is removed after the build, the tiles after packing, the archive after splitting.
+# By hand only: publishing ready-made data needs the maintainer's go (OPEN until then), so there is no schedule. Once
+# decided, a monthly `schedule:` (the 4th, say) can be added. The release stays a draft a maintainer publishes.
+# Actions are pinned by commit, with the version as a comment.
+#
+# Measured on an M1 Max (docs/map.md, "Split maps"): see there for time and peak memory of both builds; a hosted runner
+# has 16 GB of memory – its time and disk use here are OPEN until the first run. Disk: the extract (4.9 GB) is removed
+# after the builds, the tiles after packing, the archives after splitting.
 name: Map data
 
 on:
-  schedule:
-    - cron: "37 2 4 * *"
   workflow_dispatch:
 
 permissions:
@@ -27,12 +31,13 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  USER_AGENT: birdokulo (https://github.com/birdokulo/birdokulo)
 
 jobs:
   germany:
-    name: Germany, 2D with buildings
+    name: Germany, 2D base and 3D add-on
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 360
     permissions:
       contents: write
       id-token: write
@@ -50,37 +55,71 @@ jobs:
       - name: Fetch Germany from Geofabrik, with its checksum
         run: |
           base=https://download.geofabrik.de/europe/germany-latest.osm.pbf
-          curl -fsSL --retry 5 -A "birdokulo (https://github.com/birdokulo/birdokulo)" -o germany-latest.osm.pbf "$base"
-          curl -fsSL --retry 5 -A "birdokulo (https://github.com/birdokulo/birdokulo)" -o germany-latest.osm.pbf.md5 "$base.md5"
+          curl -fsSL --retry 5 -A "$USER_AGENT" -o germany-latest.osm.pbf "$base"
+          curl -fsSL --retry 5 -A "$USER_AGENT" -o germany-latest.osm.pbf.md5 "$base.md5"
           md5sum -c germany-latest.osm.pbf.md5
-      - name: Build tiles
+      # The sea: OpenStreetMap's coastline as polygons, split into 1° cells (ODbL, © OpenStreetMap contributors). The
+      # site publishes no checksum (OPEN); its date and size go into the log. Only the shapefile is unpacked; it is
+      # read as data (birdokulo-map-prep checks every length), nothing in it is run.
+      - name: Fetch the water polygons from osmdata.openstreetmap.de
         run: |
-          /usr/bin/time -v target/release/birdokulo-map-prep build --input germany-latest.osm.pbf --out de --buildings \
-            2> >(tee build.log >&2)
-          rm germany-latest.osm.pbf
-          du -sh de
+          set -euo pipefail
+          mkdir water
+          curl -fsSL --retry 5 -A "$USER_AGENT" -D water/headers.txt -o water/water-polygons-split-4326.zip \
+            https://osmdata.openstreetmap.de/download/water-polygons-split-4326.zip
+          grep -iE '^(last-modified|content-length):' water/headers.txt || true
+          ls -l water
+          unzip -j -o water/water-polygons-split-4326.zip 'water-polygons-split-4326/water_polygons.shp' \
+            'water-polygons-split-4326/README.txt' -d water
+          rm water/water-polygons-split-4326.zip
+          grep -i 'date of the data' water/README.txt || true
+      - name: Fetch the terrain (BKG DGM200), with its checksum
+        run: |
+          set -euo pipefail
+          mkdir dem
+          base=https://daten.gdz.bkg.bund.de/produkte/dgm/dgm200/aktuell/dgm200.utm32s.tiff.zip
+          curl -fsSL --retry 5 -A "$USER_AGENT" -o dem/dgm200.utm32s.tiff.zip "$base"
+          curl -fsSL --retry 5 -A "$USER_AGENT" -o dem/dgm200.utm32s.tiff.zip.md5 "$base.md5"
+          (cd dem && md5sum -c dgm200.utm32s.tiff.zip.md5)
+          unzip -j -o dem/dgm200.utm32s.tiff.zip 'dgm200/dgm200_utm32s.tif' -d dem
+          ls -l dem
+      - name: Build the base
+        run: |
+          /usr/bin/time -v target/release/birdokulo-map-prep build --input germany-latest.osm.pbf --out de-base \
+            --buildings --building-bands 16 --water water 2> >(tee build-base.log >&2)
+          du -sh de-base
           df -h .
-      # The name carries the month of the build; meta.json carries the extract's own date (data_date).
+      - name: Build the 3D add-on
+        run: |
+          /usr/bin/time -v target/release/birdokulo-map-prep build --input germany-latest.osm.pbf --out de-3d \
+            --addon-of de-base/meta.json --terrain dem/dgm200_utm32s.tif --buildings --building-bands 16 \
+            2> >(tee build-3d.log >&2)
+          rm germany-latest.osm.pbf
+          du -sh de-3d
+          df -h .
+      # The names carry the month of the build; meta.json carries the extract's own date (data_date).
       - name: Pack, split into parts under 2 GiB
         id: pack
         run: |
           set -euo pipefail
           month=$(date -u +%Y-%m)
-          name="de-$month.bmap"
           mkdir out
-          cp de/meta.json out/meta.json
-          target/release/birdokulo-map-prep pack --dir de --out "$name"
-          rm -rf de
-          sha256sum "$name" > whole.sha256
-          split -b 2000M -d -a 3 "$name" "out/$name.part-"
-          rm "$name"
+          : > whole.sha256
+          for layer in base 3d; do
+            name="de-$month-$layer.bmap"
+            cp "de-$layer/meta.json" "out/de-$month-$layer.meta.json"
+            target/release/birdokulo-map-prep pack --dir "de-$layer" --out "$name"
+            rm -rf "de-$layer"
+            sha256sum "$name" >> whole.sha256
+            split -b 2000M -d -a 3 "$name" "out/$name.part-"
+            rm "$name"
+          done
           (cd out && sha256sum -- *) > parts.sha256
           cat whole.sha256 parts.sha256 | sort -k 2 > out/SHA256SUMS
           cat out/SHA256SUMS
           {
             echo "month=$month"
-            echo "name=$name"
-            echo "date=$(python3 -c 'import json; print(json.load(open("out/meta.json")).get("data_date") or "unknown")')"
+            echo "date=$(python3 -c "import json; print(json.load(open('out/de-$month-base.meta.json')).get('data_date') or 'unknown')")"
           } >> "$GITHUB_OUTPUT"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -90,7 +129,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           MONTH: ${{ steps.pack.outputs.month }}
-          NAME: ${{ steps.pack.outputs.name }}
           DATE: ${{ steps.pack.outputs.date }}
         run: |
           set -euo pipefail
@@ -100,18 +138,27 @@ jobs:
           fi
           cd out
           {
-            echo "The 2D base map of Germany with OpenStreetMap buildings (no LoD2, no terrain), built with"
-            echo "birdokulo-map-prep of $GITHUB_SHA from Geofabrik's germany-latest.osm.pbf (data as of $DATE)."
-            echo "Map data © OpenStreetMap contributors, ODbL 1.0 – show the attribution (docs/map.md)."
+            echo "Map tiles of Germany as a split map, built with birdokulo-map-prep of $GITHUB_SHA from Geofabrik's"
+            echo "germany-latest.osm.pbf (data as of $DATE):"
             echo
-            echo "The archive is split into parts under 2 GiB; join them and check the result:"
+            echo "- \`de-$MONTH-base.bmap\`: the 2D base map – roads, areas, labels, OpenStreetMap buildings, the sea"
+            echo "  (water polygons of osmdata.openstreetmap.de); no LoD2, no terrain."
+            echo "- \`de-$MONTH-3d.bmap\`: its 3D add-on – terrain (BKG DGM200) and the OpenStreetMap buildings on it."
+            echo "  Lay it over the base (\`addAddon\` in the SDKs, \`birdokulo_map_addon_add\` in the C ABI)."
+            echo
+            echo "Map data © OpenStreetMap contributors, ODbL 1.0; terrain © GeoBasis-DE / BKG ($(date -u +%Y)),"
+            echo "dl-de/by-2-0 – show the attribution (docs/map.md)."
+            echo
+            echo "Each archive is split into parts under 2 GiB; join them and check the result:"
             echo
             echo '```sh'
-            echo "cat $NAME.part-* > $NAME"
+            echo "cat de-$MONTH-base.bmap.part-* > de-$MONTH-base.bmap"
+            echo "cat de-$MONTH-3d.bmap.part-* > de-$MONTH-3d.bmap"
             echo "sha256sum -c SHA256SUMS --ignore-missing"
             echo '```'
             echo
-            echo "Serve it with \`birdokulo-map-prep serve --archive $NAME\` or from any static host with range requests."
+            echo "Serve them with \`birdokulo-map-prep serve --archive de-$MONTH-base.bmap\` (and the add-on the same way,"
+            echo "on another port) or from any static host with range requests."
           } > NOTES.md
           gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Map tiles $MONTH" --notes-file NOTES.md \
-            ./*.part-* meta.json SHA256SUMS
+            ./*.part-* ./*.meta.json SHA256SUMS
