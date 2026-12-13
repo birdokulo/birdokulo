@@ -14,7 +14,7 @@ use birdokulo_map_format::{Class, Icon};
 use rayon::prelude::*;
 
 use crate::geom::{P, point_in_ring, ring_area};
-use crate::osm::{Refs, assemble, merge_lines};
+use crate::osm::{Refs, assemble, merge_lines_by};
 
 /// The language of the names (`build --lang de`): `name:<lang>` where a feature has it, else `name`. Set once,
 /// before the passes; without it, `name`.
@@ -437,11 +437,13 @@ pub fn resolve(
     out.lines = groups
         .into_par_iter()
         .flat_map_iter(|(((class, rank, min_zoom), name), ways)| {
-            merge_lines(ways.into_iter().map(|r| r.to_vec()).collect())
-                .into_iter()
-                .filter_map(|refs| resolve(&refs))
-                .map(|points| LineLabel { class, rank, min_zoom, points, name: name.clone() })
-                .collect::<Vec<_>>()
+            let mut out = Vec::new();
+            merge_lines_by(&ways, Refs::to_vec, |refs| {
+                if let Some(points) = resolve(&refs) {
+                    out.push(LineLabel { class, rank, min_zoom, points, name: name.clone() });
+                }
+            });
+            out
         })
         .collect();
     out
