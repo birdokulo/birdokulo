@@ -130,8 +130,7 @@ enum Command {
         /// Serve the API alone, without the web app.
         #[arg(long)]
         no_web: bool,
-        /// Threads that answer queries; each keeps its own cache of typing-error automata (docs/operation.md).
-        /// Default: the processors, at most 4.
+        /// Threads that answer queries (docs/operation.md). Default: the processors, at most 4.
         #[arg(long, value_parser = clap::value_parser!(u16).range(1..=256))]
         threads: Option<u16>,
         #[command(flatten)]
@@ -142,7 +141,7 @@ enum Command {
 }
 
 /// The threads that answer queries by default: the processors, at most [`THREADS`] – more answer no faster at the
-/// minimum size (2 vCPU) and each holds its own automata (docs/spec.md § 9).
+/// minimum size (2 vCPU), and each holds what its query needs at the moment (docs/spec.md § 9).
 fn default_threads() -> usize {
     std::thread::available_parallelism().map_or(2, usize::from).min(THREADS)
 }

@@ -13,6 +13,7 @@ pub mod normalize;
 pub mod query;
 pub mod region;
 pub mod reverse;
+pub(crate) mod typos;
 
 pub use frozen::{Frozen, FrozenError};
 pub use housenumber::{HouseNumber, HouseNumbers};
