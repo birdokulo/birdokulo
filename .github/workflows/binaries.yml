@@ -4,6 +4,11 @@
 # (package.metadata.binstall of both crates). Linux builds are static (musl): they run on any distribution. Called by
 # ci.yml (every platform builds before a release, version `dev`) and release.yml (which attaches them). Platforms as
 # falkOSS builds them: macOS arm64, Windows x64, Linux x64 and arm64.
+#
+# `birdokulo-map-prep serve --raster` (feature `raster`, 0.2.2) is built in on macOS and Windows only: it draws with
+# wgpu, which loads the GPU driver (Vulkan, GL) at run time with dlopen – a static musl program cannot load shared
+# libraries (docs/map.md, "Raster images"), so the Linux programs leave it out; on Linux build it from source with
+# `--features raster`.
 name: Programs
 
 on:
@@ -29,10 +34,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: aarch64-apple-darwin, runner: macos-latest, ext: "" }
-          - { target: x86_64-pc-windows-msvc, runner: windows-latest, ext: .exe }
-          - { target: x86_64-unknown-linux-musl, runner: ubuntu-latest, ext: "" }
-          - { target: aarch64-unknown-linux-musl, runner: ubuntu-24.04-arm, ext: "" }
+          - { target: aarch64-apple-darwin, runner: macos-latest, ext: "", features: "birdokulo-map-prep/raster" }
+          - { target: x86_64-pc-windows-msvc, runner: windows-latest, ext: .exe, features: "birdokulo-map-prep/raster" }
+          - { target: x86_64-unknown-linux-musl, runner: ubuntu-latest, ext: "", features: "" }
+          - { target: aarch64-unknown-linux-musl, runner: ubuntu-24.04-arm, ext: "", features: "" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # birdokulo-http embeds the web app's build (crates/birdokulo-http/web/).
@@ -59,7 +64,11 @@ jobs:
           key: binaries-${{ matrix.target }}
       - name: Build
         shell: bash
-        run: cargo build --release --locked -p birdokulo -p birdokulo-map-prep --target ${{ matrix.target }}
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          cargo build --release --locked -p birdokulo -p birdokulo-map-prep --target ${{ matrix.target }} \
+            ${FEATURES:+--features "$FEATURES"}
       # Each archive: one folder named like the archive, with the programs, the README and the licence.
       - name: Archives
         shell: bash
@@ -67,6 +76,7 @@ jobs:
           VERSION: ${{ inputs.version }}
           TARGET: ${{ matrix.target }}
           EXT: ${{ matrix.ext }}
+          FEATURES: ${{ matrix.features }}
         run: |
           set -euo pipefail
           bin="target/$TARGET/release"
@@ -85,6 +95,7 @@ jobs:
             fi
             # Smoke test: the program starts and knows its version.
             "$dir/$1$EXT" --version
+            if [ -n "$FEATURES" ] && [ "$1" = birdokulo-map-prep ]; then "$dir/$1$EXT" serve --help | grep -q -- --raster; fi
           }
           pack birdokulo birdokulo birdo
           pack birdokulo-map-prep birdokulo-map-prep

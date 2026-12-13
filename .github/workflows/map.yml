@@ -17,6 +17,7 @@ on:
       - ".github/workflows/map-native.yml"
       - "scripts/render-fixtures.sh"
       - "scripts/compare-images.py"
+      - "scripts/raster-check.sh"
       - "tests/fixtures/map/**"
   pull_request:
     paths:
@@ -29,6 +30,7 @@ on:
       - ".github/workflows/map-native.yml"
       - "scripts/render-fixtures.sh"
       - "scripts/compare-images.py"
+      - "scripts/raster-check.sh"
       - "tests/fixtures/map/**"
   workflow_dispatch:
 
@@ -165,6 +167,11 @@ jobs:
             || { echo "::error::not drawn by Mesa's llvmpipe/lavapipe: the reference pictures do not apply"; exit 1; }
       - name: Compare with the reference pictures
         run: python3 scripts/compare-images.py --reference=tests/fixtures/map/reference --candidate=out --diff=out/diff
+      # Raster images without a GPU (docs/map.md, "Raster images"): `serve --raster` on the same software Vulkan
+      # driver, once as found and once forced onto wgpu's fallback adapter (`--raster-software`); each must answer a
+      # PNG tile and a static image of the synthetic town.
+      - name: Raster images on lavapipe (serve --raster)
+        run: sh scripts/raster-check.sh out/tiles out 2>&1 | tee raster.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -173,6 +180,7 @@ jobs:
             out/*.png
             out/diff/
             render.log
+            raster.log
           retention-days: 14
           if-no-files-found: warn
 
