@@ -166,13 +166,29 @@ pub enum Place {
     Nested(PathBuf, crate::zip::Entry),
 }
 
-/// A unit of LoD2 data and the longitudes its buildings lie in: the preparation reads, per band of longitude, only
-/// the units that reach into it, so that the models of all of Germany never have to be in memory at once.
+/// A unit of LoD2 data and the longitudes and latitudes its buildings lie in: the preparation reads, per band of
+/// longitude, only the units that reach into it, so that the models of all of Germany never have to be in memory at
+/// once (and with `--buildings-bbox` only those reaching into a box).
 #[derive(Clone, Debug)]
 pub struct Unit {
     pub place: Place,
     pub source: u32,
     pub lon: (f64, f64),
+    pub lat: (f64, f64),
+}
+
+/// West, south, east, north in degrees.
+type Extent = [f64; 4];
+
+impl Unit {
+    fn new(place: Place, source: u32, [w, s, e, n]: Extent) -> Unit {
+        Unit { place, source, lon: (w, e), lat: (s, n) }
+    }
+
+    /// A unit read whole to find its extent (no extent known yet).
+    fn unknown(place: Place, source: u32) -> Unit {
+        Unit { place, source, lon: (0.0, 0.0), lat: (0.0, 0.0) }
+    }
 }
 
 /// How much of a document's start is read to find its extent.
@@ -231,7 +247,7 @@ fn index_file(path: &Path, source: u32) -> Result<Vec<Unit>> {
         let complete = head.len() < HEAD as usize;
         let place = Place::File(path.to_path_buf());
         return Ok(extent(&head, complete, &place, source)?
-            .map(|lon| Unit { place, source, lon })
+            .map(|extent| Unit::new(place, source, extent))
             .into_iter()
             .collect());
     }
@@ -252,23 +268,23 @@ fn index_file(path: &Path, source: u32) -> Result<Vec<Unit>> {
             let head = crate::zip::read(&mut f, &entry, Some(HEAD))?;
             let complete = entry.size <= HEAD;
             let place = Place::Entry(path.to_path_buf(), entry);
-            if let Some(lon) = extent(&head, complete, &place, source)? {
-                units.push(Unit { place, source, lon });
+            if let Some(extent) = extent(&head, complete, &place, source)? {
+                units.push(Unit::new(place, source, extent));
             }
         } else if is_zip(&entry.name) {
             let place = Place::Nested(path.to_path_buf(), entry);
-            let (models, _) = read_unit(&Unit { place: place.clone(), source, lon: (0.0, 0.0) })?;
-            if let Some(lon) = centres(&models) {
-                units.push(Unit { place, source, lon });
+            let (models, _) = read_unit(&Unit::unknown(place.clone(), source))?;
+            if let Some(extent) = centres(&models) {
+                units.push(Unit::new(place, source, extent));
             }
         }
     }
     Ok(units)
 }
 
-/// The longitudes a document's buildings lie in: from the envelope of the whole document, else around its first
-/// coordinates, else (a start without either) from reading it all. `None`: no buildings.
-fn extent(head: &[u8], complete: bool, place: &Place, source: u32) -> Result<Option<(f64, f64)>> {
+/// Where a document's buildings lie: from the envelope of the whole document, else around its first coordinates,
+/// else (a start without either) from reading it all. `None`: no buildings.
+fn extent(head: &[u8], complete: bool, place: &Place, source: u32) -> Result<Option<Extent>> {
     let text = String::from_utf8_lossy(head);
     if complete && !text.contains("<bldg:Building") {
         return Ok(None);
@@ -285,40 +301,52 @@ fn extent(head: &[u8], complete: bool, place: &Place, source: u32) -> Result<Opt
         };
         let envelope = text.find("<gml:Envelope").filter(|&i| i < first_member);
         if let (Some(_), Some(lo), Some(hi)) = (envelope, corner("lowerCorner"), corner("upperCorner")) {
-            let lons = [[lo[0], lo[1]], [lo[0], hi[1]], [hi[0], lo[1]], [hi[0], hi[1]]]
-                .map(|[e, n]| utm_to_lon_lat(zone, e, n).0);
-            let (w, east) = lons.iter().fold((f64::MAX, f64::MIN), |a, &l| (a.0.min(l), a.1.max(l)));
-            return Ok(Some((w - 1e-3, east + 1e-3)));
+            let corners = [[lo[0], lo[1]], [lo[0], hi[1]], [hi[0], lo[1]], [hi[0], hi[1]]]
+                .map(|[e, n]| utm_to_lon_lat(zone, e, n));
+            let [w, s, e, n] = corners.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |a, &(lon, lat)| {
+                [a[0].min(lon), a[1].min(lat), a[2].max(lon), a[3].max(lat)]
+            });
+            return Ok(Some([w - 1e-3, s - 1e-3, e + 1e-3, n + 1e-3]));
         }
         if let Some(p) = corner("posList").or_else(|| corner("lowerCorner")) {
-            let lon = utm_to_lon_lat(zone, p[0], p[1]).0;
-            return Ok(Some((lon - NO_ENVELOPE, lon + NO_ENVELOPE)));
+            let (lon, lat) = utm_to_lon_lat(zone, p[0], p[1]);
+            return Ok(Some([lon - NO_ENVELOPE, lat - NO_ENVELOPE, lon + NO_ENVELOPE, lat + NO_ENVELOPE]));
         }
     }
-    let (models, _) = read_unit(&Unit { place: place.clone(), source, lon: (0.0, 0.0) })?;
+    let (models, _) = read_unit(&Unit::unknown(place.clone(), source))?;
     Ok(centres(&models))
 }
 
-/// The longitudes of the models' centres.
-fn centres(models: &[Model]) -> Option<(f64, f64)> {
-    let lon = |m: &Model| m.building.centre[0] * 360.0 - 180.0;
-    let w = models.iter().map(lon).reduce(f64::min)?;
-    let e = models.iter().map(lon).reduce(f64::max)?;
-    Some((w - 1e-6, e + 1e-6))
+/// Where the models' centres lie.
+fn centres(models: &[Model]) -> Option<Extent> {
+    let at = |m: &Model| birdokulo_map_format::world_to_lon_lat(m.building.centre[0], m.building.centre[1]);
+    let first = at(models.first()?);
+    let [w, s, e, n] = models.iter().map(at).fold([first.0, first.1, first.0, first.1], |a, (lon, lat)| {
+        [a[0].min(lon), a[1].min(lat), a[2].max(lon), a[3].max(lat)]
+    });
+    Some([w - 1e-6, s - 1e-6, e + 1e-6, n + 1e-6])
 }
 
 /// Reads the LoD2 buildings of a unit; also returns how many were skipped.
 pub fn read_unit(unit: &Unit) -> Result<(Vec<Model>, usize)> {
+    read_unit_where(unit, &|_| true)
+}
+
+/// Reads the LoD2 buildings of a unit that `keep` accepts; also returns how many were skipped (unreadable).
+///
+/// The documents are streamed, one building at a time: memory per document is that of its largest building and the
+/// models kept, not of its text (a municipality of Hessen is over 2 GB of CityGML, a 1 km tile of the Ruhr 100 MB).
+pub fn read_unit_where(unit: &Unit, keep: &(dyn Fn(&Model) -> bool + Sync)) -> Result<(Vec<Model>, usize)> {
     match &unit.place {
         Place::File(path) => {
-            let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-            parse(&text, &path.display().to_string(), unit.source)
+            let f = File::open(path).with_context(|| format!("reading {}", path.display()))?;
+            parse_stream(f, &path.display().to_string(), unit.source, keep)
         }
         Place::Entry(path, entry) => {
             let mut f = File::open(path).with_context(|| path.display().to_string())?;
-            let bytes = crate::zip::read(&mut f, entry, None).with_context(|| path.display().to_string())?;
             let name = format!("{}: {}", path.display(), entry.name);
-            parse(&String::from_utf8(bytes).with_context(|| name.clone())?, &name, unit.source)
+            let reader = crate::zip::reader(&mut f, entry).with_context(|| name.clone())?;
+            parse_stream(reader, &name, unit.source, keep)
         }
         Place::Nested(path, entry) => {
             let mut f = File::open(path).with_context(|| path.display().to_string())?;
@@ -330,8 +358,8 @@ pub fn read_unit(unit: &Unit) -> Result<(Vec<Model>, usize)> {
                     continue;
                 }
                 let name = format!("{}: {}: {}", path.display(), entry.name, e.name);
-                let bytes = crate::zip::read(&mut inner, &e, None).with_context(|| name.clone())?;
-                let (m, s) = parse(&String::from_utf8(bytes).with_context(|| name.clone())?, &name, unit.source)?;
+                let reader = crate::zip::reader(&mut inner, &e).with_context(|| name.clone())?;
+                let (m, s) = parse_stream(reader, &name, unit.source, keep)?;
                 models.extend(m);
                 skipped += s;
             }
@@ -354,41 +382,146 @@ pub fn read_all(path: &Path, source: u32) -> Result<Vec<Model>> {
     Ok(models)
 }
 
-/// The UTM zone from the first `srsName` that names one: the AdV URN (`urn:adv:crs:ETRS89_UTM32*DE_DHHN2016_NH`),
-/// an EPSG code (`EPSG::25832`) or an OGC compound URN (`urn:ogc:def:crs,crs:EPSG:6.12:25833,…`). Only the
-/// attribute is read: coordinates may contain the same digits.
+/// The UTM zone an `srsName` value names: the AdV URN (`urn:adv:crs:ETRS89_UTM32*DE_DHHN2016_NH`), an EPSG code
+/// (`EPSG::25832`) or an OGC compound URN (`urn:ogc:def:crs,crs:EPSG:6.12:25833,…`). Only the attribute is read:
+/// coordinates may contain the same digits.
+fn zone_of(value: &str) -> Option<u8> {
+    let z32 = value.contains("UTM32") || value.contains("25832");
+    let z33 = value.contains("UTM33") || value.contains("25833");
+    match (z32, z33) {
+        (true, false) => Some(32),
+        (false, true) => Some(33),
+        _ => None,
+    }
+}
+
+/// The UTM zone from the first `srsName` that names one.
 fn zone(text: &str) -> Option<u8> {
-    text.match_indices("srsName=\"").find_map(|(i, m)| {
-        let value = text[i + m.len()..].split('"').next()?;
-        let z32 = value.contains("UTM32") || value.contains("25832");
-        let z33 = value.contains("UTM33") || value.contains("25833");
-        match (z32, z33) {
-            (true, false) => Some(32),
-            (false, true) => Some(33),
-            _ => None,
-        }
-    })
+    zone_in(text.as_bytes()).0
 }
 
 /// Reads the LoD2 buildings of a CityGML file; `source` is the bit of `birdokulo_map_format::SOURCES` to name.
+#[cfg(test)]
 fn parse(text: &str, name: &str, source: u32) -> Result<(Vec<Model>, usize)> {
-    // Some states publish tiles without buildings (and without a reference system).
-    if !text.contains("<bldg:Building") {
-        return Ok((Vec::new(), 0));
-    }
-    let Some(zone) = zone(text) else {
-        bail!("{name}: no srsName of UTM zone 32 or 33 (EPSG:25832/25833)");
-    };
-    let mut models = Vec::new();
-    let mut skipped = 0;
-    for building in elements(text, "<bldg:Building ", "</bldg:Building>") {
-        match model(building, zone) {
-            Some(mut m) => {
-                m.building.source = source;
-                models.push(m)
-            }
-            None => skipped += 1,
+    parse_stream(text.as_bytes(), name, source, &|_| true)
+}
+
+const OPEN: &[u8] = b"<bldg:Building ";
+const CLOSE: &[u8] = b"</bldg:Building>";
+/// Bytes read from a document at a time.
+const CHUNK: usize = 1 << 20;
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// The UTM zone named by the first complete `srsName="…"` in `text` that names one, and how far `text` is
+/// searched: up to an attribute cut off at its end (to be searched again with more text).
+fn zone_in(text: &[u8]) -> (Option<u8>, usize) {
+    const KEY: &[u8] = b"srsName=\"";
+    let mut at = 0;
+    while let Some(i) = find(&text[at..], KEY) {
+        let value = at + i + KEY.len();
+        let Some(len) = text[value..].iter().position(|b| *b == b'"') else { return (None, at + i) };
+        if let Some(zone) = zone_of(&String::from_utf8_lossy(&text[value..value + len])) {
+            return (Some(zone), value + len);
         }
+        at = value + len;
+    }
+    (None, text.len().saturating_sub(KEY.len() - 1))
+}
+
+/// Reads the LoD2 buildings of a CityGML document from `r`, building by building, keeping those `keep` accepts.
+/// The zone comes from the first `srsName` that names one, wherever it stands (before the buildings, or inside them
+/// as in Sachsen): buildings before it wait for it.
+fn parse_stream(
+    mut r: impl std::io::Read,
+    name: &str,
+    source: u32,
+    keep: &(dyn Fn(&Model) -> bool + Sync),
+) -> Result<(Vec<Model>, usize)> {
+    let mut buf: Vec<u8> = Vec::with_capacity(CHUNK);
+    let (mut models, mut skipped) = (Vec::new(), 0);
+    // Where to look for the next building, and how far the text has been searched for the zone.
+    let (mut pos, mut searched) = (0usize, 0usize);
+    let mut zone: Option<u8> = None;
+    let mut waiting: Vec<String> = Vec::new();
+    let mut eof = false;
+    let take = |body: &str, zone: u8, models: &mut Vec<Model>, skipped: &mut usize| match model(body, zone) {
+        Some(mut m) => {
+            m.building.source = source;
+            if keep(&m) {
+                models.push(m);
+            }
+        }
+        None => *skipped += 1,
+    };
+    loop {
+        if zone.is_none() {
+            let (z, upto) = zone_in(&buf[searched..]);
+            zone = z;
+            searched += upto;
+            if let Some(z) = zone {
+                for body in waiting.drain(..) {
+                    take(&body, z, &mut models, &mut skipped);
+                }
+            }
+        }
+        // The next whole building in the buffer, if there is one.
+        let found = find(&buf[pos..], OPEN).and_then(|i| {
+            let start = pos + i;
+            let body = start + buf[start..].iter().position(|b| *b == b'>')? + 1;
+            let end = body + find(&buf[body..], CLOSE)?;
+            Some((start, body, end))
+        });
+        match found {
+            Some((_, body, end)) => {
+                if zone.is_none() && searched < end {
+                    // The zone may stand inside this building: search up to its end first.
+                    let (z, upto) = zone_in(&buf[searched..end]);
+                    zone = z;
+                    searched += upto;
+                }
+                let text = std::str::from_utf8(&buf[body..end]).with_context(|| format!("{name}: not UTF-8"))?;
+                match zone {
+                    Some(z) => {
+                        for body in waiting.drain(..) {
+                            take(&body, z, &mut models, &mut skipped);
+                        }
+                        take(text, z, &mut models, &mut skipped);
+                    }
+                    None => waiting.push(text.to_owned()),
+                }
+                pos = end + CLOSE.len();
+            }
+            None if eof => break,
+            None => {
+                // Drop what is done (keeping a possible start of a tag, and what the zone search still needs),
+                // then read more.
+                let keep_from = match find(&buf[pos..], OPEN) {
+                    Some(i) => pos + i,
+                    None => buf.len().saturating_sub(OPEN.len() - 1).max(pos.min(buf.len())),
+                };
+                let keep_from = if zone.is_none() { keep_from.min(searched) } else { keep_from };
+                buf.drain(..keep_from);
+                pos -= keep_from.min(pos);
+                searched -= keep_from.min(searched);
+                let len = buf.len();
+                buf.resize(len + CHUNK, 0);
+                let n = loop {
+                    match r.read(&mut buf[len..]) {
+                        Ok(n) => break n,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(anyhow::Error::new(e).context(format!("reading {name}"))),
+                    }
+                };
+                buf.truncate(len + n);
+                eof = n == 0;
+            }
+        }
+    }
+    if zone.is_none() && (!waiting.is_empty() || !models.is_empty() || skipped > 0) {
+        bail!("{name}: no srsName of UTM zone 32 or 33 (EPSG:25832/25833)");
     }
     Ok((models, skipped))
 }
@@ -565,15 +698,17 @@ mod tests {
 <gml:lowerCorner srsDimension="3">390000.0 5820000.0 NaN</gml:lowerCorner>
 <gml:upperCorner srsDimension="3">391000.0 5821000.0 NaN</gml:upperCorner></gml:Envelope></gml:boundedBy>
 <core:cityObjectMember><bldg:Building gml:id="a">"#;
-        let (w, e) = extent(tile.as_bytes(), false, &place, 0).unwrap().unwrap();
-        // 390–391 km east in zone 33 at 52.5° N: about 13.379–13.394° E.
+        let [w, s, e, n] = extent(tile.as_bytes(), false, &place, 0).unwrap().unwrap();
+        // 390–391 km east in zone 33 at 52.5° N: about 13.379–13.394° E, 52.52–52.53° N.
         assert!((w - 13.378).abs() < 0.002 && (e - 13.395).abs() < 0.002, "{w} {e}");
+        assert!(s > 52.5 && n < 52.55 && n - s > 0.008 && n - s < 0.012, "{s} {n}");
         // Sachsen: envelopes only inside the buildings – a window around the first one.
         let sn = r#"<core:CityModel><core:cityObjectMember><bldg:Building gml:id="a"><gml:boundedBy>
 <gml:Envelope srsName="urn:ogc:def:crs,crs:EPSG:6.12:25833,crs:EPSG:6.12:7837">
 <gml:lowerCorner>390000.0 5820000.0 40</gml:lowerCorner><gml:upperCorner>390010 5820010 50</gml:upperCorner>"#;
-        let (w, e) = extent(sn.as_bytes(), false, &place, 0).unwrap().unwrap();
+        let [w, s, e, n] = extent(sn.as_bytes(), false, &place, 0).unwrap().unwrap();
         assert!((e - w - 2.0 * NO_ENVELOPE).abs() < 1e-9 && w < 13.379 && e > 13.379);
+        assert!((n - s - 2.0 * NO_ENVELOPE).abs() < 1e-9);
         // A whole document without buildings.
         assert!(extent(b"<core:CityModel></core:CityModel>", true, &place, 0).unwrap().is_none());
     }
@@ -617,5 +752,57 @@ mod tests {
         let wall = surfaces.parts.iter().find(|s| !s.roof).unwrap();
         assert!(wall.normal[1] > 0.99, "{:?}", wall.normal);
         assert!((m.building.area - 100.0).abs() < 2.0, "{}", m.building.area);
+    }
+
+    /// Gives a text a few bytes at a time, so that tags fall across the reads.
+    struct Trickle<'a>(&'a [u8], usize);
+
+    impl std::io::Read for Trickle<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.1.min(buf.len()).min(self.0.len());
+            buf[..n].copy_from_slice(&self.0[..n]);
+            self.0 = &self.0[n..];
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn streams_documents() {
+        let building = |id: u32, srs: &str| {
+            format!(
+                r#"<core:cityObjectMember><bldg:Building gml:id="b{id}"><bldg:function>31001_1000</bldg:function>
+<bldg:boundedBy><bldg:RoofSurface><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList{srs}>
+697000 5327000 506 697000 5327010 506 697010 5327010 506 697010 5327000 506 697000 5327000 506
+</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></bldg:RoofSurface></bldg:boundedBy>
+</bldg:Building></core:cityObjectMember>
+"#
+            )
+        };
+        let srs = r#" srsName="urn:adv:crs:ETRS89_UTM32*DE_DHHN2016_NH""#;
+        // The zone in the envelope; in the third building only (two wait for it); nowhere.
+        let envelope = format!(
+            "<core:CityModel><gml:Envelope{srs}/>{}</core:CityModel>",
+            (0..40).map(|i| building(i, "")).collect::<String>()
+        );
+        let inside = format!(
+            "<core:CityModel>{}</core:CityModel>",
+            (0..40).map(|i| building(i, if i == 2 { srs } else { "" })).collect::<String>()
+        );
+        let none = format!("<core:CityModel>{}</core:CityModel>", building(0, ""));
+        for step in [1, 7, 4096] {
+            for text in [&envelope, &inside] {
+                let (models, skipped) = parse_stream(Trickle(text.as_bytes(), step), "t", 3, &|_| true).unwrap();
+                assert_eq!((models.len(), skipped), (40, 0), "step {step}");
+                assert!(
+                    models.iter().all(|m| m.building.source == 3 && m.building.class == Class::BuildingResidential)
+                );
+            }
+            assert!(parse_stream(Trickle(none.as_bytes(), step), "t", 3, &|_| true).is_err());
+            let (some, _) =
+                parse_stream(Trickle(envelope.as_bytes(), step), "t", 3, &|m| m.building.area > 1e9).unwrap();
+            assert!(some.is_empty());
+        }
+        // No buildings: nothing, and no zone needed.
+        assert!(parse("<core:CityModel></core:CityModel>", "t", 0).unwrap().0.is_empty());
     }
 }
