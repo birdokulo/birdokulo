@@ -426,8 +426,8 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
 
     // Pass 3: nodes.
     let t = Instant::now();
-    // Counted first and allocated once: collected straight from the iterator, the list (hundreds of millions of
-    // ids for Germany, duplicates included) would grow by doubling, with old and new block alive at each step.
+    // The ids, sorted and distinct, are collected range by range of ids (`NodeIds::collect`): all of them with their
+    // duplicates – hundreds of millions for Germany, 8 bytes each – were the largest list of the reading.
     let all_ids = || {
         pass1
             .ways
@@ -436,11 +436,7 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
             .chain(members.iter().flat_map(|(_, _, refs)| refs.iter().copied()))
             .chain(pass1.labels.node_ids())
     };
-    let mut ids: Vec<i64> = Vec::with_capacity(all_ids().count());
-    ids.extend(all_ids());
-    ids.par_sort_unstable();
-    ids.dedup();
-    let ids = NodeIds::new(ids);
+    let ids = NodeIds::collect(all_ids);
     // Positions as fixed-point world coordinates (2³² across the world, about 1 cm), written in place from the
     // parallel blocks: no list of (index, position) pairs in between, half the memory of f64 pairs.
     let coords: Vec<AtomicU64> = (0..ids.len()).map(|_| AtomicU64::new(MISSING)).collect();
@@ -508,7 +504,7 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
     // their ends. Every id there is in the list – it was built from these lists.
     let t_index = Instant::now();
     let index = |id: i64| ids.find(id).expect("a node of the lists") as i64;
-    pass1.way_refs = remap_ways(&mut pass1.ways, &pass1.way_refs, &index);
+    remap_ways(&mut pass1.ways, &mut pass1.way_refs, &index);
     members.par_iter_mut().for_each(|(_, _, refs)| refs.iter_mut().for_each(|id| *id = index(*id)));
     pass1.labels.map_nodes(&index);
     let node_count = ids.len();
@@ -673,33 +669,36 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
     Ok(data)
 }
 
-/// The ways' node lists with `map` applied to every node, into a new buffer; the ways' spans move with them. In
-/// parallel, by chunks of ways (whose node lists lie one after the other in the buffer, in the order of the ways).
-fn remap_ways(ways: &mut [(i64, u8, bool, u8, Span)], arena: &RefArena, map: &(dyn Fn(i64) -> i64 + Sync)) -> RefArena {
-    let parts: Vec<Vec<u8>> = ways
-        .par_chunks_mut(1 << 16)
-        .map(|chunk| {
-            let mut out = Vec::new();
-            let mut ids = Vec::new();
-            for way in chunk {
-                ids.clear();
-                ids.extend(arena.iter(way.4).map(map));
-                let start = out.len();
-                encode_refs(&ids, &mut out);
-                way.4 = Span { start: start as u64, len: (out.len() - start) as u32 };
-            }
-            out
-        })
-        .collect();
-    let mut all = Vec::with_capacity(parts.iter().map(Vec::len).sum());
-    for (chunk, part) in ways.chunks_mut(1 << 16).zip(parts) {
-        let offset = all.len() as u64;
-        for way in chunk {
-            way.4.start += offset;
-        }
-        all.extend_from_slice(&part);
+/// Applies `map` to every node of the ways' node lists, in place: `map` gives each node its rank among the sorted
+/// node ids, and ranks lie no further apart than the ids themselves, so each list's zig-zag varints only get shorter
+/// (the bytes they leave free stay unused). In parallel, by chunks of ways, whose node lists lie one after the other
+/// in the buffer in the order of the ways (pass 1 appends both alike).
+fn remap_ways(ways: &mut [(i64, u8, bool, u8, Span)], arena: &mut RefArena, map: &(dyn Fn(i64) -> i64 + Sync)) {
+    let mut jobs = Vec::new();
+    let (mut rest, mut base) = (arena.0.as_mut_slice(), 0u64);
+    for chunk in ways.chunks_mut(1 << 16) {
+        let start = chunk[0].4.start;
+        let end = chunk.iter().map(|w| w.4.start + w.4.len as u64).max().unwrap_or(start);
+        assert!(start >= base, "the ways' node lists are in the order of the ways");
+        let (_, after) = std::mem::take(&mut rest).split_at_mut((start - base) as usize);
+        let (mine, after) = after.split_at_mut((end - start) as usize);
+        (rest, base) = (after, end);
+        jobs.push((chunk, mine, start));
     }
-    RefArena(all)
+    jobs.into_par_iter().for_each(|(chunk, bytes, offset)| {
+        let (mut ids, mut out) = (Vec::new(), Vec::new());
+        for way in chunk {
+            let at = (way.4.start - offset) as usize;
+            let len = way.4.len as usize;
+            ids.clear();
+            ids.extend(decode_refs(&bytes[at..at + len]).map(map));
+            out.clear();
+            encode_refs(&ids, &mut out);
+            assert!(out.len() <= len, "a node list grew when its ids became ranks");
+            bytes[at..at + out.len()].copy_from_slice(&out);
+            way.4.len = out.len() as u32;
+        }
+    });
 }
 
 /// Node ids of a way, compact: zig-zag varints of the differences between neighbours (consecutive nodes of a way
@@ -823,6 +822,7 @@ pub struct NodeIds {
 
 impl NodeIds {
     /// From sorted, distinct ids.
+    #[cfg(test)]
     pub fn new(ids: Vec<i64>) -> NodeIds {
         let mut runs: Vec<(i64, usize)> = Vec::new();
         let mut low = Vec::with_capacity(ids.len());
@@ -834,6 +834,60 @@ impl NodeIds {
             low.push(id as u32);
         }
         NodeIds { runs, low }
+    }
+
+    /// From ids in any order, with duplicates, as `all` yields them (each call anew): counted by ranges of ids
+    /// first, then collected, sorted and made distinct a batch of ranges at a time – at most [`BATCH`] ids are held
+    /// besides the result, for a few more passes over the ids.
+    pub fn collect<I: Iterator<Item = i64>>(all: impl Fn() -> I) -> NodeIds {
+        NodeIds::collect_in_batches(all, BATCH)
+    }
+
+    fn collect_in_batches<I: Iterator<Item = i64>>(all: impl Fn() -> I, max: usize) -> NodeIds {
+        const RANGE_BITS: u32 = 24;
+        let mut counts: HashMap<i64, usize> = HashMap::new();
+        let mut run: Option<(i64, usize)> = None;
+        for id in all() {
+            let range = id >> RANGE_BITS;
+            match &mut run {
+                Some((r, n)) if *r == range => *n += 1,
+                _ => {
+                    if let Some((r, n)) = run.replace((range, 1)) {
+                        *counts.entry(r).or_default() += n;
+                    }
+                }
+            }
+        }
+        if let Some((r, n)) = run {
+            *counts.entry(r).or_default() += n;
+        }
+        let mut ranges: Vec<(i64, usize)> = counts.into_iter().collect();
+        ranges.sort_unstable();
+        let mut out = NodeIds { runs: Vec::new(), low: Vec::new() };
+        let mut ranges = ranges.as_slice();
+        while let Some(first) = ranges.first() {
+            // A batch: ranges until BATCH ids (at least one range).
+            let (mut n, mut k) = (0, 0);
+            while k < ranges.len() && (k == 0 || n + ranges[k].1 <= max) {
+                n += ranges[k].1;
+                k += 1;
+            }
+            let (from, to) = (first.0, ranges[k - 1].0);
+            let mut batch: Vec<i64> = Vec::with_capacity(n);
+            batch.extend(all().filter(|id| (from..=to).contains(&(id >> RANGE_BITS))));
+            batch.par_sort_unstable();
+            batch.dedup();
+            for id in batch {
+                let high = id >> 32;
+                if out.runs.last().is_none_or(|r| r.0 != high) {
+                    out.runs.push((high, out.low.len()));
+                }
+                out.low.push(id as u32);
+            }
+            ranges = &ranges[k..];
+        }
+        out.low.shrink_to_fit();
+        out
     }
 
     pub fn len(&self) -> usize {
@@ -849,6 +903,9 @@ impl NodeIds {
         self.low[start..end].binary_search(&(id as u32)).ok().map(|i| start + i)
     }
 }
+
+/// How many ids (duplicates included) [`NodeIds::collect`] holds at a time: 512 MB.
+const BATCH: usize = 64 << 20;
 
 /// A node position not (yet) found.
 const MISSING: u64 = u64::MAX;
@@ -954,6 +1011,50 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn node_ids_by_batches() {
+        // Ids in many ranges of 2²⁴ and beyond 2³², with duplicates, out of order.
+        let all: Vec<i64> = (0..50_000i64).map(|i| (i * 7_919 % 50_000) * 400_009 + (i % 3) * (1 << 32)).collect();
+        let mut sorted = all.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        for max in [1, 1_000, 1 << 30] {
+            let ids = NodeIds::collect_in_batches(|| all.iter().copied().chain(all.iter().rev().copied()), max);
+            assert_eq!(ids.len(), sorted.len());
+            for (i, id) in sorted.iter().enumerate() {
+                assert_eq!(ids.find(*id), Some(i));
+            }
+            assert_eq!(ids.find(1), None);
+        }
+    }
+
+    #[test]
+    fn node_lists_by_rank_in_place() {
+        // Far-apart ids (and one beyond 2³²), ways sharing nodes, an empty way, more ways than one chunk.
+        let ids: Vec<i64> = (0..200_000i64).map(|i| 7 + i * 1_000 + if i > 150_000 { 1 << 33 } else { 0 }).collect();
+        let lists: Vec<Vec<i64>> =
+            (0..70_000usize)
+                .map(|w| {
+                    if w == 5 {
+                        Vec::new()
+                    } else {
+                        (0..w % 7 + 2).map(|k| ids[(w * 3 + k * 11) % ids.len()]).collect()
+                    }
+                })
+                .collect();
+        let mut arena = RefArena::default();
+        let mut ways: Vec<(i64, u8, bool, u8, Span)> =
+            lists.iter().enumerate().map(|(i, l)| (i as i64, 0, false, 0, arena.push(l))).collect();
+        let before = arena.0.len();
+        let table = NodeIds::new(ids.clone());
+        remap_ways(&mut ways, &mut arena, &|id| table.find(id).unwrap() as i64);
+        assert_eq!(arena.0.len(), before);
+        for (way, list) in ways.iter().zip(&lists) {
+            let ranks: Vec<i64> = list.iter().map(|id| ids.binary_search(id).unwrap() as i64).collect();
+            assert_eq!(arena.to_vec(way.4), ranks);
+        }
+    }
 
     #[test]
     fn assembles_rings_from_pieces() {
