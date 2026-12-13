@@ -210,16 +210,23 @@ pub(crate) fn find(store: &impl Store, reading: &Reading, unfinished: Option<&st
             .collect();
         found.sort_by_key(|(id, errors, _)| (*errors, *id));
     }
-    if name_unfinished {
+    let place = key(&reading.place);
+    let postcode = reading.postcode.as_deref();
+    let most = if place.is_empty() && postcode.is_none() { CANDIDATES_ANYWHERE } else { CANDIDATES };
+    if name_unfinished && found.len() < most {
+        // A completion already found is told by a set, not by a scan of all found – with thousands of completions
+        // that scan was quadratic; and no more are taken than are looked at.
+        let mut seen: std::collections::HashSet<usize> = found.iter().map(|(id, _, _)| *id).collect();
         for id in store.names_with_prefix(&wanted, COMPLETE_KEYS) {
-            if !found.iter().any(|(f, _, _)| *f == id) {
+            if found.len() >= most {
+                break;
+            }
+            if seen.insert(id) {
                 found.push((id, 1, true));
             }
         }
     }
-    let place = key(&reading.place);
-    let postcode = reading.postcode.as_deref();
-    found.truncate(if place.is_empty() && postcode.is_none() { CANDIDATES_ANYWHERE } else { CANDIDATES });
+    found.truncate(most);
     let mut out = Vec::new();
     for (id, errors, completed) in found {
         let named = store.named(id);
