@@ -14,7 +14,10 @@
 #![allow(unsafe_code)] // The C ABI needs raw pointers; every use is checked and commented.
 
 pub mod addons;
+#[cfg(target_os = "android")]
+pub mod android;
 pub mod iosurface;
+pub mod surface;
 pub mod v12;
 pub mod v13;
 pub mod v14;

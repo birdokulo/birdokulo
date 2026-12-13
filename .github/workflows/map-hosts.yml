@@ -201,3 +201,58 @@ jobs:
             out/*.log
           retention-days: 7
           if-no-files-found: warn
+
+  # The Flutter package on Android without a copy (0.2.3, docs/map.md, "Flutter without a copy"): the example app,
+  # x86_64, draws the archive into a SurfaceProducer's surface (MapView, ANativeWindow, kind 4) on the emulator and
+  # checks itself (BIRDOKULO_DEMO_CHECK=surface: PASS only when it drew tiles that way, not into RGBA); the script
+  # checks the screen, sends the app to the background and back and waits for the check again (a new surface).
+  android-flutter:
+    name: android / flutter SurfaceProducer
+    needs: archive
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: 3.47.4
+      - name: Rust toolchain from rust-toolchain.toml, with the emulator's target
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-linux-android
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          key: map-hosts-android-flutter
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hosts-archive
+          path: fixture
+      - name: APK (x86_64, debug, the demo's check)
+        working-directory: packages/flutter/example
+        env:
+          BIRDOKULO_ANDROID_ABIS: x86_64
+        run: |
+          flutter build apk --debug --target-platform android-x64 \
+            --dart-define=BIRDOKULO_ARCHIVE=/data/user/0/org.birdokulo.birdokulo_map_demo/files/musterstadt.bmap \
+            --dart-define=BIRDOKULO_DEMO_VIEW=13.1025,52.1,15 \
+            --dart-define=BIRDOKULO_DEMO_CHECK=surface
+          unzip -l build/app/outputs/flutter-apk/app-debug.apk | grep 'lib/x86_64/libbirdokulo_map_ffi.so'
+      - name: KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run on the emulator
+        run: |
+          sh packages/flutter/example/scripts/run-android-emulator.sh \
+            packages/flutter/example/build/app/outputs/flutter-apk/app-debug.apk fixture/musterstadt.bmap out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: hosts-android-flutter
+          path: |
+            out/*.png
+            out/*.log
+          retention-days: 7
+          if-no-files-found: warn

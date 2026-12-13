@@ -280,6 +280,9 @@ external Pointer<Void> _mapNewForIOSurfaces(Pointer<Void> a0, Pointer<Pointer<Vo
 @Native<Int32 Function(Pointer<Void>, Pointer<Pointer<Void>>, Uint32, Double)>(symbol: 'birdokulo_map_set_iosurfaces')
 external int _mapSetIOSurfaces(Pointer<Void> a0, Pointer<Pointer<Void>> a1, int a2, double a3);
 
+@Native<Int32 Function(Pointer<Void>, Uint32, Pointer<Void>, Pointer<Void>)>(symbol: 'birdokulo_map_set_surface')
+external int _mapSetSurface(Pointer<Void> a0, int a1, Pointer<Void> a2, Pointer<Void> a3);
+
 @Native<Int32 Function(Pointer<Void>)>(symbol: 'birdokulo_map_present_iosurface')
 external int _mapPresentIOSurface(Pointer<Void> a0);
 
@@ -485,6 +488,12 @@ class MapEngine {
       TileArchive._freeMem(list.cast());
     }
   }
+
+  /// Gives a map from [createForSurface] a new surface (ABI 1.4) – `kind`, `handle`, `display` as there – or, with
+  /// `handle` null, lets its surface go (after the GPU is done with it; [present] returns 1 until it has a new
+  /// one). The map keeps its size, tiles and settings, and draws a full frame next. False if refused.
+  bool setSurface(int kind, Pointer<Void>? handle, {Pointer<Void>? display}) =>
+      _mapSetSurface(_map, kind, handle ?? Pointer.fromAddress(0), display ?? Pointer.fromAddress(0)) == 0;
 
   /// Draws into the next IOSurface in turn and waits until the GPU is done: the index of the surface to show now,
   /// -1 if nothing was drawn ([error] says why when the map cannot draw).

@@ -10,8 +10,9 @@
 // (writes a PNG of the window once the map is idle), BIRDOKULO_DEMO_EXIT=1 (quits afterwards), BIRDOKULO_DEMO_VIEW
 // (`lon,lat,zoom` instead of a search), BIRDOKULO_DEMO_PITCH and BIRDOKULO_DEMO_BEARING (degrees), BIRDOKULO_DEMO_LABELS
 // (label layers, see `MapEngine.setLabelMask`), BIRDOKULO_DEMO_FOOTPRINTS=1 (buildings as 2D footprints), BIRDOKULO_DEMO_FRAMES (turns that many frames by a degree each
-// before the screenshot, so the stats line gives a median frame time), BIRDOKULO_ZERO_COPY=0 (the RGBA path on iOS and
-// macOS instead of IOSurfaces – to compare). BIRDOKULO_THEME: a built-in theme id or a style file (theme_picker.dart).
+// before the screenshot, so the stats line gives a median frame time), BIRDOKULO_ZERO_COPY=0 (the RGBA path on iOS, macOS and
+// Android instead of drawing without a copy – to compare), BIRDOKULO_DEMO_CHECK=surface|texture|image (logs PASS or
+// FAIL: tiles drawn that way – after the demo and whenever the app comes back to the foreground; for CI). BIRDOKULO_THEME: a built-in theme id or a style file (theme_picker.dart).
 //
 // Input: drag to pan; scroll or pinch to zoom; right-drag or Ctrl-drag turns (sideways) and tilts (up and down);
 // on a trackpad, rotating two fingers turns; on a touch screen two fingers pinch, twist to turn and move up or down
@@ -59,6 +60,7 @@ const _defines = {
   'BIRDOKULO_DEMO_FRAMES': String.fromEnvironment('BIRDOKULO_DEMO_FRAMES'),
   'BIRDOKULO_SCREENSHOT': String.fromEnvironment('BIRDOKULO_SCREENSHOT', defaultValue: '-'),
   'BIRDOKULO_DEMO_EXIT': String.fromEnvironment('BIRDOKULO_DEMO_EXIT'),
+  'BIRDOKULO_DEMO_CHECK': String.fromEnvironment('BIRDOKULO_DEMO_CHECK'),
 };
 
 String? _env(String name) =>
@@ -134,6 +136,7 @@ class _MapPageState extends State<MapPage> {
 
   @override
   void dispose() {
+    _lifecycle?.dispose();
     _debounce?.cancel();
     _http.close(force: true);
     super.dispose();
@@ -219,7 +222,32 @@ class _MapPageState extends State<MapPage> {
       debugPrint('screenshot: ${file.path}');
       debugPrint('stats: ${_map.currentState?.statsLine}');
     }
+    final expect = _env('BIRDOKULO_DEMO_CHECK');
+    if (expect != null) {
+      _check('drawn', expect);
+      // Again whenever the app comes back to the foreground: on Android the producer may have taken its surface
+      // away meanwhile (CI sends the app to the background and trims its memory).
+      _lifecycle ??= AppLifecycleListener(onResume: () async {
+        await Future<void>.delayed(const Duration(seconds: 2));
+        await _map.currentState?.idle();
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+        _check('resumed', expect);
+      });
+    }
     if (_env('BIRDOKULO_DEMO_EXIT') == '1') exit(0);
+  }
+
+  AppLifecycleListener? _lifecycle;
+
+  /// For CI (BIRDOKULO_DEMO_CHECK=surface, texture or image): logs PASS when the map drew tiles the expected way.
+  void _check(String when, String expect) {
+    final map = _map.currentState;
+    final into = map?.drawingInto ?? '';
+    final tiles = map?.engine?.stats.tiles ?? 0;
+    final ok = into == expect && tiles > 0 && map?.engine?.error == null;
+    debugPrint('birdokulo-demo: $when ${ok ? 'PASS' : 'FAIL'}: drawing into $into (expected $expect), $tiles tiles, '
+        'surfaces given again: ${map?.surfacesGiven ?? 0}');
+    debugPrint('stats: ${map?.statsLine}');
   }
 
   @override
