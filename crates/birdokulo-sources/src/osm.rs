@@ -4,15 +4,23 @@
 //! `addr:hamlet`) the district. Where `addr:city` is missing – common in Brandenburg – the place is the municipality
 //! (`boundary=administrative`, `admin_level=8`; a city outside any district, *kreisfreie Stadt*, is level 6; in a city
 //! state the state, level 4) the address lies in.
-//! OPEN: relations as addresses (buildings as multipolygons), `addr:place` without a street, districts from
-//! boundaries (level 9/10) where `addr:suburb` is missing.
+//! Relations of `type=multipolygon` (buildings, sites mapped as areas) are addresses too, at the centroid of their
+//! outer rings (0.2.2). OPEN: `addr:place` without a street, districts from boundaries (level 9/10) where
+//! `addr:suburb` is missing.
 //!
 //! Every address also gets the official key of the municipality it lies in (`de:amtlicher_gemeindeschluessel` of the
 //! boundary), so that two places of one name stay two places (spec § 7.2).
 //!
 //! **Named places** (spec § 5.6): nodes and ways with a `name` and one of the tags in [`CATEGORIES`] – shops, sights,
 //! offices, stations … –, with their address where they have one; without `addr:city`, the place is the municipality
-//! they lie in, as for addresses. OPEN: relations (large sites mapped as multipolygons).
+//! they lie in, as for addresses. Since 0.2.2 also relations: `type=multipolygon` at the area-weighted centroid of
+//! their outer rings, and `type=site` or `type=public_transport` (a station's stop area) at the centroid of their
+//! member ways' rings or, where these do not close, the mean of their members' nodes. Each gets an **importance**
+//! (0 to 100) from what OpenStreetMap says of it: a Wikidata entry 40, a Wikipedia article 20, a station of public
+//! transport 10, and its area – from a thousand square metres 5, a hectare 10, ten hectares 20, a square kilometre 30.
+//! Limits: a relation whose members lie partly outside the extract is placed by those inside; relations of relations
+//! (a site of sites) are placed by their direct members only; a relation tagged like its outer way gives two named
+//! places.
 
 use std::{collections::HashMap, path::Path};
 
@@ -110,6 +118,8 @@ struct Address {
     /// A named place's name and category; empty for an address alone.
     name: String,
     category: String,
+    /// What the tags say of its importance (spec § 5.6); its area is added where it has one.
+    importance: u8,
 }
 
 /// The address and, for a named place, name and category of an object: none if it is neither, an error for a house
@@ -126,6 +136,9 @@ fn address<'a>(tags: impl Iterator<Item = (&'a str, &'a str)> + Clone) -> Option
             "addr:suburb" => a.district = v.to_owned(),
             "addr:hamlet" => hamlet = v.to_owned(),
             "name" => a.name = v.trim().to_owned(),
+            "wikidata" => a.importance += 40,
+            "wikipedia" => a.importance += 20,
+            "public_transport" if v == "station" => a.importance += 10,
             _ => {}
         }
     }
@@ -142,6 +155,7 @@ fn address<'a>(tags: impl Iterator<Item = (&'a str, &'a str)> + Clone) -> Option
         return Some(Ok(a));
     }
     a.name.clear();
+    a.importance = 0;
     if a.housenumber.is_empty() {
         return None;
     }
@@ -161,7 +175,65 @@ fn record(a: Address, area: String, lat: f64, lon: f64) -> Record {
         lat: (lat * 1e7).round() / 1e7,
         name: a.name,
         category: a.category,
+        importance: a.importance.min(100),
     }
+}
+
+/// What an area adds to a named place's importance (spec § 5.6), by square metres.
+fn area_importance(square_metres: f64) -> u8 {
+    match square_metres {
+        a if a >= 1e6 => 30,
+        a if a >= 1e5 => 20,
+        a if a >= 1e4 => 10,
+        a if a >= 1e3 => 5,
+        _ => 0,
+    }
+}
+
+/// The area of a closed ring in square metres and its centroid (latitude, longitude): on a plane through its first
+/// point – a few metres off for a site of kilometres, which is enough for ranking and for a point to show.
+fn ring_area(ring: &[(f64, f64)]) -> Option<(f64, (f64, f64))> {
+    let &(lat0, lon0) = ring.first()?;
+    let (mx, my) = (111_320.0 * lat0.to_radians().cos(), 110_540.0);
+    let xy: Vec<(f64, f64)> = ring.iter().map(|(la, lo)| ((lo - lon0) * mx, (la - lat0) * my)).collect();
+    let (mut twice, mut cx, mut cy) = (0.0, 0.0, 0.0);
+    for w in xy.windows(2) {
+        let ((x0, y0), (x1, y1)) = (w[0], w[1]);
+        let cross = x0 * y1 - x1 * y0;
+        twice += cross;
+        cx += (x0 + x1) * cross;
+        cy += (y0 + y1) * cross;
+    }
+    if twice.abs() < 1e-9 {
+        return None;
+    }
+    let (cx, cy) = (cx / (3.0 * twice), cy / (3.0 * twice));
+    Some((twice.abs() / 2.0, (lat0 + cy / my, lon0 + cx / mx)))
+}
+
+/// Where a relation lies, and its area: the area-weighted centroid of the rings its ways close to, else the mean of
+/// all the points of its members. None where none of its members is known.
+fn relation_point(ways: &[Vec<i64>], nodes: &[i64], at: &Nodes) -> Option<((f64, f64), f64)> {
+    let rings: Vec<Vec<(f64, f64)>> = rings(ways.to_vec())
+        .into_iter()
+        .map(|ring| ring.iter().filter_map(|id| at.get(*id)).collect::<Vec<_>>())
+        .filter(|ring| ring.len() > 3 && ring.first() == ring.last())
+        .collect();
+    let (mut area, mut lat, mut lon) = (0.0, 0.0, 0.0);
+    for (a, (la, lo)) in rings.iter().filter_map(|ring| ring_area(ring)) {
+        area += a;
+        lat += la * a;
+        lon += lo * a;
+    }
+    if area > 0.0 {
+        return Some(((lat / area, lon / area), area));
+    }
+    let points: Vec<(f64, f64)> = ways.iter().flatten().chain(nodes).filter_map(|id| at.get(*id)).collect();
+    let n = points.len() as f64;
+    (n > 0.0).then(|| {
+        let (la, lo) = points.iter().fold((0.0, 0.0), |(a, b), (la, lo)| (a + la, b + lo));
+        ((la / n, lo / n), 0.0)
+    })
 }
 
 /// A municipality's boundary: its name and rings (outer and inner; a point inside an odd number of them is inside).
@@ -290,6 +362,8 @@ pub fn read(path: &Path, mut emit: impl FnMut(Record)) -> Result<Counts, OsmErro
     let mut refs: Vec<i64> = Vec::new();
     // Boundaries: name, official key and member ways.
     let mut boundaries: Vec<(String, String, u8, Vec<i64>)> = Vec::new();
+    // Relations that are addresses or named places: the address, the member ways and nodes.
+    let mut relations: Vec<(Address, Vec<i64>, Vec<i64>)> = Vec::new();
     ElementReader::from_path(path)?.for_each(|element| match &element {
         Element::Node(_) | Element::DenseNode(_) => {}
         Element::Way(w) => match address(w.tags()) {
@@ -301,6 +375,29 @@ pub fn read(path: &Path, mut emit: impl FnMut(Record)) -> Result<Counts, OsmErro
             None => {}
         },
         Element::Relation(r) => {
+            // A multipolygon, a site or a station's stop area that is an address or a named place (spec § 5.6).
+            let kind = r.tags().find(|(k, _)| *k == "type").map(|(_, v)| v);
+            if matches!(kind, Some("multipolygon" | "site" | "public_transport")) {
+                match address(r.tags()) {
+                    Some(Ok(a)) if kind == Some("multipolygon") || !a.name.is_empty() => {
+                        let outer = |role: &str| kind != Some("multipolygon") || role.is_empty() || role == "outer";
+                        let mut ways = Vec::new();
+                        let mut nodes = Vec::new();
+                        for m in r.members() {
+                            let role = m.role().unwrap_or("");
+                            match m.member_type {
+                                RelMemberType::Way if outer(role) => ways.push(m.member_id),
+                                RelMemberType::Node if kind != Some("multipolygon") => nodes.push(m.member_id),
+                                _ => {}
+                            }
+                        }
+                        relations.push((a, ways, nodes));
+                    }
+                    Some(Err(())) => counts.skipped += 1,
+                    _ => {}
+                }
+                return;
+            }
             let tags: HashMap<&str, &str> = r.tags().collect();
             let area = tags
                 .get("de:amtlicher_gemeindeschluessel")
@@ -327,18 +424,24 @@ pub fn read(path: &Path, mut emit: impl FnMut(Record)) -> Result<Counts, OsmErro
             }
         }
     })?;
-    let mut boundary_ways: HashMap<i64, Vec<i64>> =
-        boundaries.iter().flat_map(|(_, _, _, ids)| ids.iter().map(|id| (*id, Vec::new()))).collect();
+    let mut member_ways: HashMap<i64, Vec<i64>> = boundaries
+        .iter()
+        .flat_map(|(_, _, _, ids)| ids)
+        .chain(relations.iter().flat_map(|(_, ways, _)| ways))
+        .map(|id| (*id, Vec::new()))
+        .collect();
     ElementReader::from_path(path)?.for_each(|element| {
         if let Element::Way(w) = &element
-            && let Some(refs) = boundary_ways.get_mut(&w.id())
+            && let Some(refs) = member_ways.get_mut(&w.id())
         {
             *refs = w.refs().collect();
         }
     })?;
     refs.shrink_to_fit();
     ways.shrink_to_fit();
-    let mut wanted = Nodes::new(refs.iter().chain(boundary_ways.values().flatten()).copied().collect());
+    let relation_nodes = relations.iter().flat_map(|(_, _, nodes)| nodes);
+    let mut wanted =
+        Nodes::new(refs.iter().chain(member_ways.values().flatten()).chain(relation_nodes).copied().collect());
     ElementReader::from_path(path)?.for_each(|element| {
         if let Some((id, lat, lon)) = node(&element) {
             wanted.set(id, lat, lon);
@@ -347,8 +450,7 @@ pub fn read(path: &Path, mut emit: impl FnMut(Record)) -> Result<Counts, OsmErro
     let boundaries: Vec<Boundary> = boundaries
         .into_iter()
         .filter_map(|(name, area, rank, ids)| {
-            let members =
-                ids.iter().filter_map(|id| boundary_ways.get(id)).filter(|r| !r.is_empty()).cloned().collect();
+            let members = ids.iter().filter_map(|id| member_ways.get(id)).filter(|r| !r.is_empty()).cloned().collect();
             let rings: Vec<Vec<(f64, f64)>> = rings(members)
                 .into_iter()
                 .map(|ring| ring.iter().filter_map(|id| wanted.get(*id)).collect())
@@ -398,19 +500,37 @@ pub fn read(path: &Path, mut emit: impl FnMut(Record)) -> Result<Counts, OsmErro
         }
     })?;
     let mut start = 0;
-    for (a, end) in ways {
+    for (mut a, end) in ways {
         let way = &refs[start..end];
         start = end;
         // A closed way names its first node twice.
-        let nodes = if way.len() > 1 && way.first() == way.last() { &way[1..] } else { way };
+        let closed = way.len() > 1 && way.first() == way.last();
+        let nodes = if closed { &way[1..] } else { way };
         let points: Vec<(f64, f64)> = nodes.iter().filter_map(|id| wanted.get(*id)).collect();
         if points.is_empty() {
             unlocated += 1;
             continue;
         }
+        if closed && !a.name.is_empty() {
+            let ring: Vec<(f64, f64)> = way.iter().filter_map(|id| wanted.get(*id)).collect();
+            let area = ring_area(&ring).map_or(0.0, |(area, _)| area);
+            a.importance = a.importance.saturating_add(area_importance(area));
+        }
         let n = points.len() as f64;
         let (lat, lon) = points.iter().fold((0.0, 0.0), |(a, b), (la, lo)| (a + la, b + lo));
         place(a, lat / n, lon / n, &mut emit);
+    }
+    for (mut a, ways, nodes) in relations {
+        let members: Vec<Vec<i64>> =
+            ways.iter().filter_map(|id| member_ways.get(id)).filter(|r| !r.is_empty()).cloned().collect();
+        let Some(((lat, lon), area)) = relation_point(&members, &nodes, &wanted) else {
+            unlocated += 1;
+            continue;
+        };
+        if !a.name.is_empty() {
+            a.importance = a.importance.saturating_add(area_importance(area));
+        }
+        place(a, lat, lon, &mut emit);
     }
     counts.skipped += unlocated + skipped;
     Ok(counts)
@@ -443,6 +563,48 @@ mod tests {
         let named = address(tags(&[("name", "Kiosk"), ("shop", "kiosk"), ("addr:housenumber", "1")]));
         assert!(named.unwrap().unwrap().housenumber.is_empty());
         assert!(address(tags(&[("addr:housenumber", "1")])).unwrap().is_err());
+    }
+
+    #[test]
+    fn importance_from_tags_and_area() {
+        let tags = |list: &'static [(&'static str, &'static str)]| list.iter().copied();
+        let station = address(tags(&[
+            ("name", "Leipzig Hauptbahnhof"),
+            ("railway", "station"),
+            ("public_transport", "station"),
+            ("wikidata", "Q1"),
+            ("wikipedia", "de:Leipzig Hauptbahnhof"),
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!((station.category.as_str(), station.importance), ("railway=station", 70));
+        let bar = address(tags(&[("name", "Hauptbahnhof"), ("amenity", "bar")])).unwrap().unwrap();
+        assert_eq!(bar.importance, 0);
+        // An address alone has none, whatever its tags say.
+        let house = address(tags(&[("addr:street", "A"), ("addr:housenumber", "1"), ("wikidata", "Q2")]));
+        assert_eq!(house.unwrap().unwrap().importance, 0);
+        assert_eq!([500.0, 5e3, 5e4, 5e5, 5e6].map(area_importance), [0, 5, 10, 20, 30]);
+    }
+
+    #[test]
+    fn areas_and_centroids() {
+        // A square of about 111 m by 111 m at the equator, closed.
+        let d = 0.001;
+        let square = [(0.0, 0.0), (0.0, d), (d, d), (d, 0.0), (0.0, 0.0)];
+        let (area, (lat, lon)) = ring_area(&square).unwrap();
+        assert!((area - 111.32 * 110.54).abs() < 1.0, "{area}");
+        assert!((lat - d / 2.0).abs() < 1e-9 && (lon - d / 2.0).abs() < 1e-9);
+        assert!(ring_area(&square[..2]).is_none(), "no area");
+        // A relation of two ways that close to the square, and one of a node alone.
+        let mut at = Nodes::new(vec![1, 2, 3, 4, 9]);
+        for (id, (la, lo)) in [1, 2, 3, 4].into_iter().zip(square) {
+            at.set(id, la, lo);
+        }
+        at.set(9, 1.0, 2.0);
+        let ((lat, lon), area) = relation_point(&[vec![1, 2, 3], vec![3, 4, 1]], &[], &at).unwrap();
+        assert!((lat - d / 2.0).abs() < 1e-7 && (lon - d / 2.0).abs() < 1e-7 && area > 12_000.0);
+        assert_eq!(relation_point(&[vec![1, 2]], &[9], &at).map(|(_, a)| a), Some(0.0), "open: the mean");
+        assert!(relation_point(&[vec![7, 8]], &[], &at).is_none());
     }
 
     #[test]

@@ -93,6 +93,71 @@ const CANDIDATES_ANYWHERE: usize = 200;
 /// (0.75), below a place (0.85) – "Berlin" is the city, not a shop called Berlin.
 const WHOLE: f64 = 0.8;
 const PART: f64 = 0.78;
+/// What prominence adds to the score at most (spec § 5.6): a prominent named place found by a part of its name comes
+/// before an obscure one of exactly that name – "Fernsehturm" is the tower in Berlin, not a bar called so –, and the
+/// score stays below a place's (0.85).
+const PROMINENT: f64 = 0.04;
+
+/// Between a category and the importance kept with it in the index (spec § 5.6, § 7.2): the unit separator, which no
+/// tag of OpenStreetMap holds.
+const MARK: char = '\u{1f}';
+
+/// A category as the index keeps it: with the named place's importance, where it has one.
+pub(crate) fn stored_category(category: &str, importance: u8) -> String {
+    if importance == 0 { category.to_owned() } else { format!("{category}{MARK}{}", importance.min(100)) }
+}
+
+/// A category as the index keeps it, split into the category and the importance.
+pub(crate) fn split_category(stored: &str) -> (&str, u8) {
+    match stored.split_once(MARK) {
+        Some((category, importance)) => (category, importance.parse::<u8>().map_or(0, |i| i.min(100))),
+        None => (stored, 0),
+    }
+}
+
+/// How much people look for a kind of named place by its name, 0 to 100 (spec § 5.6): stations, airports and sights
+/// most, then public buildings and large venues, then shops, restaurants, offices and crafts – there are many of
+/// those, and their names are often those of something bigger ("Hauptbahnhof", "Fernsehturm", "Zum Dom").
+pub fn category_weight(category: &str) -> u8 {
+    let (key, value) = category.split_once('=').unwrap_or((category, ""));
+    match (key, value) {
+        ("railway", "station") | ("aeroway", "aerodrome") => 100,
+        ("tourism", "attraction" | "museum" | "zoo" | "theme_park" | "aquarium") => 80,
+        ("historic", "castle" | "monument" | "city_gate" | "palace" | "fort") => 80,
+        ("leisure", "stadium") | ("amenity", "university" | "townhall" | "theatre" | "concert_hall") => 70,
+        ("aeroway", "terminal") | ("man_made", "lighthouse" | "tower" | "observatory") => 70,
+        ("amenity", "hospital" | "place_of_worship" | "arts_centre" | "ferry_terminal" | "bus_station") => 60,
+        ("railway", "halt") | ("leisure", "park" | "garden" | "nature_reserve") | ("tourism", "viewpoint") => 60,
+        ("historic", _) | ("man_made", _) => 50,
+        ("amenity", "college" | "library" | "cinema" | "courthouse" | "prison" | "school") => 50,
+        ("shop", "mall" | "department_store") | ("office", "government") => 50,
+        ("tourism", _) => 40,
+        ("leisure", _) => 30,
+        ("amenity", "restaurant" | "cafe" | "bar" | "pub" | "fast_food" | "biergarten" | "ice_cream") => 20,
+        ("amenity", _) => 30,
+        ("shop" | "office" | "healthcare", _) => 20,
+        _ => 10,
+    }
+}
+
+/// How prominent a named place is, 0 to 100: its category's weight and the importance the source gives it, half
+/// each (spec § 5.6).
+pub(crate) fn prominence(stored_category: &str) -> u8 {
+    let (category, importance) = split_category(stored_category);
+    ((u16::from(category_weight(category)) + u16::from(importance)) / 2) as u8
+}
+
+/// Whether a name is the words asked for and the name of its place, in either order – "Leipzig Hauptbahnhof" for
+/// "Hauptbahnhof Leipzig", "Berliner Fernsehturm" for "Fernsehturm Berlin", "Frankfurt (Main) Hauptbahnhof" for
+/// "Hauptbahnhof Frankfurt": the rest of the name starts with a key of its place and is at most a few letters longer.
+fn name_and_place(name: &str, wanted: &str, named: &NamedView) -> bool {
+    let rest = name.strip_prefix(wanted).or_else(|| name.strip_suffix(wanted)).filter(|r| !r.is_empty());
+    let Some(rest) = rest else { return false };
+    [named.place_key, named.short_key, named.district_key]
+        .iter()
+        .filter(|k| k.chars().count() >= COMPLETE_MIN)
+        .any(|k| rest.starts_with(*k) && rest.len() <= k.len() + 6)
+}
 
 /// The named places one reading of a query names, with the street their name stands in (the query's street words)
 /// and the place they lie in. `unfinished` is the last word where it may be unfinished (spec § 5.5).
@@ -138,11 +203,17 @@ pub(crate) fn find(store: &impl Store, reading: &Reading, unfinished: Option<&st
             continue;
         }
         let Some((place_errors, place_completed)) = in_place(&named, &place, place_unfinished) else { continue };
-        let whole = key(named.name) == wanted || (completed && key(named.name).starts_with(&wanted));
+        let name = key(named.name);
+        let whole = name == wanted
+            || (completed && name.starts_with(&wanted))
+            || (!place.is_empty() && errors == 0 && name_and_place(&name, &wanted, &named));
         let natural = if reading.natural { 0.0 } else { 0.05 };
-        let score = (if whole { WHOLE } else { PART }) - natural - (errors + place_errors) as f64 * 0.05;
+        let prominence = prominence(named.category);
+        let score = (if whole { WHOLE } else { PART }) - natural - (errors + place_errors) as f64 * 0.05
+            + PROMINENT * f64::from(prominence) / 100.0;
         let mut hit = answer(&named, store);
-        hit.score = (score * 100.0).round().max(0.0) / 100.0;
+        hit.score = (score * 100.0).round().clamp(0.0, 84.0) / 100.0;
+        hit.prominence = prominence;
         // While its name is being typed, a named place ranks with the completions: an abbreviation like "Hamb." or a
         // shop called "Frankf" must not hide the place the typed letters start (§ 5.5, § 5.6).
         let completed = completed || place_completed || name_unfinished;
@@ -194,7 +265,7 @@ pub(crate) fn answer(named: &NamedView, store: &impl Store) -> Hit {
         attribution: crate::attribution::attributions(&sources),
         sources,
         name: Some(named.name.to_owned()),
-        category: Some(named.category.to_owned()),
+        category: Some(split_category(named.category).0.to_owned()),
         place_size: named.place_size,
         ..Hit::default()
     };
@@ -205,6 +276,17 @@ pub(crate) fn answer(named: &NamedView, store: &impl Store) -> Hit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn categories_keep_the_importance() {
+        assert_eq!(stored_category("railway=station", 0), "railway=station");
+        assert_eq!(split_category(&stored_category("railway=station", 60)), ("railway=station", 60));
+        assert_eq!(split_category("shop=bakery"), ("shop=bakery", 0));
+        assert_eq!(prominence(&stored_category("railway=station", 60)), 80);
+        assert!(prominence("railway=station") > prominence("amenity=restaurant"));
+        assert!(prominence("tourism=attraction") > prominence("amenity=bar"));
+        assert!(prominence("amenity=bar\u{1f}100") < prominence("railway=station\u{1f}100"));
+    }
 
     #[test]
     fn a_name_is_found_by_its_parts() {

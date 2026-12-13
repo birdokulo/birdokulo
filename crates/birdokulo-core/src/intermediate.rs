@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The intermediate format (spec § 7.2): UTF-8 CSV, header
-//! `source,street,housenumber,postcode,place,district,area,lon,lat,name,category`, one address or named place per
-//! line, fields in double quotes where they hold a comma or a quote. The format of 0.2.0, without `name` and
-//! `category`, is still read: its lines are addresses.
+//! `source,street,housenumber,postcode,place,district,area,lon,lat,name,category,importance`, one address or named
+//! place per line, fields in double quotes where they hold a comma or a quote. The formats of 0.2.0, without `name`
+//! and `category`, and of 0.2.1, without `importance`, are still read: their lines are addresses, and named places
+//! of importance 0.
 
 use crate::index::Record;
 
 /// The header every file starts with.
-pub const HEADER: &str = "source,street,housenumber,postcode,place,district,area,lon,lat,name,category";
+pub const HEADER: &str = "source,street,housenumber,postcode,place,district,area,lon,lat,name,category,importance";
+/// The header of 0.2.1: without the importance of named places.
+pub const HEADER_0_2_1: &str = "source,street,housenumber,postcode,place,district,area,lon,lat,name,category";
 /// The header of 0.2.0: addresses only.
 pub const HEADER_0_2_0: &str = "source,street,housenumber,postcode,place,district,area,lon,lat";
 
@@ -53,7 +56,8 @@ fn field(text: &str) -> String {
 /// One address as a line of the format, without the line break.
 pub fn line(r: &Record) -> String {
     [&r.source, &r.street, &r.housenumber, &r.postcode, &r.place, &r.district, &r.area].map(|f| field(f)).join(",")
-        + &format!(",{},{},{},{}", r.lon, r.lat, field(&r.name), field(&r.category))
+        + &format!(",{},{},{},{},", r.lon, r.lat, field(&r.name), field(&r.category))
+        + &if r.importance > 0 { r.importance.to_string() } else { String::new() }
 }
 
 /// Every address of a file; empty lines are skipped.
@@ -70,7 +74,7 @@ pub fn parse(text: &str) -> Result<Vec<Record>, FormatError> {
 /// Checks the first line, so that a reader can go line by line without holding a whole file.
 pub fn header(line: &str) -> Result<(), FormatError> {
     let line = line.trim_start_matches('\u{feff}').trim();
-    if line == HEADER || line == HEADER_0_2_0 { Ok(()) } else { Err(FormatError::Header) }
+    if [HEADER, HEADER_0_2_1, HEADER_0_2_0].contains(&line) { Ok(()) } else { Err(FormatError::Header) }
 }
 
 /// One line after the header; `number` counts from 1 and names the line in an error. An empty line is none.
@@ -84,14 +88,34 @@ pub fn record(number: usize, line: &str) -> Result<Option<Record>, FormatError> 
     if f.len() == 9 {
         f.extend([String::new(), String::new()]);
     }
-    let [source, street, housenumber, postcode, place, district, area, lon, lat, name, category] =
-        <[String; 11]>::try_from(f).map_err(|f| wrong(&format!("{} fields instead of 11", f.len())))?;
+    if f.len() == 11 {
+        f.push(String::new());
+    }
+    let [source, street, housenumber, postcode, place, district, area, lon, lat, name, category, importance] =
+        <[String; 12]>::try_from(f).map_err(|f| wrong(&format!("{} fields instead of 12", f.len())))?;
     let lon: f64 = lon.trim().parse().map_err(|_| wrong("lon is not a number"))?;
     let lat: f64 = lat.trim().parse().map_err(|_| wrong("lat is not a number"))?;
     if !(-180.0..=180.0).contains(&lon) || !(-90.0..=90.0).contains(&lat) {
         return Err(wrong("coordinate out of range"));
     }
-    Ok(Some(Record { source, street, housenumber, postcode, place, district, area, lon, lat, name, category }))
+    let importance = match importance.trim() {
+        "" => 0,
+        text => text.parse::<u8>().ok().filter(|i| *i <= 100).ok_or_else(|| wrong("importance is not 0 to 100"))?,
+    };
+    Ok(Some(Record {
+        source,
+        street,
+        housenumber,
+        postcode,
+        place,
+        district,
+        area,
+        lon,
+        lat,
+        name,
+        category,
+        importance,
+    }))
 }
 
 #[cfg(test)]
@@ -124,8 +148,14 @@ mod tests {
         (named.name, named.category) = ("Café \"Zum Weg\", am Markt".into(), "amenity=cafe".into());
         named.housenumber.clear();
         let written = line(&named);
-        assert!(written.ends_with(",\"Café \"\"Zum Weg\"\", am Markt\",amenity=cafe"), "{written}");
+        assert!(written.ends_with(",\"Café \"\"Zum Weg\"\", am Markt\",amenity=cafe,"), "{written}");
+        assert_eq!(parse(&format!("{HEADER}\n{written}\n")).unwrap(), [named.clone()]);
+        assert_eq!(parse(&format!("{HEADER_0_2_1}\n{}\n", written.trim_end_matches(','))).unwrap(), [named.clone()]);
+        named.importance = 60;
+        let written = line(&named);
+        assert!(written.ends_with(",amenity=cafe,60"), "{written}");
         assert_eq!(parse(&format!("{HEADER}\n{written}\n")).unwrap(), [named]);
+        assert!(matches!(parse(&format!("{HEADER}\nbe,x,1,,o,,,13,52,n,c,101\n")), Err(FormatError::Line(2, _))));
         assert!(matches!(parse(&format!("{HEADER}\nbe,x,1,,o,,,13,52,n\n")), Err(FormatError::Line(2, _))));
     }
 }

@@ -528,3 +528,69 @@ fn reverse_finds_the_nearest_addresses() {
     assert!(hits.windows(2).all(|w| w[0].distance <= w[1].distance));
     assert!(near(0.0, 0.0, 5, 10_000.0).is_empty());
 }
+
+/// Named places of the same name in several places, as in the data: a station, a bus station, a restaurant and a bar
+/// called like the station or tower, towers with and without entries in Wikidata.
+fn with_namesakes() -> Index {
+    let mut index = with_names();
+    let mut add = |street: &str, place: &str, lon: f64, lat: f64, name: &str, category: &str, importance: u8| {
+        let mut r = record(street, "", place, "");
+        (r.lon, r.lat, r.name, r.category, r.importance) = (lon, lat, name.into(), category.into(), importance);
+        assert!(index.add(&r), "{r:?}");
+    };
+    add("Willy-Brandt-Platz", "Leipzig", 12.3820, 51.3455, "Hauptbahnhof", "amenity=restaurant", 0);
+    add("Willy-Brandt-Platz", "Leipzig", 12.3810, 51.3450, "Hauptbahnhof", "amenity=bus_station", 0);
+    add("Willy-Brandt-Platz", "Leipzig", 12.3826, 51.3451, "Leipzig Hauptbahnhof", "railway=station", 100);
+    add("Bahnhofsplatz", "Leipzig", 12.3700, 51.3400, "Hauptbahnhof Grill", "amenity=fast_food", 0);
+    add("Porschestraße", "Wolfsburg", 10.7865, 52.4227, "Fernsehturm", "amenity=bar", 0);
+    add("Alexanderplatz", "Berlin", 13.4115, 52.5215, "Fernsehturm", "amenity=bar", 0);
+    add("Hauptstraße", "Kleinstadt", 11.0, 50.0, "Fernsehturm", "man_made=tower", 0);
+    let mut house = record("Willy-Brandt-Platz", "5", "Leipzig", "");
+    (house.lon, house.lat) = (12.3830, 51.3440);
+    assert!(index.add(&house));
+    index
+}
+
+#[test]
+fn prominent_named_places_first() {
+    let mut index = with_namesakes();
+    // The tower in Berlin has entries in Wikidata and Wikipedia and an area: importance 70.
+    let mut r = record("Panoramastraße", "", "Berlin", "");
+    (r.lon, r.lat, r.name, r.category, r.importance) =
+        (13.4094, 52.5208, "Berliner Fernsehturm".into(), "tourism=attraction".into(), 70);
+    assert!(index.add(&r));
+    let frozen = crate::frozen::Frozen::open(index.to_bytes()).unwrap();
+    for store in [&index as &dyn Geocoder, &frozen] {
+        let names = |query: &str| -> Vec<(String, String)> {
+            store
+                .search(query, 5)
+                .into_iter()
+                .filter(|h| h.quality == Quality::Name)
+                .map(|h| (h.name.unwrap_or_default(), h.category.unwrap_or_default()))
+                .collect()
+        };
+        // The station, not the restaurant called "Hauptbahnhof": the name is the words asked for and the place's.
+        for query in ["Hauptbahnhof Leipzig", "Hauptbahnhof, Leipzig", "Leipzig Hauptbahnhof", "Hauptbahnhof"] {
+            let first = names(query).into_iter().next();
+            assert_eq!(first, Some(("Leipzig Hauptbahnhof".into(), "railway=station".into())), "{query}");
+        }
+        let leipzig = names("Hauptbahnhof Leipzig");
+        let bus = leipzig.iter().position(|(_, c)| c == "amenity=bus_station").unwrap();
+        let restaurant = leipzig.iter().position(|(_, c)| c == "amenity=restaurant").unwrap();
+        assert!(bus < restaurant, "a bus station before a restaurant of the same name: {leipzig:?}");
+        // "Fernsehturm" alone: the prominent tower, not a bar of that name; with a place, the tower there.
+        assert_eq!(names("Fernsehturm")[0].0, "Berliner Fernsehturm");
+        assert_eq!(names("Fernsehturm, Berlin")[0].0, "Berliner Fernsehturm");
+        assert_eq!(names("Fernsehturm Berlin")[0].0, "Berliner Fernsehturm");
+        assert_eq!(names("Fernsehturm Stuttgart")[0].0, "Fernsehturm Stuttgart");
+        assert_eq!(names("Fernsehturm Wolfsburg")[0], ("Fernsehturm".into(), "amenity=bar".into()), "the only one");
+        // The category is answered without the importance kept with it.
+        assert!(
+            store.search("Fernsehturm", 10).iter().all(|h| !h.category.as_deref().unwrap_or("").contains('\u{1f}'))
+        );
+        // Still below a place of that name.
+        let hit = &store.search("Leipzig", 1)[0];
+        assert_eq!(hit.quality, Quality::Place);
+        assert!(store.search("Hauptbahnhof", 5).iter().all(|h| h.score < 0.85));
+    }
+}
