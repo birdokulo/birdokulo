@@ -236,9 +236,10 @@ byte buffer each way), so a hand-written C ABI (`crates/birdokulo-map-ffi/includ
 maintain, needs no Dart packages and serves any other native host (Swift, Kotlin, C) as well. The library owns the
 staging buffer for tile bytes, so Dart needs no allocator.
 
-The Flutter demo renders offscreen and copies RGBA pixels into a `ui.Image` (engine 1–2 ms, the copy into Flutter
-6–11 ms per frame). A zero-copy path – a shared Metal texture (IOSurface) registered as a Flutter `Texture` – is the
-next step (OPEN); it needs a few lines of platform code per OS.
+On iOS and macOS the map widget draws into IOSurfaces that Flutter shows as a `Texture` – no copy through the CPU
+(since 0.2.3, see "Flutter without a copy"). Elsewhere it renders offscreen and copies RGBA pixels into a `ui.Image`
+(engine 1–2 ms, the copy into Flutter 6–11 ms per frame); on Android, drawing into a Flutter `SurfaceProducer` through
+its `ANativeWindow` (kind 4) is the next step (OPEN, see there).
 
 ## Using the C ABI directly
 
@@ -398,6 +399,10 @@ labels). The WASM module exports `abi_version()`, equal to `birdokulo_map_abi_ve
 New in ABI 1.3 (0.2.2): `birdokulo_map_present_read` (see "Drawing into a surface"). The WASM module's `abi_version()`
 says 1.3 as well; on the web a canvas is read back with `capture()` as before.
 
+New in ABI 1.4 (0.2.3): `birdokulo_map_new_for_iosurfaces`, `_set_iosurfaces`, `_present_iosurface` (see "Drawing
+into IOSurfaces"; on platforms other than iOS and macOS they exist and fail with error 3). The WASM module's
+`abi_version()` says 1.4; the web has nothing like them.
+
 ## Embedding
 
 What a host needs beyond drawing one map into RGBA (0.2.1). Everything is in `birdokulo-map` and exposed 1:1: C ABI
@@ -414,18 +419,18 @@ error); `birdokulo_map_resize` reconfigures the surface; `birdokulo_map_render` 
 the surface); with NULL it gets a device of its own, picked for the surface. The handles must outlive the map.
 Window ids are passed cast to a pointer.
 
-| kind | platform | `handle` | `display` | tested (0.2.2) |
+| kind | platform | `handle` | `display` | tested (0.2.3; CI: *Map packages* on main, 2026-12-13) |
 |---|---|---|---|---|
-| 1 | iOS, macOS | `CAMetalLayer *` | NULL | macOS: run locally (host program, unit test); iOS simulator: run locally, with its screenshot; both in CI, pending its first run |
-| 2 | macOS | `NSView *` (wgpu adds a Metal layer) | NULL | run locally; in CI, pending its first run |
-| 3 | iOS | `UIView *` | NULL | iOS simulator: run locally, with its screenshot; in CI, pending its first run; no device yet (OPEN) |
-| 4 | Android | `ANativeWindow *` (`ANativeWindow_fromSurface`) | NULL | APK built in CI; run on an emulator in CI (not counted until it has passed once); OPEN |
-| 5 | Windows | `HWND` | `HINSTANCE` or NULL | run in CI (Direct3D 12, WARP); OPEN until its first run |
-| 6 | Linux | `wl_surface *` | `wl_display *` (required) | run in CI (weston headless; Vulkan by lavapipe, GL by llvmpipe). With GL the frame draws but cannot be read back – wgpu's OpenGL backend cannot copy from a surface (`present_read` gives error 3), and Wayland has no copy of the window: skipped, not checked |
-| 7 | Linux | Xlib `Window` | `Display *` | run in CI (Xvfb; Vulkan by lavapipe, GL by llvmpipe), the window read back from the X server too – with GL only from there (`present_read` cannot copy from a GL surface) |
-| 8 | Linux | XCB window id | `xcb_connection_t *` | run in CI (Xvfb, lavapipe), the window read back from the X server too; OPEN until its first run |
-| 9 | Windows (WinUI) | `SwapChainPanel` (DX12) | NULL | library built in CI only: a host needs a WinUI or UWP app around the panel (OPEN) |
-| 10 | Windows | `IDCompositionVisual *` (DX12) | NULL | built in CI; run where the session has DirectComposition (a hosted runner may not: then skipped with a warning); OPEN |
+| 1 | iOS, macOS | `CAMetalLayer *` | NULL | passed locally (macOS host program, unit test; iOS simulator with its screenshot) and in CI (macOS runner, iOS 27.2 simulator: read back and screenshot) |
+| 2 | macOS | `NSView *` (wgpu adds a Metal layer) | NULL | passed locally and in CI |
+| 3 | iOS | `UIView *` | NULL | passed locally and in CI (simulator, read back and screenshot); no device yet (OPEN) |
+| 4 | Android | `ANativeWindow *` (`ANativeWindow_fromSurface`) | NULL | passed in CI: x86_64 emulator, Vulkan by SwiftShader, read back and `screencap`; no device yet (OPEN) |
+| 5 | Windows | `HWND` | `HINSTANCE` or NULL | passed in CI (Windows Server 2025, Direct3D 12 on WARP) |
+| 6 | Linux | `wl_surface *` | `wl_display *` (required) | passed in CI with Vulkan (weston headless, lavapipe). With GL (llvmpipe) the frame draws but cannot be read back – wgpu's OpenGL backend cannot copy from a surface (`present_read` gives error 3), and Wayland has no copy of the window: skipped by design, not checked |
+| 7 | Linux | Xlib `Window` | `Display *` | passed in CI (Xvfb; Vulkan by lavapipe, GL by llvmpipe), the window read back from the X server too – with GL only from there (`present_read` cannot copy from a GL surface) |
+| 8 | Linux | XCB window id | `xcb_connection_t *` | passed in CI (Xvfb, lavapipe), the window read back from the X server too |
+| 9 | Windows (XAML) | `ISwapChainPanelNative *` of a `SwapChainPanel` (DX12) | NULL | host program `windows/swapchainpanel.cpp` (system XAML in a XAML island) added in 0.2.3, built and run in CI – OPEN until its first run; WinUI 3's panel (Windows App SDK) not run (OPEN) |
+| 10 | Windows | `IDCompositionVisual *` (DX12) | NULL | passed in CI (the runner's session has DirectComposition; where it has not, skipped with a warning) |
 
 A kind the platform does not have fails with error 3 and a message. On Linux, wgpu picks Vulkan or GL (EGL) for the
 surface by what the adapter offers. A surface map without a context gets a wgpu instance of its own that knows the
@@ -433,8 +438,8 @@ host's display (EGL needs it on Linux and Android) and honours wgpu's environmen
 `WGPU_BACKEND=gl` (or `vulkan`, `dx12`, `metal`) picks the backend – CI runs the Xlib and Wayland hosts with both.
 The surface's format is 8-bit BGRA or RGBA where the surface offers one (since 0.2.2; Wayland and Android may list
 10-bit or half-float formats first). The Flutter package binds the functions (`MapEngine.createForSurface`,
-`present`, `presentRead`), but its `MapView` still draws RGBA into an image; a zero-copy Flutter texture needs
-platform code per OS (OPEN).
+`present`, `presentRead`); its `MapView` draws into IOSurfaces on iOS and macOS ("Flutter without a copy") and RGBA
+into an image elsewhere.
 
 **Busy frames:** `birdokulo_map_present` returns 1 when the surface gives no texture – out of date (it is configured
 again), a timeout, or, on macOS, a window that is occluded or not on screen yet (wgpu skips those frames rather than
@@ -454,6 +459,74 @@ per frame, the surface (draw, present, waiting until the GPU is done) 8.9–12.1
 spends 8.6–9.0 ms (the GPU works on in parallel). At 1200 × 800 both were about 5 ms (RGBA 4.8, surface 5.3): the
 saving is the read-back, which grows with the pixels.
 
+### Drawing into IOSurfaces
+
+On iOS and macOS a host can hand the engine IOSurfaces instead of a layer or view (ABI 1.4): whatever takes an
+IOSurface then shows the frame without a copy – Flutter's texture registry (a `CVPixelBuffer` backed by the
+IOSurface), a `CALayer`'s `contents`, AVFoundation.
+
+```c
+IOSurfaceRef surfaces[3];   // same size, 8-bit BGRA (kCVPixelFormatType_32BGRA), e.g. from CVPixelBuffers made
+                            // with kCVPixelBufferIOSurfacePropertiesKey and kCVPixelBufferMetalCompatibilityKey
+BirdokuloMap *map = birdokulo_map_new_for_iosurfaces(NULL, (void *const *)surfaces, 3, 2.0, 14);
+int32_t i = birdokulo_map_present_iosurface(map);   // the surface drawn into: show surfaces[i]
+birdokulo_map_set_iosurfaces(map, (void *const *)bigger, 3, 2.0);   // a new size
+```
+
+- **Size and format:** the map takes the surfaces' size (physical pixels); all must have the same size and the
+  pixel format `'BGRA'`, else NULL / −1 with error 3 and the reason in `birdokulo_map_error_text(NULL)`. 1 to 8
+  surfaces; three let the engine draw while the compositor still shows the frame before.
+- **Lifetime:** the library keeps references of its own to the surfaces (released when the map is freed or gets new
+  ones), so the host may release its own at any time. It never locks them or touches their bytes on the CPU.
+- **Synchronisation:** `birdokulo_map_present_iosurface` draws into the next surface in turn, **waits until the GPU
+  is done** with it and returns its index; from then on the host may show it, on any queue or in any process. It
+  touches no other surface, so the one shown before may still be read. `birdokulo_map_stat(map, 0)` is the time
+  the call took (drawing and the wait).
+- **Resizing:** give new surfaces with `birdokulo_map_set_iosurfaces` (it waits for the GPU before letting the old
+  ones go). After `birdokulo_map_resize` alone, `_present_iosurface` refuses (−1, error 3) until the surfaces fit.
+- The textures are made with Metal from the IOSurfaces (`newTextureWithDescriptor:iosurface:plane:`) and wrapped
+  for wgpu (`create_texture_from_hal`) – in `crates/birdokulo-map-ffi/src/v14.rs`, the only place with `unsafe`.
+  `birdokulo_map_render` returns NULL for such a map, `birdokulo_map_screenshot_png` works.
+
+Checked by the unit test `v14::tests::draws_into_iosurfaces_in_turn` (each surface's first pixel read on the CPU)
+and the macOS host (`examples/hosts/macos/run.sh`, `--kind iosurface`: three IOSurfaces, the one drawn shown as the
+window layer's contents, its pixels read on the CPU and checked – passed locally on 2026-12-13, M1 Max).
+
+**Measured** (M1 Max, real tiles, Berlin Mitte z16, pitch 50°, turning 1° a frame, 60 frames, ignored test
+`v14::tests::iosurfaces_against_rgba`, three runs): at 1600 × 1200 drawing into an IOSurface until the GPU is done
+took a median of 7.1–8.6 ms per frame, drawing offscreen and reading RGBA back 8.0–10.4 ms. The engine side saves
+only the read-back; the large saving is in the host, which no longer copies the pixels (below).
+
+### Flutter without a copy
+
+On iOS and macOS the package is also a Flutter plugin (`packages/flutter/darwin/`, Swift; Swift Package Manager and
+CocoaPods): asked for a texture of a size, it makes three IOSurface-backed, Metal-compatible `CVPixelBuffer`s in
+8-bit BGRA, registers a `FlutterTexture` and hands the IOSurfaces' addresses to Dart; `MapView` makes the engine with
+`MapEngine.createForIOSurfaces`, draws with `presentIOSurface` and tells the plugin which buffer is done, whose
+`copyPixelBuffer` then gives Flutter that buffer (retained, not copied). A new size gets three new buffers; the old
+ones are shown until the first frame in the new ones is done. `MapView(zeroCopy: false)` keeps the RGBA path; it is
+also taken when the plugin is missing (tests, other embedders) or cannot make the buffers.
+
+**Measured** in the demo (`packages/flutter/example`, macOS release build, M1 Max, window 800 × 600 at 2× = 1600 ×
+1200 physical pixels, Berlin Mitte z16, pitch 50°, 60 frames turned by 1°, `BIRDOKULO_DEMO_FRAMES=60`, median of the
+time from the start of a frame until it is handed to Flutter, two runs each):
+
+| Path | Per frame | of which the engine |
+|---|---|---|
+| RGBA copied into a `ui.Image` (`BIRDOKULO_ZERO_COPY=0`) | 11.3–11.5 ms | 6.2–6.8 ms (draw, read back) |
+| IOSurface as a `Texture` (default) | 5.2–5.7 ms | 5.1–6.0 ms (draw, GPU done) |
+
+On the iOS simulator (iPhone Air, iOS 27.2, 1260 × 2736 physical pixels, debug build – Flutter builds no release
+for the simulator –, same view and frames, two runs each) the texture path took 6.3–7.3 ms, the RGBA path
+23.6–25.8 ms. The screenshot of the demo
+(`RepaintBoundary.toImage`) shows the texture's frame, so the scripted demo works on both paths.
+
+**Android (OPEN):** the package still copies RGBA there. The surface path is there in the engine (kind 4, passed on
+the emulator in CI with the host program) – what is missing is the platform glue: a Flutter `SurfaceProducer`, its
+`Surface` turned into an `ANativeWindow` (`ANativeWindow_fromSurface` needs JNI), `MapEngine.createForSurface(4, …)`
+and the surface made again when Flutter recreates it. It cannot be built or run here (no Android SDK on this
+machine), so it waits.
+
 ### Host programs without an SDK
 
 `examples/hosts/` (AGPL) holds a small program per platform that does what an embedding host does: make a window or
@@ -466,14 +539,18 @@ GPU.
 
 | Platform | Program | Run | Platform check besides the read-back |
 |---|---|---|---|
-| macOS | `macos/host.m` (Objective-C, AppKit): `--kind nsview` or `metal-layer` | `macos/run.sh <archive>` – passed locally on 2026-12-13 (M1 Max, both kinds; also `host <de-2d.bmap> 13.405 52.52 15`, the 7.6 GB base map of Germany read by byte ranges) | – (a screen capture needs the user's permission) |
+| macOS | `macos/host.m` (Objective-C, AppKit): `--kind nsview`, `metal-layer` or `iosurface` (ABI 1.4) | `macos/run.sh <archive>` – passed locally on 2026-12-13 (M1 Max, all three kinds; also `host <de-2d.bmap> 13.405 52.52 15`, the 7.6 GB base map of Germany read by byte ranges) and in CI (nsview, metal-layer) | `iosurface`: the IOSurface's pixels read on the CPU; otherwise – (a screen capture needs the user's permission) |
 | iOS | `ios/main.m` (UIKit app without an Xcode project; scene life cycle) | `ios/run-simulator.sh <archive>` – boots a simulator headless, installs, launches per kind; passed locally on 2026-12-13 (iOS 27.2 simulator, both kinds) | `simctl io screenshot`, checked by `check-image.py` |
 | Linux | `linux/host.c`: `--kind xlib`, `xcb` or `wayland` (xdg-shell) | `linux/run.sh <archive> <out> [kinds]` – starts Xvfb and a headless weston if there is no display | X11: the window's content from the X server (`XGetImage`, `xcb_get_image`) |
-| Windows | `windows/host.c` (HWND), `windows/composition.cpp` (DirectComposition; C++ for `dcomp.h`) | `windows/run.cmd <archive> <out>` (MSVC; after `cargo build --release -p birdokulo-map-ffi`) | `PrintWindow`, logged for information only (a flip-model swap chain may not show in it without a desktop compositor) |
+| Windows | `windows/host.c` (HWND), `windows/composition.cpp` (DirectComposition; C++ for `dcomp.h`), `windows/swapchainpanel.cpp` (a XAML `SwapChainPanel` in a XAML island; C++/WinRT with headers made by the Windows SDK's `cppwinrt.exe`, no NuGet, no app package) | `windows/run.cmd <archive> <out> ["hwnd composition swapchainpanel"]` (MSVC; after `cargo build --release -p birdokulo-map-ffi`) | `PrintWindow`, logged for information only (a flip-model swap chain may not show in it without a desktop compositor) |
 | Android | `android/main.c` (NativeActivity, no Java), `AndroidManifest.xml` | `android/build-apk.sh <archive> <out> [abi]` (aapt2, no Gradle), `android/run-emulator.sh <apk> <out>` | `adb exec-out screencap`, checked by `check-image.py` |
 
-Not run locally (no machine for it here): Linux, Windows and Android – their first CI run is OPEN. SwapChainPanel
-(kind 9) has no host program: it needs a WinUI or UWP app (OPEN).
+Not run locally (no machine for it here): Linux, Windows and Android. All of them passed in CI on 2026-12-13 (*Map
+packages* on main, run 49154055361; Wayland with GL skipped by design). The SwapChainPanel host (0.2.3) has not run
+yet: its CI step reports without failing until it has passed once, and exits with 77 (skipped, with a warning) where
+the session cannot host XAML – OPEN until then. It covers the system XAML panel (`Windows.UI.Xaml`, as UWP apps
+use); WinUI 3's (`Microsoft.UI.Xaml`, Windows App SDK) needs the SDK's NuGet packages and runtime and is not run
+(OPEN).
 
 ### Several maps on one device
 
@@ -1604,7 +1681,9 @@ Frame time (headless, draw plus readback, median of 30, M1 Max):
 
 Browser pane (1024×768 @2×), time of `render()` in JavaScript while turning: WebGPU 0.2–0.6 ms, WebGL 2 (ANGLE
 Metal) 0.5 ms; GPU time is not measured there (OPEN: timestamp queries). Flutter (macOS, release): engine
-2.2–2.9 ms, copy into a Flutter image 14–21 ms at about 1600×1200 (the copy dominates; zero-copy texture OPEN).
+2.2–2.9 ms, copy into a Flutter image 14–21 ms at about 1600×1200 (0.2.2; the copy dominated). Since 0.2.3 the
+frame goes to Flutter as an IOSurface texture: 5.2–5.7 ms per frame against 11.3–11.5 ms for the RGBA path, measured
+the same way at 1600 × 1200 (see "Flutter without a copy").
 
 ### Buildings for all of Germany (2026-12-11)
 
