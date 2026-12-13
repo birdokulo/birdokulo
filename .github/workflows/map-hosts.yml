@@ -4,9 +4,9 @@
 # load a tile archive of the synthetic town in tests/fixtures/map, read the presented frame back from the surface
 # (birdokulo_map_present_read) and check that it is not blank – where the platform allows, its own screenshot too.
 # Called by map.yml. Runners have no GPU: Linux draws with Mesa (lavapipe, llvmpipe), Windows with Direct3D 12's WARP,
-# macOS and the iOS simulator with Metal, the Android emulator with SwiftShader. Added in 0.2.2; every job is OPEN
-# until its first run. Jobs marked `continue-on-error` report without failing the workflow until they have passed
-# once (then drop the mark).
+# macOS and the iOS simulator with Metal, the Android emulator with SwiftShader. Added in 0.2.2; every job passed on
+# main on 2026-12-13 (run 49154055361; Wayland with GL skips its check by design, docs/map.md). Steps marked
+# `continue-on-error` report without failing the workflow until they have passed once (then drop the mark).
 name: Map engine, hosts
 
 on:
@@ -48,7 +48,6 @@ jobs:
     needs: archive
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    continue-on-error: ${{ matrix.backend == 'gl' }}
     strategy:
       fail-fast: false
       matrix:
@@ -125,10 +124,10 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
-  # An HWND, and an IDCompositionVisual where the runner's session has DirectComposition. SwapChainPanel (kind 9)
-  # needs a WinUI or UWP app around it: not built here (OPEN).
+  # An HWND, an IDCompositionVisual where the runner's session has DirectComposition, and a XAML SwapChainPanel in a
+  # XAML island (kind 9; added in 0.2.3, reported without failing until it has passed once).
   windows:
-    name: windows / hwnd, composition visual
+    name: windows / hwnd, composition visual, SwapChainPanel
     needs: archive
     runs-on: windows-latest
     timeout-minutes: 45
@@ -149,7 +148,11 @@ jobs:
         run: cargo build --release --locked -p birdokulo-map-ffi
       - name: Draw into an HWND and a composition visual
         shell: cmd
-        run: examples\hosts\windows\run.cmd fixture\musterstadt.bmap out
+        run: examples\hosts\windows\run.cmd fixture\musterstadt.bmap out "hwnd composition"
+      - name: Draw into a SwapChainPanel (XAML island)
+        continue-on-error: true
+        shell: cmd
+        run: examples\hosts\windows\run.cmd fixture\musterstadt.bmap out swapchainpanel
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -158,8 +161,8 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
-  # An ANativeWindow of a NativeActivity: the APK is built (required); running it on an emulator with KVM is reported
-  # without failing the workflow until it has passed once.
+  # An ANativeWindow of a NativeActivity: the APK is built and run on an emulator with KVM (passed first on
+  # 2026-12-13).
   android:
     name: android / ANativeWindow
     needs: archive
@@ -186,7 +189,6 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Run on the emulator
-        continue-on-error: true
         run: sh examples/hosts/android/run-emulator.sh out/host.apk out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
