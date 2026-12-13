@@ -141,6 +141,21 @@ async fn shaped_like_photon() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
         assert!(json["message"].is_string(), "{uri}: {body}");
     }
+    let message = |uri: &'static str| {
+        let router = router.clone();
+        async move { serde_json::from_str::<serde_json::Value>(&get(&router, uri).await.1).unwrap()["message"].clone() }
+    };
+    assert_eq!(message("/api").await, "q parameter is required when no include categories are specified");
+    assert!(message("/api?q=x&bbox=1,2,3").await.as_str().unwrap().starts_with("Invalid number of supplied"));
+    assert!(message("/api?q=x&bbox=1,2,3,95").await.as_str().unwrap().starts_with("Invalid bounds"));
+    assert_eq!(get(&router, "/api?q=Musterstadt&bbox=13,52,14,53").await.0, StatusCode::OK);
+    // Photon's status.
+    let (status, body) = get(&router, "/status").await;
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (status, &json["status"], json["version"].is_string()),
+        (StatusCode::OK, &serde_json::json!("Ok"), true)
+    );
     let (_, body) = get(&router, "/reverse?lat=52.1001&lon=13.1001").await;
     let json: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(json["features"].as_array().unwrap().len(), 1, "one by default");
@@ -174,11 +189,17 @@ async fn shaped_like_nominatim() {
     assert!(first["display_name"].as_str().unwrap().starts_with("7-9, Musterstraße"), "{first}");
     assert!(first["licence"].as_str().is_some_and(|l| !l.is_empty()));
     assert!(first["place_id"].as_u64().is_some());
-    // json: class instead of category, no place_rank, no address unless asked.
+    // json: class instead of category, place_rank too (as Nominatim's code), no address unless asked.
     let (_, body) = get(&router, "/nominatim/search?q=Musterstadt&format=json").await;
     let first = &json(&body)[0];
     assert_eq!((first["class"].as_str(), first["category"].as_str()), (Some("boundary"), None));
-    assert!(first.get("place_rank").is_none() && first.get("address").is_none());
+    assert_eq!(first["place_rank"], 16);
+    assert!(first.get("address").is_none());
+    // Nominatim's status: text, or json.
+    assert_eq!(get(&router, "/nominatim/status").await, (StatusCode::OK, "OK".to_owned()));
+    let (_, body) = get(&router, "/nominatim/status?format=json").await;
+    assert_eq!((json(&body)["status"].as_u64(), json(&body)["message"].as_str()), (Some(0), Some("OK")));
+    assert_eq!(get(&router, "/nominatim/status?format=xml").await.0, StatusCode::BAD_REQUEST);
     // Structured, either order of number and street.
     for street in ["Musterstra%C3%9Fe%207", "7%20Musterstra%C3%9Fe"] {
         let (status, body) = get(&router, &format!("/nominatim/search?street={street}&city=Musterstadt")).await;

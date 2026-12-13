@@ -136,6 +136,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/nominatim/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whether the server answers, shaped like Nominatim's `/status` (its `status_endpoint`, 2026-12-13): `OK` as text, or
+         *     with `format=json` `{"status": 0, "message": "OK", "data_updated": …, "software_version": …}` – the date of the
+         *     OpenStreetMap data where the index file has one, the version birdokulo's.
+         */
+        get: operations["nominatim_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -299,9 +320,10 @@ export interface components {
             place_id: number;
             /**
              * Format: int32
-             * @description Formats `jsonv2` and `geojson`: 30 a house or named place, 26 a street, 20 a district, 16 a place.
+             * @description 30 a house or named place, 26 a street, 20 a district, 16 a place – in every format, as Nominatim's code
+             *     writes it (its documentation names it for `jsonv2` only).
              */
-            place_rank?: number | null;
+            place_rank: number;
             /** @description birdokulo's own: how good the answer is (`exact`, `interpolated`, `street`, `place`, `name` …). */
             quality: string;
             /** @description OpenStreetMap's value for a named place (`station`); `house`, `road`, `administrative`, `suburb` otherwise. */
@@ -575,7 +597,7 @@ export interface operations {
                 country?: string;
                 /** @description `json`, `jsonv2` (default) or `geojson`; `xml` and `geocodejson` are not served. */
                 format?: string;
-                /** @description How many results at most, 1 to 40 (default 10). */
+                /** @description How many results at most, 1 to 50 (default 10); outside, the nearest of them. */
                 limit?: string;
                 /** @description `1` adds the `address` object (default 0, as Nominatim). */
                 addressdetails?: string;
@@ -603,6 +625,34 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["NominatimPlace"][];
                 };
+            };
+            /** @description `{"error": {"code": 400, "message": "…"}}` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    nominatim_status: {
+        parameters: {
+            query?: {
+                /** @description `text` (default) or `json`. */
+                format?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description `OK` (text), or with `format=json` `{"status": 0, "message": "OK", "data_updated": "…", "software_version": "…"}` */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description `{"error": {"code": 400, "message": "…"}}` */
             400: {

@@ -489,7 +489,7 @@
           {
             "name": "limit",
             "in": "query",
-            "description": "How many results at most, 1 to 40 (default 10).",
+            "description": "How many results at most, 1 to 50 (default 10); outside, the nearest of them.",
             "required": false,
             "schema": {
               "type": "string"
@@ -545,6 +545,34 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "`{\"error\": {\"code\": 400, \"message\": \"…\"}}`"
+          }
+        }
+      }
+    },
+    "/nominatim/status": {
+      "get": {
+        "tags": [
+          "nominatim"
+        ],
+        "summary": "Whether the server answers, shaped like Nominatim's `/status` (its `status_endpoint`, 2026-12-13): `OK` as text, or\nwith `format=json` `{\"status\": 0, \"message\": \"OK\", \"data_updated\": …, \"software_version\": …}` – the date of the\nOpenStreetMap data where the index file has one, the version birdokulo's.",
+        "operationId": "nominatim_status",
+        "parameters": [
+          {
+            "name": "format",
+            "in": "query",
+            "description": "`text` (default) or `json`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "`OK` (text), or with `format=json` `{\"status\": 0, \"message\": \"OK\", \"data_updated\": \"…\", \"software_version\": \"…\"}`"
           },
           "400": {
             "description": "`{\"error\": {\"code\": 400, \"message\": \"…\"}}`"
@@ -841,6 +869,7 @@
           "place_id",
           "licence",
           "type",
+          "place_rank",
           "importance",
           "addresstype",
           "name",
@@ -935,12 +964,9 @@
             "minimum": 0
           },
           "place_rank": {
-            "type": [
-              "integer",
-              "null"
-            ],
+            "type": "integer",
             "format": "int32",
-            "description": "Formats `jsonv2` and `geojson`: 30 a house or named place, 26 a street, 20 a district, 16 a place.",
+            "description": "30 a house or named place, 26 a street, 20 a district, 16 a place – in every format, as Nominatim's code\nwrites it (its documentation names it for `jsonv2` only).",
             "minimum": 0
           },
           "quality": {

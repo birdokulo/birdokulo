@@ -15,7 +15,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use birdokulo_service::{Hit, LIMIT_MAX, Options, Quality, Query as Asked, RADIUS_MAX};
+use birdokulo_service::{Bbox, Hit, LIMIT_MAX, Options, Quality, Query as Asked, RADIUS_MAX};
 
 use crate::Shared;
 
@@ -79,6 +79,37 @@ fn point(params: &Params, required: bool) -> Result<Option<(f64, f64)>, PhotonEr
         return Err(PhotonError("Invalid value for 'lon' parameter.".into()));
     }
     Ok(Some(point))
+}
+
+/// Photon's `bbox=minLon,minLat,maxLon,maxLat`, refused in its words (`BoundingBoxParamConverter`, 2026-12-13).
+fn bbox(text: &str) -> Result<Bbox, PhotonError> {
+    let numbers: Option<Vec<f64>> = text.split(',').map(|n| n.trim().parse::<f64>().ok()).collect();
+    let Some([west, south, east, north]) = numbers.as_deref().and_then(|n| <[f64; 4]>::try_from(n).ok()) else {
+        return Err(PhotonError(
+            "Invalid number of supplied coordinates for parameter 'bbox', expected format is: \
+             minLon,minLat,maxLon,maxLat"
+                .into(),
+        ));
+    };
+    let lat = |v: f64| (-90.0..=90.0).contains(&v);
+    let lon = |v: f64| (-180.0..=180.0).contains(&v);
+    if !(lon(west) && lon(east) && lat(south) && lat(north)) {
+        return Err(PhotonError(
+            "Invalid bounds for parameter 'bbox', expected values minLat, maxLat element [-90,90], minLon, maxLon \
+             element [-180,180]"
+                .into(),
+        ));
+    }
+    Ok(Bbox { west, south, east, north })
+}
+
+/// Photon's `/status`: `{"status": "Ok", "import_date": …, "version": …, "git_commit": …}` (its
+/// `StatusRequestHandler`, 2026-12-13) – the import date is the date of the OpenStreetMap data where the index file
+/// has one, else empty; the version is birdokulo's; no commit is known.
+pub async fn status(State(workspace): State<Shared>) -> Json<Value> {
+    let info = workspace.data();
+    let date = info.dates.get("osm").map_or(String::new(), |d| format!("{d}T00:00:00Z"));
+    Json(json!({ "status": "Ok", "import_date": date, "version": info.version, "git_commit": "unknown" }))
 }
 
 /// A GeoJSON feature collection.
@@ -176,8 +207,9 @@ pub async fn search(
     Query(params): Query<Params>,
 ) -> Result<Json<FeatureCollection>, PhotonError> {
     let q = params.get("q").map(|q| q.trim()).filter(|q| !q.is_empty());
-    let q = q.ok_or_else(|| PhotonError("missing search term 'q': /?q=berlin".into()))?;
-    let bbox = params.get("bbox").map(|b| birdokulo_service::bbox(b)).transpose()?;
+    // Photon's words (`SimpleSearchRequestFactory`, 2026-12-13); birdokulo has no categories to search by instead.
+    let q = q.ok_or_else(|| PhotonError("q parameter is required when no include categories are specified".into()))?;
+    let bbox = params.get("bbox").map(|b| bbox(b)).transpose()?;
     let options =
         Options { limit: limit(&params, SEARCH_LIMIT)?, focus: point(&params, false)?, bbox, complete: false };
     Ok(collection(workspace.find(Asked::Text(q), options)?))

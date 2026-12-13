@@ -59,6 +59,7 @@ so that switching is a change of the base URL. They are not part of `/api/v1` an
 |---|---|---|
 | GET | `/api?q=…` | `q`, `limit` (default 15; clamped to 1 to 50), `lat`/`lon` (a focus), `bbox=minLon,minLat,maxLon,maxLat` |
 | GET | `/reverse?lat=…&lon=…` | `lat`, `lon`, `limit` (default 1; clamped to 1 to 50), `radius` in **kilometres** (default 1; 0 to 5,000 taken, looked at up to 10) |
+| GET | `/status` | nothing; answers `{"status": "Ok", "import_date": …, "version": …, "git_commit": "unknown"}` (0.2.3) |
 
 The defaults are Photon's, read in its source on 2026-12-13 (`master`): `RequestBase` gives 15 results unless told,
 `ReverseRequest` one result within a radius of 1; `limit` is clamped, not refused, between 1 and the server's
@@ -82,16 +83,27 @@ answer is a GeoJSON `FeatureCollection`: per result a `Feature` with a `Point` (
 | `distance` | reverse only: metres from the point |
 
 **Errors** are Photon's since 0.2.2: status 400 and `{"message": "…"}` (Photon's `GeoJsonFormatter.formatError`), with
-Photon's words where it has them (`Missing parameter 'lat'.`, `Invalid value for 'lon' parameter.`).
+Photon's words where it has them (`Missing parameter 'lat'.`, `Invalid value for 'lon' parameter.`); since 0.2.3 also
+for a missing `q` (`q parameter is required when no include categories are specified`) and a wrong `bbox` (`Invalid
+number of supplied coordinates for parameter 'bbox', …`, `Invalid bounds for parameter 'bbox', …`), read in Photon's
+source on 2026-12-13 (`SimpleSearchRequestFactory`, `BoundingBoxParamConverter`). Photon writes the message as its
+exception's `toString()`, which may put the Java class name before it (OPEN: read in the code, not seen from a server);
+birdokulo answers the words alone. A number that is no number is refused in Photon by its web framework, in words not
+read (OPEN); birdokulo answers `Invalid value for '…' parameter.`
+
+**`/status`** (0.2.3) as Photon's `StatusRequestHandler`: `status` `Ok`, `import_date` the date of the OpenStreetMap
+data where the index file has one (`2026-12-11T00:00:00Z`), else empty; `version` birdokulo's; no commit.
 
 **`type`** takes Photon's values (its `AddressType`: `house`, `street`, `locality`, `district`, `city`, `county`,
 `state`, `country`, `other`); birdokulo answers four of them. A named place is `house`, as Photon calls objects of
-address rank 30, which named places mostly are in Nominatim's data Photon imports (**OPEN**: an area such as a park may
-have a lower rank there).
+address rank 29 and 30, which named places mostly are in Nominatim's data Photon imports – Photon picks the type by
+that rank alone (`AddressType.fromRank`: 26–28 `street`, 22–25 `locality`, 17–21 `district`, 13–16 `city`; read
+2026-12-13). **OPEN**: an area such as a park may have a lower rank in Nominatim's data.
 
 What differs from Photon: no `osm_id`, `osm_type`, `extent`, `county`, `locality` or `extra`; `osm_key`/`osm_value`
 only for named places; names in German whatever `lang` says; a parameter Photon does not know is ignored, where Photon
-answers 400 ("Unknown query parameter"); a reverse radius beyond 10 km is looked at up to 10 km; birdokulo's own
+answers 400 ("Unknown query parameter"); a reverse radius beyond 10 km is looked at up to 10 km, and one outside 0 to
+5,000 km is refused (Photon's documentation gives that range, its code was not seen to check it – 2026-12-13); birdokulo's own
 `quality`, `score`, `sources`, `attribution` and `distance` are added. **OPEN**: not run against a Photon server of the
 same version – the comparison is with its source and documentation.
 
@@ -103,8 +115,9 @@ base URL to `…/nominatim`. They are in the OpenAPI description.
 
 | Method | Path | Takes |
 |---|---|---|
-| GET | `/nominatim/search?q=…` | `q`, or the structured fields `amenity`, `street` (`7 Musterstraße` or `Musterstraße 7`), `city`, `postalcode` (`county`, `state`, `country` accepted, not compared) – not both; `format`; `limit` (default 10, clamped to 1 to 40); `addressdetails` (default 0); `viewbox=x1,y1,x2,y2` with `bounded=1` a filter, without it a focus on its centre; `countrycodes=de` |
+| GET | `/nominatim/search?q=…` | `q`, or the structured fields `amenity`, `street` (`7 Musterstraße` or `Musterstraße 7`), `city`, `postalcode` (`county`, `state`, `country` accepted, not compared) – not both; `format`; `limit` (default 10, clamped to 1 to 50); `addressdetails` (default 0); `viewbox=x1,y1,x2,y2` with `bounded=1` a filter, without it a focus on its centre; `countrycodes=de` |
 | GET | `/nominatim/reverse?lat=…&lon=…` | `lat`, `lon`, `format`, `addressdetails` (default 1); `zoom` and others accepted and ignored |
+| GET | `/nominatim/status` | `format`: `text` (default) answers `OK`; `json` `{"status": 0, "message": "OK", "data_updated": …, "software_version": …}` (0.2.3) |
 
 `format` is `json`, `jsonv2` or `geojson`, by default `jsonv2`. A search answers an array of places; reverse one
 place, the nearest address within 10 km, or `{"error": "Unable to geocode"}` with status 200 where there is none. With
@@ -118,7 +131,7 @@ place, the nearest address within 10 km, or `{"error": "Unable to geocode"}` wit
 | `lat`, `lon` | as strings, seven decimals |
 | `class` (`json`), `category` (`jsonv2`, `geojson`) | a named place's OpenStreetMap key (`railway`); `place` for an address and a district, `highway` for a street, `boundary` for a place |
 | `type` | a named place's value (`station`); `house`, `road`, `suburb`, `administrative` |
-| `place_rank` (`jsonv2`, `geojson`) | 30 an address or named place, 26 a street, 20 a district, 16 a place |
+| `place_rank` | 30 an address or named place, 26 a street, 20 a district, 16 a place – in every format since 0.2.3, as Nominatim's code writes it |
 | `addresstype`, `name` | `house`, `road`, `suburb`, `city` or the named place's key; its name (empty for a house) |
 | `importance` | birdokulo's `score` (0 to 1) – not Nominatim's importance |
 | `display_name` | name, house number, street, district, place, state, postcode, country |
@@ -126,13 +139,19 @@ place, the nearest address within 10 km, or `{"error": "Unable to geocode"}` wit
 | `boundingbox` | south, north, west, east as strings – the point itself |
 | `quality`, `distance` | birdokulo's own: the quality of the answer; reverse: metres from the point |
 
-Errors: status 400 and `{"error": {"code": 400, "message": "…"}}`.
+Errors: status 400 and `{"error": {"code": 400, "message": "…"}}` – Nominatim's `_format_error`, 400 the default
+status of its `raise_error` (read in its source 2026-12-13). `q` with a structured field is refused in Nominatim's
+words (`Structured query parameters(amenity, street, city, county, state, postalcode, country) cannot be used together
+with 'q' parameter.`).
 
 What differs from Nominatim: no `osm_type`, `osm_id`, `icon`, `extratags`, `namedetails` or polygons; no `xml` and no
 `geocodejson`, and the default format is `jsonv2` for reverse too (Nominatim's is `xml`); the bounding box is the point,
 not the object's extent; reverse ignores `zoom` and always answers an address (a house), at most 10 km away;
-`importance` is birdokulo's score; names in German. Taken from Nominatim's documentation (Search, Reverse, Output;
-2026-12-13): the parameters, the default and largest `limit` (10, 40), `jsonv2` as the default of a search, the order
-of `boundingbox`, `class` renamed `category` in `jsonv2` with `place_rank` added. **OPEN** – not in its documentation
-and not checked against a running Nominatim: the body of its errors and of "Unable to geocode", and whether `json`
-carries `addresstype` and `name` too.
+`importance` is birdokulo's score; the `licence` names the answer's sources, not OpenStreetMap alone; names in German.
+Taken from Nominatim's documentation (Search, Reverse, Output; 2026-12-13): the parameters, `jsonv2` as the default of
+a search, the order of `boundingbox`. Read in Nominatim's source (`src/nominatim_api/v1/`: `server_glue.py`,
+`format.py`, `format_json.py`; `master`, 2026-12-13), where it differs from the documentation: the largest `limit` is
+50, not 40 (`max(1, min(50, …))`, clamped); `json` and `jsonv2` differ only in `class`/`category` – both carry
+`place_rank`, `addresstype` and `name`; the error body above; nothing found in reverse is `{"error":"Unable to
+geocode"}` with status 200 in every JSON format; `/status` as above (`status` 0 and `message` `OK` from its
+`StatusResult`). **OPEN:** not checked against a running Nominatim.
