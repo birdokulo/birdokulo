@@ -139,6 +139,8 @@ The example uses the SDK as it is built (`dist/`, as an app from npm would): aft
 
 The dev server (port 8096) proxies `/tiles` to the tile server (18098) and `/api` to the birdokulo geocoder (18097).
 `?gl` forces WebGL 2; `?q=…` searches and picks the first hit; `?theme=korvo` (or `amtlich`) picks a theme.
+`?maps=N` shows N maps in a grid (`&share`: on one device or WebGL 2 context), `?bench&maps=N` measures them (see
+"Several maps on one device").
 `?lon=&lat=&zoom=&pitch=&bearing=` sets the first view; `?labels=` picks the label layers (bits: 1 places, 2 street
 names, 4 water names, 8 stations and points of interest, 16 house numbers; default 31); `?terrain=` the terrain
 exaggeration (0 flat, 1 true heights, the default). `BIRDOKULO_TILES` and
@@ -345,7 +347,10 @@ requestAnimationFrame(frame);
 That is the whole loop; input, attribution (`sources()`), themes and the rest are methods of `WebMap` as declared in
 the `.d.ts`. The SDK (`packages/ts/src/map.ts`) adds gestures, fetching with a cache and an archive reader on top of
 exactly these calls – read it as the reference host. `abi_version()` exists since 0.2.1 (ABI 1.2). The example was
-written against the 0.2.1 `.d.ts`, not run as it stands (OPEN).
+written against the 0.2.1 `.d.ts`, not run as it stands (OPEN); the Solid example's `?bench` page
+(`examples/solid/src/bench.ts`) is a host that uses the module directly and runs. Several maps share one device with
+`WebContext` – `await WebContext.create()` (WebGPU) or `await WebContext.create_webgl()` (WebGL 2, since 0.2.3), then
+`WebMap.create_in(context, canvas, devicePixelRatio, 14)` per map (see "Several maps on one device").
 
 ## Ready-made tile sets
 
@@ -482,19 +487,70 @@ Not run locally (no machine for it here): Linux, Windows and Android – their f
 
 `birdokulo_map_context_new()` creates adapter, device and queue once; `birdokulo_map_new_in(context, …)` and
 `_new_for_surface(context, …)` make maps on it. Maps keep the device alive, so the context may be freed before
-them. A lost device is reported to every map of the context. What is shared is the device only: each map still has
-its own pipelines, glyph atlas, shadow map and tile cache (sharing those is OPEN).
+them. A lost device is reported to every map of the context. Since 0.2.3 the maps of a context share the shadow map
+(4096² depth, 64 MB; every frame draws it anew before reading it, and maps on one queue draw one after the other);
+each map still has its own pipelines, glyph atlas (16 MB on the GPU and a CPU copy), multisampled attachments and
+tile cache (sharing pipelines and the glyph atlas is OPEN). `birdokulo_map_memory` does not count the shared shadow
+map in a context's maps.
 
-On the web, `WebContext.create()` (TypeScript: the option `shareDevice`) gives one WebGPU device to every map made
-with `WebMap.create_in`. WebGL 2 cannot share: each canvas has a GL context of its own, and resources of one cannot
-be used in another – where the browser has no WebGPU (or with `forceWebgl`), each map gets its own context, as before.
+**On the web**, `WebContext.create()` gives one WebGPU device to every map made with `WebMap.create_in`, and
+`WebContext.create_webgl()` (0.2.3) one WebGL 2 context. A WebGL 2 context belongs to one canvas, its resources
+cannot be used in another, and browsers keep only about 16 alive (Chromium: "Too many active WebGL contexts. Oldest
+context will be lost."). So a WebGL 2 `WebContext` draws into a hidden `OffscreenCanvas` of its own: a map sizes it
+to itself, draws its frame there and copies it at once into its own canvas, which gets a `2d` context instead of a
+WebGL one (`drawImage`). `set_copy_mode("bitmap")` hands the frame over instead (`transferToImageBitmap` into a
+`bitmaprenderer` context): less memory, slower with many maps (measured below). N maps then use one GL context, one
+device and one shadow map. Maps of different sizes resize the hidden canvas between them (OPEN: what that costs –
+measured only with maps of one size). In TypeScript the option `shareDevice` does this: one WebGPU device, or –
+where the browser has no WebGPU, or with `forceWebgl` – one WebGL 2 context.
 
-**Measured** (M1 Max, 1200 × 800 at ratio 2, ignored test `v12::tests::further_map_cost`, each mode in its own
-process, six further maps): on devices of their own a map took a median of 34.5–35.6 ms to create and draw its first
-frame, in one context 27.0–27.6 ms; resident memory grew by 37.5 and 37.3–37.4 MB per map – the device is cheap on
-Metal, the per-map resources (64 MB shadow map, 16 MB glyph atlas, multisampled attachments, by
-`birdokulo_map_memory` 4) are not. In the browser pane of the desktop app (WebGPU, 360 × 240 CSS pixels) a map made
-with `shareDevice` was ready in 19–20 ms, one with a device of its own in 87 ms.
+**Context loss:** wgpu does not notice a lost WebGL 2 context (the calls on it then do nothing), so the binding
+listens for `webglcontextlost` – on the hidden canvas of a shared context, on the map's canvas otherwise – and the
+map reports `device-lost` from then on (`error()`, `render()` throws; `WebContext.error()` too). The context is not
+restored: make new maps (in a new `WebContext`). The SDK draws a frame on the event, so an idle map sends its `error`
+event at once, and makes a new shared context for maps created after the loss. `WebContext.canvas()` gives the
+hidden canvas (to watch it, or to test with `WEBGL_lose_context`). Checked in the browser pane: a lost shared
+context stopped all four maps of the page with `device-lost`, a map made afterwards drew in a new context; 17 more
+WebGL contexts on the page evicted the shared one (the oldest) the same way.
+
+**Measured** natively (M1 Max, 1200 × 800 at ratio 2, ignored test `v12::tests::further_map_cost`, each mode in its
+own process, six further maps): on devices of their own a map took a median of 34.5–35.6 ms to create and draw its
+first frame, in one context 27.0–27.6 ms; resident memory grew by 37.5 and 37.3–37.4 MB per map – the device is
+cheap on Metal, the per-map resources (64 MB shadow map, 16 MB glyph atlas, multisampled attachments, by
+`birdokulo_map_memory` 4) are not. With the shared shadow map (0.2.3; the machine busier, load from other jobs) one
+context grew by 41.5–41.6 MB per map, devices of their own by 41.7 MB: the process's resident size does not show the
+shadow map on Metal, the browser's GPU process does (below).
+
+On the web: the Solid example's `?bench&maps=N` (`examples/solid/src/bench.ts`, the WASM module used directly) makes N
+maps in a grid of the browser pane of the desktop app (800 × 600 CSS pixels at ratio 2; M1 Max; Berlin at zoom 15.5,
+tilted 45°, theme cigno with shadows), loads their tiles, draws 60–120 page frames back to back (each map turned a
+degree each) and waits for the GPU at the end by reading one frame back. *Page frame*: time for one frame of every
+map; *GPU process*: growth of the footprint of the browser's GPU process (`footprint`, settled, against an empty page
+of about 280 MB; the GPU process is shared by the whole app, so ±50 MB); *fixed*: the maps' `memory()` (attachments,
+atlas, shadow map where it is their own). 2026-12-13:
+
+| Maps | Mode | Create a map (median) | Page frame | GPU process | Fixed (engine) |
+|---|---|---|---|---|---|
+| 4 (511 × 383) | WebGPU, own devices | 30 ms | 7.4 ms | – | 480 MB |
+| 4 | WebGPU, shared | 18 ms | 6.8 ms | – | 224 MB |
+| 4 | WebGL 2, own contexts | 120 ms | 7.7 ms | – | 480 MB |
+| 4 | WebGL 2, shared, `draw` | 77–150 ms | 8.8–9.0 ms | – | 224 MB |
+| 4 | WebGL 2, shared, `bitmap` | 81–115 ms | 8.8–9.0 ms | – | 224 MB |
+| 20 (203 × 191) | WebGPU, own devices | 33–69 ms | 15.1–15.5 ms | +2 250 MB | 2 019 MB |
+| 20 | WebGPU, shared | 19–21 ms | 14.7–15.5 ms | +770 MB | 739 MB |
+| 20 | WebGL 2, own contexts | 114–132 ms | 13.7–16.1 ms, **4 maps lost** | +2 220 MB | 2 019 MB |
+| 20 | WebGL 2, shared, `draw` | 86–123 ms | 20.7–21.2 ms | +1 110 MB | 739 MB |
+| 20 | WebGL 2, shared, `bitmap` | 99–104 ms | 36.8–37.0 ms | +840 MB | 739 MB |
+
+With 20 maps on contexts of their own the browser drops the oldest four (their frames are not drawn, so that page
+frame is cheaper); shared, all 20 draw, at about half the GPU memory, and a map costs about 1.05 ms of a page frame
+instead of 0.7–0.8 ms (the copy, and no overlap between maps on one context). `drawImage` beat handing over an
+`ImageBitmap` by 16 ms per page frame at 20 maps (the hidden canvas needs a new drawing buffer after every
+`transferToImageBitmap`) and tied at 4, so it is the default. Creating a WebGL 2 map stays slow shared (its own
+pipelines are compiled for each map; sharing them is OPEN). Through the SDK (`?maps=20&share&gl`, the Grid page,
+every map turned each frame) the 20 maps drew at a median of 32 ms per page frame, their `render()` calls taking
+16.7 ms together. Removing maps frees their resources: freeing 19 of 20 shared WebGL maps dropped the GPU process by
+490 MB within a second, losing the context by the rest (to the empty page's level).
 
 ### Gestures without an SDK
 

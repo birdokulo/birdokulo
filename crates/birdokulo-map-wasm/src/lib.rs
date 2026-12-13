@@ -14,6 +14,18 @@ use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
 mod layers;
+mod webgl;
+
+use webgl::{Listener, Lost, SharedTarget};
+
+/// Where a map shows its frames.
+pub(crate) enum Target {
+    /// A surface on its canvas: a WebGPU device (its own or a context's), or a WebGL 2 context of its own (then
+    /// watched for loss).
+    Surface { surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration, lost: Option<(Lost, Listener)> },
+    /// The hidden canvas of a WebGL 2 context, copied into its canvas after each frame.
+    Shared(SharedTarget),
+}
 
 /// A JavaScript `Error` named `BirdokuloMapError` with `kind` (`no-adapter`, `limits`, `device`, `device-lost`,
 /// `frame`), `code` (as in the C ABI) and `permanent` (this GPU will not draw the map: show something else).
@@ -48,8 +60,7 @@ fn js_sources<'a>(sources: impl Iterator<Item = (&'a str, Option<&'a Source>)>) 
 #[allow(missing_debug_implementations)] // holds GPU handles; nothing useful to print
 pub struct WebMap {
     map: Map,
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
+    target: Target,
     backend: String,
 }
 
@@ -69,6 +80,7 @@ impl WebMap {
         desc.backends =
             if force_webgl { wgpu::Backends::GL } else { wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL };
         let instance = wgpu::util::new_instance_with_webgpu_detection(desc).await;
+        let events: web_sys::EventTarget = canvas.clone().into();
         let surface = instance
             .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
             .map_err(|e| js_error(&MapError::NoAdapter(format!("no surface for the canvas: {e}"))))?;
@@ -103,7 +115,8 @@ impl WebMap {
         };
         surface.configure(&device, &config);
         let map = Map::new(device, queue, format, width, height, pixel_ratio, max_zoom);
-        Ok(WebMap { map, surface, config, backend })
+        let lost = (info.backend == wgpu::Backend::Gl).then(|| Lost::watch(&events));
+        Ok(WebMap { map, target: Target::Surface { surface, config, lost }, backend })
     }
 
     /// Which GPU interface draws: `BrowserWebGpu` or `Gl` (WebGL 2).
@@ -116,9 +129,14 @@ impl WebMap {
     }
 
     pub fn resize(&mut self, width: u32, height: u32, pixel_ratio: f64) {
-        self.config.width = width.max(1);
-        self.config.height = height.max(1);
-        self.surface.configure(self.map.device(), &self.config);
+        match &mut self.target {
+            Target::Surface { surface, config, .. } => {
+                config.width = width.max(1);
+                config.height = height.max(1);
+                surface.configure(self.map.device(), config);
+            }
+            Target::Shared(target) => target.resize(width, height),
+        }
         self.map.resize(width, height, pixel_ratio);
     }
 
@@ -133,6 +151,7 @@ impl WebMap {
 
     /// Why the map cannot draw (any more): a `BirdokuloMapError` (device lost, frame failed), or `undefined`.
     pub fn error(&self) -> JsValue {
+        self.check_lost();
         self.map.error().map_or(JsValue::UNDEFINED, |e| js_error(&e))
     }
 
@@ -350,21 +369,28 @@ impl WebMap {
     /// earlier frame, NaN where the adapter has no timestamp queries). Throws a `BirdokuloMapError`: `frame` when
     /// the surface was not ready (draw again), `device-lost` when the map cannot draw any more.
     pub fn render(&mut self) -> Result<Vec<f64>, JsValue> {
+        self.check_lost();
         if let Some(e) = self.map.error() {
             return Err(js_error(&e));
         }
         // Flights and flings move on by the page's clock (unless the page ticks them itself).
         self.map.advance_with_frame(js_sys::Date::now());
-        let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-            _ => {
-                self.surface.configure(self.map.device(), &self.config);
-                return Err(js_error(&MapError::Frame("surface not ready".to_owned())));
+        let s = match &self.target {
+            Target::Surface { surface, config, .. } => {
+                let frame = match surface.get_current_texture() {
+                    wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+                    _ => {
+                        surface.configure(self.map.device(), config);
+                        return Err(js_error(&MapError::Frame("surface not ready".to_owned())));
+                    }
+                };
+                let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+                let s = self.map.render(&view);
+                self.map.queue().present(frame);
+                s
             }
+            Target::Shared(target) => target.render(&mut self.map).map_err(|e| js_error(&e))?,
         };
-        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let s = self.map.render(&view);
-        self.map.queue().present(frame);
         Ok(vec![
             s.tiles as f64,
             s.fallback_tiles as f64,
@@ -373,6 +399,19 @@ impl WebMap {
             s.labels as f64,
             s.gpu_ms.unwrap_or(f64::NAN),
         ])
+    }
+}
+
+impl WebMap {
+    /// A lost WebGL 2 context becomes the map's error (`device-lost`).
+    fn check_lost(&self) {
+        let lost = match &self.target {
+            Target::Surface { lost, .. } => lost.as_ref().is_some_and(|(l, _)| l.get()),
+            Target::Shared(target) => target.lost(),
+        };
+        if lost {
+            self.map.report(Lost::error());
+        }
     }
 }
 

@@ -421,7 +421,7 @@ impl Map {
         max_zoom: u8,
     ) -> Map {
         let fault = error::Fault::watch(&device);
-        Map::new_in(device, queue, format, width, height, pixel_ratio, max_zoom, fault)
+        Map::new_in(device, queue, format, width, height, pixel_ratio, max_zoom, fault, None)
     }
 
     /// [`Map::new`] on a device whose faults are watched already (by a [`MapContext`]).
@@ -435,6 +435,7 @@ impl Map {
         pixel_ratio: f64,
         max_zoom: u8,
         device_fault: error::Fault,
+        shadow_map: Option<wgpu::TextureView>,
     ) -> Map {
         let (x, y) = lon_lat_to_world(10.45, 51.16);
         let camera = Camera {
@@ -450,7 +451,7 @@ impl Map {
             exaggeration: 1.0,
         };
         Map {
-            gpu: Gpu::new(device, queue, format, camera.width, camera.height),
+            gpu: Gpu::new(device, queue, format, camera.width, camera.height, shadow_map),
             camera,
             max_zoom,
             tiles: HashMap::new(),

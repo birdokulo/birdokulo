@@ -54,3 +54,9 @@ html, body, #root { margin: 0; height: 100%; overflow: hidden; background: var(-
 :root[data-shade="dark"] .attribution { background: rgb(22 24 27 / 0.8); color: #c8c6c0; }
 :root[data-shade="dark"] .themes .error { color: #f2a097; }
 .hits { position: absolute; left: 8px; bottom: 40px; padding: 4px 8px; font-size: 12px; background: #fffd; border-radius: 4px; pointer-events: none; }
+.grid { position: absolute; inset: 0; display: grid; gap: 2px; grid-auto-rows: 1fr; }
+.grid .cell { position: relative; overflow: hidden; }
+.grid .cell canvas { width: 100%; height: 100%; display: block; }
+.grid-status {
+  position: absolute; left: 8px; top: 8px; background: rgb(255 255 255 / 0.85); font-size: 12px; padding: 2px 6px;
+}

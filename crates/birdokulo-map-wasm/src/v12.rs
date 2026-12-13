@@ -4,12 +4,14 @@
 //! hills (`docs/map.md`, "Embedding").
 
 use std::future::Future;
+use std::rc::Rc;
 
 use birdokulo_map::{CameraTarget, Capture, Limits, MapContext, MapError};
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
-use crate::{WebMap, js_error};
+use crate::webgl::{CopyMode, GlShared, Lost, SharedTarget};
+use crate::{Target, WebMap, js_error};
 
 /// The C ABI's version this module matches: `major << 16 | minor`, equal to `birdokulo_map_abi_version()` of the
 /// native library of the same release, so a host binding the module directly can check it. 1.3 (0.2.2) added
@@ -20,12 +22,13 @@ pub fn abi_version() -> u32 {
     (1 << 16) | 4
 }
 
-/// One WebGPU device for several maps on a page. WebGL 2 has no such thing – each canvas has a context of its own –
-/// so a page without WebGPU makes its maps with `WebMap.create`.
+/// One GPU device for several maps on a page: WebGPU (`create`), or one WebGL 2 context (`create_webgl`, 0.2.3)
+/// whose maps draw into a hidden canvas and copy each frame into their own (`webgl.rs`).
 #[wasm_bindgen]
-#[derive(Debug)]
+#[allow(missing_debug_implementations)] // holds GPU handles and a canvas
 pub struct WebContext {
     context: MapContext,
+    gl: Option<Rc<GlShared>>,
 }
 
 #[wasm_bindgen]
@@ -43,12 +46,53 @@ impl WebContext {
             .await
             .map_err(|e| js_error(&MapError::NoAdapter(format!("no WebGPU adapter: {e}"))))?;
         let context = MapContext::on(instance, adapter).await.map_err(|e| js_error(&e))?;
-        Ok(WebContext { context })
+        Ok(WebContext { context, gl: None })
     }
 
-    /// The adapter, e.g. `BrowserWebGpu`.
+    /// One WebGL 2 context for maps (0.2.3), on a hidden `OffscreenCanvas`: every map made with `WebMap.create_in`
+    /// draws there and copies its frame into its own canvas, which gets a `2d` context (or a `bitmaprenderer` one,
+    /// `set_copy_mode`). Throws a `BirdokuloMapError` (`no-adapter` without WebGL 2 or `OffscreenCanvas`).
+    pub async fn create_webgl() -> Result<WebContext, JsValue> {
+        let (gl, context) = GlShared::create().await?;
+        Ok(WebContext { context, gl: Some(Rc::new(gl)) })
+    }
+
+    /// The adapter, e.g. `BrowserWebGpu` or `Gl`.
     pub fn backend(&self) -> String {
         format!("{:?}", self.context.adapter.get_info().backend)
+    }
+
+    /// Whether the context is a WebGL 2 one (`create_webgl`).
+    pub fn is_webgl(&self) -> bool {
+        self.gl.is_some()
+    }
+
+    /// The hidden canvas of a WebGL 2 context (to watch its `webglcontextlost`, or to test that with
+    /// `WEBGL_lose_context`), or `undefined`.
+    pub fn canvas(&self) -> Option<web_sys::OffscreenCanvas> {
+        self.gl.as_ref().map(|gl| gl.canvas().clone())
+    }
+
+    /// Why the context's maps cannot draw any more – the device or the WebGL 2 context was lost: a
+    /// `BirdokuloMapError` (`device-lost`), or `undefined`. Make a new context then.
+    pub fn error(&self) -> JsValue {
+        if self.gl.as_ref().is_some_and(|gl| gl.lost.get()) {
+            return js_error(&Lost::error());
+        }
+        self.context.error().map_or(JsValue::UNDEFINED, |e| js_error(&e))
+    }
+
+    /// How maps of a WebGL 2 context made from now on get their frames into their canvas: `draw` (`drawImage` into
+    /// a 2D context, the default) or `bitmap` (`transferToImageBitmap` into a `bitmaprenderer` context: less memory,
+    /// slower with many maps). Returns the mode in effect (empty for a WebGPU context); throws for another name.
+    pub fn set_copy_mode(&self, mode: &str) -> Result<String, JsValue> {
+        let Some(gl) = &self.gl else { return Ok(String::new()) };
+        gl.copy.set(match mode {
+            "bitmap" => CopyMode::Bitmap,
+            "draw" => CopyMode::Draw,
+            _ => return Err(JsValue::from_str(&format!("no copy mode \"{mode}\" (bitmap, draw)"))),
+        });
+        Ok(mode.to_owned())
     }
 }
 
@@ -101,7 +145,8 @@ impl WebCapture {
 
 #[wasm_bindgen]
 impl WebMap {
-    /// Like `create`, on the context's WebGPU device (shared with the context's other maps).
+    /// Like `create`, on the context's device (shared with the context's other maps). With a WebGL 2 context the
+    /// canvas gets a `2d` (or `bitmaprenderer`) context, not a WebGL one.
     pub fn create_in(
         context: &WebContext,
         canvas: HtmlCanvasElement,
@@ -110,6 +155,17 @@ impl WebMap {
     ) -> Result<WebMap, JsValue> {
         let c = &context.context;
         let (width, height) = (canvas.width().max(1), canvas.height().max(1));
+        let info = c.adapter.get_info();
+        let backend = format!(
+            "{:?}{}",
+            info.backend,
+            if info.name.is_empty() { String::new() } else { format!(" ({})", info.name) }
+        );
+        if let Some(gl) = &context.gl {
+            let target = SharedTarget::new(gl.clone(), &canvas)?;
+            let map = c.map(gl.format(), width, height, pixel_ratio, max_zoom);
+            return Ok(WebMap { map, target: Target::Shared(target), backend: format!("{backend}, shared") });
+        }
         let surface = c
             .instance
             .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
@@ -131,13 +187,7 @@ impl WebMap {
         };
         surface.configure(&c.device, &config);
         let map = c.map(format, width, height, pixel_ratio, max_zoom);
-        let info = c.adapter.get_info();
-        let backend = format!(
-            "{:?}{}",
-            info.backend,
-            if info.name.is_empty() { String::new() } else { format!(" ({})", info.name) }
-        );
-        Ok(WebMap { map, surface, config, backend })
+        Ok(WebMap { map, target: Target::Surface { surface, config, lost: None }, backend })
     }
 
     /// Turns by `bearing` and tilts by `pitch` degrees around a point (CSS pixels): the ground under it stays.

@@ -55,9 +55,11 @@ export interface MapOptions {
   /** Called once when the map cannot draw any more – its GPU device was lost (the same as the `error` event). */
   onError?: (error: MapError) => void;
   /**
-   * Share one WebGPU device with the page's other maps made with this option (less time to create a map; see
-   * docs/map.md, "Several maps on one device"). Where the browser has no WebGPU (or with `forceWebgl`) the map gets
-   * a WebGL 2 context of its own, as without this option.
+   * Share one GPU device with the page's other maps made with this option (less time and memory per map; see
+   * docs/map.md, "Several maps on one device"): one WebGPU device, or – where the browser has no WebGPU, or with
+   * `forceWebgl` – one WebGL 2 context whose maps draw into a hidden canvas and copy their frames into their own
+   * (0.2.3; browsers keep only about 16 WebGL contexts alive). After the shared context is lost (`error` event, kind
+   * `device-lost`), maps made from then on get a new one.
    */
   shareDevice?: boolean;
   /** Let the map glide on after a drag is released (the engine's `fling`). Off by default. */
@@ -102,9 +104,24 @@ export interface MapState {
 let ready: Promise<unknown> | undefined;
 /** Loads the engine (WASM) once per page. */
 const load = () => (ready ??= init());
-let shared: Promise<WebContext | undefined> | undefined;
-/** The page's shared WebGPU device, or undefined where there is none. */
-const sharedContext = () => (shared ??= WebContext.create().catch(() => undefined));
+const shared: { gpu?: Promise<WebContext | undefined>; gl?: Promise<WebContext | undefined> } = {};
+/** A context of the page, made again after it was lost. */
+async function reuse(kind: "gpu" | "gl", make: () => Promise<WebContext>): Promise<WebContext | undefined> {
+  let context = await shared[kind];
+  if (context && context.error() !== undefined) {
+    context.free();
+    shared[kind] = undefined;
+  }
+  shared[kind] ??= make().catch(() => undefined);
+  context = await shared[kind];
+  return context;
+}
+/**
+ * The page's shared device: WebGPU unless `webgl`, else (or where there is no WebGPU) one WebGL 2 context; undefined
+ * where neither works.
+ */
+const sharedContext = async (webgl: boolean): Promise<WebContext | undefined> =>
+  (!webgl ? await reuse("gpu", () => WebContext.create()) : undefined) ?? reuse("gl", () => WebContext.create_webgl());
 
 /**
  * A map in an element. Creating it throws a {@link MapError} when the GPU cannot draw it: with `permanent` set (no
@@ -135,6 +152,8 @@ export class BirdokuloMap extends EventTarget {
   #twist: number | undefined;
   #turning = false;
   readonly #listeners: [string, EventListener][] = [];
+  /** Ends the watch on the WebGL 2 canvas (its own or the shared context's hidden one). */
+  readonly #unwatch = new AbortController();
   readonly #inertia: boolean;
   /** Recent pointer positions of a one-finger drag (time in ms, CSS pixels), for the velocity at release. */
   #trail: { t: number; x: number; y: number }[] = [];
@@ -173,8 +192,9 @@ export class BirdokuloMap extends EventTarget {
     canvas.width = Math.max(1, Math.round(host.clientWidth * ratio));
     canvas.height = Math.max(1, Math.round(host.clientHeight * ratio));
     let map: WebMap;
+    let context: WebContext | undefined;
     try {
-      const context = options.shareDevice && !options.forceWebgl ? await sharedContext() : undefined;
+      context = options.shareDevice ? await sharedContext(options.forceWebgl ?? false) : undefined;
       map = context
         ? WebMap.create_in(context, canvas, ratio, meta.maxzoom ?? 14)
         : await WebMap.create(canvas, ratio, meta.maxzoom ?? 14, options.forceWebgl ?? false);
@@ -192,6 +212,9 @@ export class BirdokuloMap extends EventTarget {
     if (options.twoD) map.set_2d(true);
     if (options.labelOcclusion === false) map.set_label_occlusion(false);
     const m = new BirdokuloMap(host, canvas, map, source, meta.version ?? 0, options);
+    // A lost WebGL 2 context shows in the next frame: draw one at once, so an idle map tells the page too.
+    (context?.canvas() ?? canvas).addEventListener("webglcontextlost", () => m.redraw(),
+      { signal: m.#unwatch.signal });
     m.redraw();
     return m;
   }
@@ -628,6 +651,7 @@ export class BirdokuloMap extends EventTarget {
     if (this.#destroyed) return;
     this.#destroyed = true;
     this.#observer.disconnect();
+    this.#unwatch.abort();
     for (const [type, listener] of this.#listeners) this.#host.removeEventListener(type, listener);
     this.#canvas.remove();
     this.#map.free();
