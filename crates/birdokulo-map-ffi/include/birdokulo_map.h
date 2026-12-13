@@ -17,7 +17,7 @@ extern "C" { // C++ hosts link the unmangled names
 #endif
 
 #define BIRDOKULO_MAP_ABI_MAJOR 1
-#define BIRDOKULO_MAP_ABI_MINOR 3 // 1.0: birdokulo 0.1; 1.1: 0.2 (abi_version, error, project … set_appearance); 1.2: 0.2.1; 1.3: 0.2.2
+#define BIRDOKULO_MAP_ABI_MINOR 4 // 1.0: birdokulo 0.1; 1.1: 0.2 (abi_version, error, project … set_appearance); 1.2: 0.2.1; 1.3: 0.2.2; 1.4: 0.2.3
 
 typedef struct BirdokuloMap BirdokuloMap;
 
@@ -196,6 +196,15 @@ const uint32_t *birdokulo_map_addon_requests(BirdokuloMap *map); // n, then n ×
 // The first len bytes of the staging buffer (birdokulo_map_staging) are that add-on tile; 0 or -1
 int32_t birdokulo_map_addon_loaded(BirdokuloMap *map, uint32_t addon, uint32_t z, uint32_t x, uint32_t y, size_t len);
 void birdokulo_map_addon_missing(BirdokuloMap *map, uint32_t addon, uint32_t z, uint32_t x, uint32_t y);
+
+// 1.4 (raster) (birdokulo 0.2.3) – drawing without a GPU (docs/map.md, "When the GPU cannot draw").
+// The adapter's kind: 0 other/unknown, 1 integrated GPU, 2 discrete GPU, 3 virtual GPU, 4 CPU (software
+// rasteriser: draws, but slowly – a host may prefer server-drawn raster tiles); -1 for NULL.
+int32_t birdokulo_map_adapter_type(BirdokuloMap *map);
+int32_t birdokulo_map_context_adapter_type(const BirdokuloContext *context);
+// A context on wgpu's fallback adapter (lavapipe/llvmpipe on Linux, WARP on Windows; none on Apple), even where a
+// GPU is there; maps are made in it as in any context. NULL: birdokulo_map_error(NULL) says why.
+BirdokuloContext *birdokulo_map_context_new_software(void);
 
 #ifdef __cplusplus
 }
