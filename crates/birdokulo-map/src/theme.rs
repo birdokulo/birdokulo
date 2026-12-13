@@ -65,7 +65,7 @@ impl Kind {
         match self {
             Kind::Fill | Kind::Building => &["color", "visible", "min_zoom", "max_zoom"],
             Kind::Line => &["color", "casing", "width", "casing_width", "dash", "visible", "min_zoom", "max_zoom"],
-            Kind::Label => &["color", "halo", "size", "caps", "visible", "min_zoom", "max_zoom"],
+            Kind::Label => &["color", "halo", "size", "caps", "italic", "visible", "min_zoom", "max_zoom"],
         }
     }
 }
@@ -139,12 +139,20 @@ fn group_members(group: &str) -> Vec<Class> {
         .collect()
 }
 
+/// `(zoom, colour)` stops: sRGB, straight alpha, `0..1`.
+pub type ColorStops = Vec<(f32, [f32; 4])>;
+
 /// The resolved look of one class. Not every field applies to every kind (see [`Kind`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
-    /// sRGB, straight alpha, `0..1`.
+    /// sRGB, straight alpha, `0..1`; with colour stops, the colour of the first stop.
     pub color: [f32; 4],
+    /// `(zoom, colour)` stops (since 0.2.3), interpolated linearly in sRGB, constant outside; empty: `color` at
+    /// every zoom.
+    pub color_stops: ColorStops,
     pub casing: [f32; 4],
+    /// Stops for the casing, as for `color_stops`.
+    pub casing_stops: ColorStops,
     /// `(zoom, logical pixels)` stops, interpolated exponentially.
     pub width: Vec<(f32, f32)>,
     /// Casing beyond the line on each side, same stops.
@@ -160,13 +168,17 @@ pub struct Look {
     pub size: f32,
     pub halo: [f32; 4],
     pub caps: bool,
+    /// Labels: slanted (an oblique drawn from the upright face; since 0.2.3).
+    pub italic: bool,
 }
 
 impl Default for Look {
     fn default() -> Look {
         Look {
             color: [0.0, 0.0, 0.0, 1.0],
+            color_stops: Vec::new(),
             casing: [0.0, 0.0, 0.0, 1.0],
+            casing_stops: Vec::new(),
             width: Vec::new(),
             casing_width: Vec::new(),
             dash: [0.0, 0.0],
@@ -176,6 +188,7 @@ impl Default for Look {
             size: 12.0,
             halo: [1.0, 1.0, 1.0, 0.9],
             caps: false,
+            italic: false,
         }
     }
 }
@@ -185,6 +198,32 @@ impl Look {
     pub fn shown(&self, zoom: f32) -> bool {
         self.visible && zoom >= self.min_zoom && zoom < self.max_zoom
     }
+
+    /// The colour at this zoom.
+    pub fn color_at(&self, zoom: f32) -> [f32; 4] {
+        color_at(&self.color_stops, self.color, zoom)
+    }
+
+    /// The casing colour at this zoom.
+    pub fn casing_at(&self, zoom: f32) -> [f32; 4] {
+        color_at(&self.casing_stops, self.casing, zoom)
+    }
+}
+
+/// A colour from `(zoom, colour)` stops: linear between stops, constant outside; `fixed` without stops.
+fn color_at(stops: &[(f32, [f32; 4])], fixed: [f32; 4], zoom: f32) -> [f32; 4] {
+    let (Some(first), Some(last)) = (stops.first(), stops.last()) else { return fixed };
+    if zoom <= first.0 {
+        return first.1;
+    }
+    for w in stops.windows(2) {
+        let ((z0, c0), (z1, c1)) = (w[0], w[1]);
+        if zoom <= z1 {
+            let t = (zoom - z0) / (z1 - z0);
+            return std::array::from_fn(|i| c0[i] + (c1[i] - c0[i]) * t);
+        }
+    }
+    last.1
 }
 
 /// A complete, valid theme.
@@ -294,6 +333,33 @@ fn color(v: &Value, path: &str) -> Result<[f32; 4], StyleError> {
     parse_color(s).map_or_else(|| err(path, format!("\"{s}\" is not a colour (#rgb, #rrggbb or #rrggbbaa)")), Ok)
 }
 
+/// A colour, or `[[zoom, colour], …]` stops (zooms strictly increasing): the colour (the first stop's) and the stops
+/// (empty for a single colour).
+fn paint(v: &Value, path: &str) -> Result<([f32; 4], ColorStops), StyleError> {
+    let Value::Array(items) = v else { return Ok((color(v, path)?, Vec::new())) };
+    if items.is_empty() {
+        return err(path, "expected a colour or [[zoom, colour], …] with at least one stop");
+    }
+    if items.len() > MAX_STOPS {
+        return err(path, format!("at most {MAX_STOPS} stops"));
+    }
+    let mut out: Vec<(f32, [f32; 4])> = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let p = format!("{path}[{i}]");
+        let pair = match item {
+            Value::Array(pair) if pair.len() == 2 => pair,
+            _ => return err(&p, "expected [zoom, colour]"),
+        };
+        let zoom = number(&pair[0], &format!("{p}[0]"), 0.0, MAX_ZOOM)?;
+        let c = color(&pair[1], &format!("{p}[1]"))?;
+        if out.last().is_some_and(|(z, _)| zoom <= *z) {
+            return err(&p, "zooms must increase from stop to stop");
+        }
+        out.push((zoom, c));
+    }
+    Ok((out[0].1, out))
+}
+
 fn stops(v: &Value, path: &str) -> Result<Vec<(f32, f32)>, StyleError> {
     let Value::Array(items) = v else { return err(path, format!("expected [[zoom, width], …], found {}", v.kind())) };
     if items.len() > MAX_STOPS {
@@ -347,6 +413,7 @@ fn apply(looks: &mut [Look], classes: &[Class], kind: Kind, entry: &Value, path:
                 "halo",
                 "size",
                 "caps",
+                "italic",
                 "visible",
                 "min_zoom",
                 "max_zoom",
@@ -362,8 +429,8 @@ fn apply(looks: &mut [Look], classes: &[Class], kind: Kind, entry: &Value, path:
         for class in classes {
             let look = &mut looks[*class as usize];
             match key.as_str() {
-                "color" => look.color = color(v, &p)?,
-                "casing" => look.casing = color(v, &p)?,
+                "color" => (look.color, look.color_stops) = paint(v, &p)?,
+                "casing" => (look.casing, look.casing_stops) = paint(v, &p)?,
                 "halo" => look.halo = color(v, &p)?,
                 "width" => look.width = stops(v, &p)?,
                 "casing_width" => look.casing_width = stops(v, &p)?,
@@ -373,6 +440,7 @@ fn apply(looks: &mut [Look], classes: &[Class], kind: Kind, entry: &Value, path:
                 "max_zoom" => look.max_zoom = number(v, &p, 0.0, MAX_ZOOM)?,
                 "size" => look.size = number(v, &p, 4.0, 64.0)?,
                 "caps" => look.caps = boolean(v, &p)?,
+                "italic" => look.italic = boolean(v, &p)?,
                 _ => unreachable!("checked against Kind::properties"),
             }
         }
@@ -634,7 +702,13 @@ impl Theme {
     /// How a label of this class is drawn at this zoom, or `None` if the theme hides it there.
     pub fn label(&self, class: Class, zoom: f32) -> Option<LabelLook> {
         let l = self.look(class);
-        l.shown(zoom).then(|| LabelLook { size: l.size, color: to_u8(l.color), halo: to_u8(l.halo), caps: l.caps })
+        l.shown(zoom).then(|| LabelLook {
+            size: l.size,
+            color: to_u8(l.color_at(zoom)),
+            halo: to_u8(l.halo),
+            caps: l.caps,
+            italic: l.italic,
+        })
     }
 
     /// Mix of data colours into building colours (0 = theme colours only, 1 = as mapped).
@@ -1053,7 +1127,7 @@ mod tests {
     #[test]
     fn dashes() {
         let t = Theme::builtin("amtlich").unwrap();
-        assert_eq!(t.look(Class::Rail).dash, [8.0, 8.0]);
+        assert_eq!(t.look(Class::BoundaryCountry).dash, [12.0, 4.0]);
         assert_eq!(t.look(Class::Motorway).dash, [0.0, 0.0]);
         let base = r#""birdokulo_style": 1, "extends": "cigno""#;
         let parse = |c: &str| Theme::from_json(&format!(r#"{{{base}, "classes": {{{c}}}}}"#));
@@ -1063,5 +1137,54 @@ mod tests {
         assert!(e.contains("classes.path.dash"), "{e}");
         assert!(parse(r#""path": {"dash": [2]}"#).is_err());
         assert!(parse(r#""forest": {"dash": [2, 2]}"#).is_err());
+    }
+
+    #[test]
+    fn colour_stops() {
+        let base = r#""birdokulo_style": 1, "extends": "cigno""#;
+        let parse = |c: &str| Theme::from_json(&format!(r#"{{{base}, "classes": {{{c}}}}}"#));
+        let t = parse(r##""forest": {"color": [[10, "#000000"], [12, "#ffffff"]]}"##).unwrap();
+        let l = t.look(Class::Forest);
+        assert_eq!(l.color, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(l.color_at(9.0), [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(l.color_at(11.0), [0.5, 0.5, 0.5, 1.0]);
+        assert_eq!(l.color_at(20.0), [1.0, 1.0, 1.0, 1.0]);
+        let table = StyleTable::at(&t, 11.0, 1.0);
+        assert_eq!(table.color[Class::Forest as usize], [0.5, 0.5, 0.5, 1.0]);
+        // A later single colour replaces the stops; casings take stops too; labels follow the zoom.
+        let t = Theme::from_json(&format!(
+            r##"{{{base}, "groups": {{"fills": {{"color": [[1, "#000"], [2, "#fff"]]}}}},
+                 "classes": {{"forest": {{"color": "#00ff00"}}, "minor": {{"casing": [[12, "#000"], [14, "#fff"]]}},
+                              "city": {{"color": [[5, "#000"], [7, "#fff"]]}}}}}}"##
+        ))
+        .unwrap();
+        assert_eq!(t.look(Class::Forest).color_at(1.5), [0.0, 1.0, 0.0, 1.0]);
+        assert_eq!(t.look(Class::Grass).color_at(1.5), [0.5, 0.5, 0.5, 1.0]);
+        assert_eq!(t.look(Class::Minor).casing_at(13.0), [0.5, 0.5, 0.5, 1.0]);
+        assert_eq!(t.label(Class::City, 6.0).unwrap().color, [128, 128, 128, 255]);
+        for (bad, msg) in [
+            (r#""forest": {"color": []}"#, "classes.forest.color: expected a colour or"),
+            (r##""forest": {"color": [[3, "#000"], [3, "#fff"]]}"##, "classes.forest.color[1]: zooms must increase"),
+            (r#""forest": {"color": [[3, "red"]]}"#, "classes.forest.color[0][1]: \"red\" is not a colour"),
+            (r##""forest": {"color": [[30, "#000"]]}"##, "classes.forest.color[0][0]"),
+            (r##""forest": {"color": [["#000", 3]]}"##, "classes.forest.color[0][0]"),
+            (r##""forest": {"color": [3, "#000"]}"##, "classes.forest.color[0]: expected [zoom, colour]"),
+        ] {
+            let e = parse(bad).unwrap_err().to_string();
+            assert!(e.starts_with(msg), "{e}");
+        }
+    }
+
+    #[test]
+    fn italic_labels() {
+        let amtlich = Theme::builtin("amtlich").unwrap();
+        assert!(amtlich.label(Class::WaterName, 14.0).unwrap().italic);
+        assert!(!amtlich.label(Class::City, 14.0).unwrap().italic);
+        assert!(!Theme::builtin("cigno").unwrap().label(Class::WaterName, 14.0).unwrap().italic);
+        let base = r#""birdokulo_style": 1, "extends": "cigno""#;
+        let t = Theme::from_json(&format!(r#"{{{base}, "groups": {{"labels": {{"italic": true}}}}}}"#)).unwrap();
+        assert!(t.label(Class::RoadName, 14.0).unwrap().italic);
+        let e = Theme::from_json(&format!(r#"{{{base}, "classes": {{"forest": {{"italic": true}}}}}}"#));
+        assert!(e.unwrap_err().to_string().starts_with("classes.forest.italic: does not apply to fills"));
     }
 }
