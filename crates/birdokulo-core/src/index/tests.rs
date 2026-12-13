@@ -545,6 +545,7 @@ fn with_namesakes() -> Index {
     add("Porschestraße", "Wolfsburg", 10.7865, 52.4227, "Fernsehturm", "amenity=bar", 0);
     add("Alexanderplatz", "Berlin", 13.4115, 52.5215, "Fernsehturm", "amenity=bar", 0);
     add("Hauptstraße", "Kleinstadt", 11.0, 50.0, "Fernsehturm", "man_made=tower", 0);
+    add("Jahnstraße", "Stuttgart", 9.1920, 48.7550, "Ruhbank (Fernsehturm)", "railway=station", 50);
     let mut house = record("Willy-Brandt-Platz", "5", "Leipzig", "");
     (house.lon, house.lat) = (12.3830, 51.3440);
     assert!(index.add(&house));

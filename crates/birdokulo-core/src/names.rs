@@ -93,6 +93,27 @@ const CANDIDATES_ANYWHERE: usize = 200;
 /// (0.75), below a place (0.85) – "Berlin" is the city, not a shop called Berlin.
 const WHOLE: f64 = 0.8;
 const PART: f64 = 0.78;
+/// What a name found only in its brackets loses: "Ruhbank (Fernsehturm)" is a stop named after the tower, not the tower.
+const IN_BRACKETS: f64 = 0.02;
+
+/// Whether a key is found in a name only within brackets: `(Fernsehturm)` of "Ruhbank (Fernsehturm)".
+fn only_in_brackets(name: &str, wanted: &str) -> bool {
+    if !name.contains('(') {
+        return false;
+    }
+    let mut outside = String::new();
+    let mut depth = 0usize;
+    for c in name.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            c if depth == 0 => outside.push(c),
+            _ => {}
+        }
+    }
+    !key(&outside).contains(wanted)
+}
+
 /// What prominence adds to the score at most (spec § 5.6): a prominent named place found by a part of its name comes
 /// before an obscure one of exactly that name – "Fernsehturm" is the tower in Berlin, not a bar called so –, and the
 /// score stays below a place's (0.85).
@@ -121,7 +142,9 @@ pub(crate) fn split_category(stored: &str) -> (&str, u8) {
 pub fn category_weight(category: &str) -> u8 {
     let (key, value) = category.split_once('=').unwrap_or((category, ""));
     match (key, value) {
-        ("railway", "station") | ("aeroway", "aerodrome") => 100,
+        ("aeroway", "aerodrome") => 90,
+        // A station as much as a sight: many stations are named after the sight beside them ("Brandenburger Tor").
+        ("railway", "station") => 80,
         ("tourism", "attraction" | "museum" | "zoo" | "theme_park" | "aquarium") => 80,
         ("historic", "castle" | "monument" | "city_gate" | "palace" | "fort") => 80,
         ("leisure", "stadium") | ("amenity", "university" | "townhall" | "theatre" | "concert_hall") => 70,
@@ -209,7 +232,8 @@ pub(crate) fn find(store: &impl Store, reading: &Reading, unfinished: Option<&st
             || (!place.is_empty() && errors == 0 && name_and_place(&name, &wanted, &named));
         let natural = if reading.natural { 0.0 } else { 0.05 };
         let prominence = prominence(named.category);
-        let score = (if whole { WHOLE } else { PART }) - natural - (errors + place_errors) as f64 * 0.05
+        let brackets = if !whole && only_in_brackets(named.name, &wanted) { IN_BRACKETS } else { 0.0 };
+        let score = (if whole { WHOLE } else { PART }) - natural - brackets - (errors + place_errors) as f64 * 0.05
             + PROMINENT * f64::from(prominence) / 100.0;
         let mut hit = answer(&named, store);
         hit.score = (score * 100.0).round().clamp(0.0, 84.0) / 100.0;
@@ -282,7 +306,10 @@ mod tests {
         assert_eq!(stored_category("railway=station", 0), "railway=station");
         assert_eq!(split_category(&stored_category("railway=station", 60)), ("railway=station", 60));
         assert_eq!(split_category("shop=bakery"), ("shop=bakery", 0));
-        assert_eq!(prominence(&stored_category("railway=station", 60)), 80);
+        assert_eq!(prominence(&stored_category("railway=station", 60)), 70);
+        assert!(only_in_brackets("Ruhbank (Fernsehturm)", "fernsehturm"));
+        assert!(!only_in_brackets("Fernsehturm (Stuttgart)", "fernsehturm"));
+        assert!(!only_in_brackets("Berliner Fernsehturm", "fernsehturm"));
         assert!(prominence("railway=station") > prominence("amenity=restaurant"));
         assert!(prominence("tourism=attraction") > prominence("amenity=bar"));
         assert!(prominence("amenity=bar\u{1f}100") < prominence("railway=station\u{1f}100"));
