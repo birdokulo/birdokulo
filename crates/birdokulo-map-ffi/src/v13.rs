@@ -59,18 +59,19 @@ fn read(m: &mut BirdokuloMap) -> Result<Option<(u32, u32)>, String> {
         Rgba8Unorm | Rgba8UnormSrgb => false,
         f => return Err(format!("the surface's format {f:?} cannot be read back")),
     };
+    let Some(surface) = s.surface.as_ref() else { return Ok(None) };
     if !s.config.usage.contains(wgpu::TextureUsages::COPY_SRC) {
         if !s.copyable {
             return Err("the adapter cannot copy from this surface".to_owned());
         }
         s.config.usage |= wgpu::TextureUsages::COPY_SRC;
-        s.surface.configure(map.device(), &s.config);
+        surface.configure(map.device(), &s.config);
     }
     let started = std::time::Instant::now();
-    let frame = match s.surface.get_current_texture() {
+    let frame = match surface.get_current_texture() {
         wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
         _ => {
-            s.surface.configure(map.device(), &s.config);
+            surface.configure(map.device(), &s.config);
             return Ok(None);
         }
     };

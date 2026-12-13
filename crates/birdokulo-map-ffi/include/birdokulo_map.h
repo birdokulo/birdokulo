@@ -218,6 +218,13 @@ int32_t birdokulo_map_set_iosurfaces(BirdokuloMap *map, void *const *surfaces, u
 // surfaces). The other surfaces are not touched, so a compositor may still read the one shown before.
 int32_t birdokulo_map_present_iosurface(BirdokuloMap *map);
 
+// 1.4 (birdokulo 0.2.3) – a surface map's surface taken away and given again (docs/map.md, "Drawing into a
+// surface"; Android: a Flutter SurfaceProducer's Surface goes in the background and after a resize). kind, handle,
+// display as for birdokulo_map_new_for_surface; the map keeps its size, tiles and settings. handle NULL: the map lets
+// its surface go once the GPU is done with it (release the handle after this returns); birdokulo_map_present then
+// returns 1 until it has a new one. 0 done, -1 not (birdokulo_map_error(NULL) 3, _error_text(NULL) why).
+int32_t birdokulo_map_set_surface(BirdokuloMap *map, uint32_t kind, void *handle, void *display);
+
 #ifdef __cplusplus
 }
 #endif

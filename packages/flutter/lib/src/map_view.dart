@@ -6,6 +6,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show Pointer;
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -17,7 +18,8 @@ import 'package:flutter/services.dart';
 
 import 'engine.dart';
 
-/// The plugin that makes IOSurfaces and shows them as Flutter textures (darwin/, iOS and macOS).
+/// The plugin that makes the surfaces shown as Flutter textures: IOSurfaces (darwin/, iOS and macOS), a
+/// SurfaceProducer's window (android/).
 const _textureChannel = MethodChannel('birdokulo_sdk/texture');
 
 /// The map: draws with the engine on demand, fetches tiles, handles drag, scroll, pinch and double tap.
@@ -52,9 +54,10 @@ class MapView extends StatefulWidget {
   final (double, double)? zoomRange;
   /// Let the map glide on after a one-finger drag is released (the engine's fling). Off by default.
   final bool inertia;
-  /// On iOS and macOS, draw into IOSurfaces shown as a Flutter [Texture] – no copy through the CPU (docs/map.md,
-  /// "Flutter without a copy"). On by default; where the plugin is missing or the surfaces cannot be made, and
-  /// elsewhere, the map draws into RGBA copied into an image.
+  /// On iOS and macOS, draw into IOSurfaces shown as a Flutter [Texture]; on Android, into the `Surface` of a
+  /// Flutter `SurfaceProducer` – no copy through the CPU (docs/map.md, "Flutter without a copy"). On by default;
+  /// where the plugin is missing or the surfaces cannot be made, and elsewhere, the map draws into RGBA copied into
+  /// an image.
   final bool zeroCopy;
 
   const MapView(
@@ -91,6 +94,14 @@ class MapViewState extends State<MapView> {
   bool _creating = false;
   /// A frame has been drawn into the texture (until then the background shows).
   bool _textureShown = false;
+  /// Android: the texture is a `SurfaceProducer`, the engine draws into its window (kind 4); the window drawn into
+  /// now, and whether the producer has taken its surface away (the app in the background).
+  bool _android = false;
+  int _window = 0;
+  bool _detached = false;
+  /// The plugin's calls (Android: a surface went or came) go to the view of the texture they name.
+  static final Map<int, MapViewState> _byTexture = {};
+  static bool _listening = false;
   (Size, double)? _wanted;
   bool _drawing = false;
   bool _again = false;
@@ -151,6 +162,14 @@ class MapViewState extends State<MapView> {
   }
 
   String get statsLine => _status;
+
+  /// Where the frames go: 'surface' (Android, a SurfaceProducer), 'texture' (iOS, macOS: IOSurfaces), 'image' (RGBA
+  /// copied), or '' before the engine exists.
+  String get drawingInto => _engine == null ? '' : _texture == null ? 'image' : _android ? 'surface' : 'texture';
+
+  /// Android: how often the producer gave a new surface after taking one away (the app back from the background).
+  int get surfacesGiven => _surfacesGiven;
+  int _surfacesGiven = 0;
   MapEngine? get engine => _engine;
 
   /// Draws again (after a change made to the engine from outside, such as a new theme).
@@ -167,7 +186,11 @@ class MapViewState extends State<MapView> {
     _engine?.dispose();
     _image?.dispose();
     final texture = _texture;
-    if (texture != null) unawaited(_textureChannel.invokeMethod<void>('dispose', {'id': texture}).catchError((_) {}));
+    if (texture != null) {
+      _byTexture.remove(texture);
+      // After the engine is freed: the plugin releases the producer and the windows it still holds.
+      unawaited(_textureChannel.invokeMethod<void>('dispose', {'id': texture}).catchError((_) {}));
+    }
     super.dispose();
   }
 
@@ -243,7 +266,7 @@ class MapViewState extends State<MapView> {
       return;
     }
     if (_engine == null) {
-      if (widget.zeroCopy && (Platform.isIOS || Platform.isMacOS)) {
+      if (widget.zeroCopy && (Platform.isIOS || Platform.isMacOS || Platform.isAndroid)) {
         unawaited(_createOnTexture(size, ratio, w, h));
         return;
       }
@@ -285,12 +308,22 @@ class MapViewState extends State<MapView> {
     _creating = true;
     int? id;
     try {
+      _listen();
       final made = await _textureChannel.invokeMapMethod<String, Object?>('create', {'width': w, 'height': h});
       id = made!['id']! as int;
-      final surfaces = (made['surfaces']! as List).cast<int>();
       if (!mounted) throw StateError('disposed');
-      _engine = MapEngine.createForIOSurfaces(surfaces, w, h, ratio);
+      if (Platform.isAndroid) {
+        // A SurfaceProducer's window (kind 4): the engine presents into it, Flutter shows what arrives.
+        final window = made['window']! as int;
+        _engine = MapEngine.createForSurface(4, Pointer.fromAddress(window), w, h, ratio);
+        _window = window;
+        _android = true;
+      } else {
+        final surfaces = (made['surfaces']! as List).cast<int>();
+        _engine = MapEngine.createForIOSurfaces(surfaces, w, h, ratio);
+      }
       _texture = id;
+      _byTexture[id] = this;
     } on MapError catch (e) {
       // The GPU will not draw: the RGBA path would not either.
       if (id != null) unawaited(_textureChannel.invokeMethod<void>('dispose', {'id': id}).catchError((_) {}));
@@ -319,14 +352,20 @@ class MapViewState extends State<MapView> {
     _ensureWanted();
   }
 
-  /// New IOSurfaces for a new size.
+  /// New IOSurfaces for a new size; on Android the producer's new size (and window, if it made a new one).
   Future<void> _resizeTexture(Size size, double ratio, int w, int h) async {
     _creating = true;
     try {
       final made = await _textureChannel
           .invokeMapMethod<String, Object?>('resize', {'id': _texture, 'width': w, 'height': h});
-      final surfaces = (made!['surfaces']! as List).cast<int>();
-      _engine?.setIOSurfaces(surfaces, w, h, ratio);
+      if (_android) {
+        final window = made!['window']! as int;
+        if (window != 0 && window != _window) _replaceWindow(window);
+        _engine?.resize(w, h, ratio);
+      } else {
+        final surfaces = (made!['surfaces']! as List).cast<int>();
+        _engine?.setIOSurfaces(surfaces, w, h, ratio);
+      }
     } catch (_) {
       // Keep the old surfaces: the map stays at its old size, scaled.
     }
@@ -335,6 +374,38 @@ class MapViewState extends State<MapView> {
     _ratio = ratio;
     _schedule();
     _ensureWanted();
+  }
+
+  /// Android: the engine draws into `window` from now on (0: into nothing); the old one goes back to the plugin.
+  void _replaceWindow(int window) {
+    final engine = _engine;
+    if (engine == null) return;
+    final old = _window;
+    final ok = engine.setSurface(4, window == 0 ? null : Pointer.fromAddress(window));
+    _window = ok ? window : 0;
+    _detached = _window == 0;
+    if (old != 0) {
+      unawaited(_textureChannel.invokeMethod<void>('release', {'id': _texture, 'window': old}).catchError((_) {}));
+    }
+  }
+
+  /// Calls from the plugin (Android): the producer took its surface away or has a new one.
+  static void _listen() {
+    if (_listening) return;
+    _listening = true;
+    _textureChannel.setMethodCallHandler((call) async {
+      final args = (call.arguments as Map?)?.cast<String, Object?>() ?? const {};
+      final view = _byTexture[args['id']];
+      if (view == null) return;
+      switch (call.method) {
+        case 'surfaceCleanup':
+          view._replaceWindow(0);
+        case 'surfaceAvailable':
+          view._replaceWindow(args['window']! as int);
+          view._surfacesGiven++;
+          view._schedule();
+      }
+    });
   }
 
   /// A size asked for while the engine was being made or given surfaces.
@@ -372,11 +443,15 @@ class MapViewState extends State<MapView> {
       }
       return;
     }
+    // Android in the background: no surface to draw into until the producer has a new one (surfaceAvailable).
+    if (_android && _detached) return;
     _drawing = true;
     final watch = Stopwatch()..start();
     final texture = _texture;
-    // On a texture: the IOSurface drawn into (the GPU is done with it), shown from Flutter's next frame on.
-    final shown = texture == null ? -1 : engine.presentIOSurface();
+    // On a texture: the IOSurface drawn into (the GPU is done with it), shown from Flutter's next frame on; on
+    // Android the frame presented into the producer's surface (0), or not this time (1: busy, draw again).
+    final presented = _android ? engine.present() : -1;
+    final shown = texture == null || _android ? (presented == 0 ? 0 : -1) : engine.presentIOSurface();
     final pixels = texture == null ? engine.render() : null;
     final error = engine.error;
     if (error != null && error.kind != MapErrorKind.frame) {
@@ -384,7 +459,13 @@ class MapViewState extends State<MapView> {
       _fail(error);
       return;
     }
-    if (shown >= 0) {
+    if (presented == 1) {
+      // The surface was busy or out of date (it is configured again): try once more a frame later.
+      _drawing = false;
+      Timer(const Duration(milliseconds: 16), _schedule);
+      return;
+    }
+    if (shown >= 0 && !_android) {
       unawaited(_textureChannel.invokeMethod<void>('frame', {'id': texture, 'index': shown}));
     }
     if (pixels != null || shown >= 0) {
@@ -410,7 +491,8 @@ class MapViewState extends State<MapView> {
           if (image != null) _image = image;
           if (shown >= 0) _textureShown = true;
           _status = 'engine ${s.frameMs.toStringAsFixed(1)} ms (CPU ${s.cpuMs.toStringAsFixed(1)}'
-              '${s.gpuMs.isNaN ? '' : ', GPU ${s.gpuMs.toStringAsFixed(1)}'}) · ${texture == null ? 'to image' : 'to texture'} '
+              '${s.gpuMs.isNaN ? '' : ', GPU ${s.gpuMs.toStringAsFixed(1)}'}) · '
+              '${texture == null ? 'to image' : _android ? 'to surface' : 'to texture'} '
               '${sorted[sorted.length ~/ 2].toStringAsFixed(1)} ms · ${s.tiles} tiles · ${s.drawCalls} draws · '
               '${(s.triangles / 1000).toStringAsFixed(0)}k triangles · ${s.labels} labels · '
               'z ${engine.view.zoom.toStringAsFixed(1)} · pitch ${engine.orientation.pitch.toStringAsFixed(0)}° · '

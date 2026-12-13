@@ -238,10 +238,9 @@ byte buffer each way), so a hand-written C ABI (`crates/birdokulo-map-ffi/includ
 maintain, needs no Dart packages and serves any other native host (Swift, Kotlin, C) as well. The library owns the
 staging buffer for tile bytes, so Dart needs no allocator.
 
-On iOS and macOS the map widget draws into IOSurfaces that Flutter shows as a `Texture` – no copy through the CPU
-(since 0.2.3, see "Flutter without a copy"). Elsewhere it renders offscreen and copies RGBA pixels into a `ui.Image`
-(engine 1–2 ms, the copy into Flutter 6–11 ms per frame); on Android, drawing into a Flutter `SurfaceProducer` through
-its `ANativeWindow` (kind 4) is the next step (OPEN, see there).
+On iOS and macOS the map widget draws into IOSurfaces that Flutter shows as a `Texture`, on Android into the surface
+of a Flutter `SurfaceProducer` – no copy through the CPU (since 0.2.3, see "Flutter without a copy"). Elsewhere it
+renders offscreen and copies RGBA pixels into a `ui.Image` (engine 1–2 ms, the copy into Flutter 6–11 ms per frame).
 
 ## Using the C ABI directly
 
@@ -408,7 +407,9 @@ New in ABI 1.3 (0.2.2): `birdokulo_map_present_read` (see "Drawing into a surfac
 says 1.3 as well; on the web a canvas is read back with `capture()` as before.
 
 New in ABI 1.4 (0.2.3): `birdokulo_map_new_for_iosurfaces`, `_set_iosurfaces`, `_present_iosurface` (see "Drawing
-into IOSurfaces"; on platforms other than iOS and macOS they exist and fail with error 3). The WASM module's
+into IOSurfaces"; on platforms other than iOS and macOS they exist and fail with error 3), and
+`birdokulo_map_set_surface`: a surface map's surface taken away (handle NULL) and given again – the map keeps its
+size, tiles and settings, `present` returns 1 in between (see "Flutter without a copy", Android). The WASM module's
 `abi_version()` says 1.4; the web has nothing like them.
 
 ## Embedding
@@ -446,8 +447,8 @@ host's display (EGL needs it on Linux and Android) and honours wgpu's environmen
 `WGPU_BACKEND=gl` (or `vulkan`, `dx12`, `metal`) picks the backend – CI runs the Xlib and Wayland hosts with both.
 The surface's format is 8-bit BGRA or RGBA where the surface offers one (since 0.2.2; Wayland and Android may list
 10-bit or half-float formats first). The Flutter package binds the functions (`MapEngine.createForSurface`,
-`present`, `presentRead`); its `MapView` draws into IOSurfaces on iOS and macOS ("Flutter without a copy") and RGBA
-into an image elsewhere.
+`present`, `presentRead`, `setSurface`); its `MapView` draws into IOSurfaces on iOS and macOS and into a
+`SurfaceProducer`'s window on Android ("Flutter without a copy"), and RGBA into an image elsewhere.
 
 **Busy frames:** `birdokulo_map_present` returns 1 when the surface gives no texture – out of date (it is configured
 again), a timeout, or, on macOS, a window that is occluded or not on screen yet (wgpu skips those frames rather than
@@ -529,11 +530,25 @@ for the simulator –, same view and frames, two runs each) the texture path too
 23.6–25.8 ms. The screenshot of the demo
 (`RepaintBoundary.toImage`) shows the texture's frame, so the scripted demo works on both paths.
 
-**Android (OPEN):** the package still copies RGBA there. The surface path is there in the engine (kind 4, passed on
-the emulator in CI with the host program) – what is missing is the platform glue: a Flutter `SurfaceProducer`, its
-`Surface` turned into an `ANativeWindow` (`ANativeWindow_fromSurface` needs JNI), `MapEngine.createForSurface(4, …)`
-and the surface made again when Flutter recreates it. It cannot be built or run here (no Android SDK on this
-machine), so it waits.
+**Android (0.2.3):** the package's Kotlin side (`packages/flutter/android/`, plugin class `BirdokuloSdkPlugin`, the
+same channel `birdokulo_sdk/texture`) makes a Flutter `SurfaceProducer` (`SurfaceLifecycle.resetInBackground`) of the
+size asked for and turns its `Surface` into an `ANativeWindow`: `ANativeWindow_fromSurface` needs JNI, so the engine's
+library exports two JNI functions on Android only (`crates/birdokulo-map-ffi/src/android.rs`, class
+`org.birdokulo.sdk.BirdokuloNative`; not part of the C ABI) and Kotlin loads the same library the build hook bundles.
+`MapView` makes the engine with `MapEngine.createForSurface(4, window, …)`, draws with `present()` and shows the
+producer's texture. A new size: `setSize`, and if the producer made a new surface, its window goes to the engine with
+`setSurface` (ABI 1.4). When the producer takes its surface away (`onSurfaceCleanup`, the app in the background) the
+engine lets it go (`setSurface(4, null)`) and draws nothing until `onSurfaceAvailable` gives a new window; each window
+keeps a reference of its own until Dart hands it back after the engine has let it go, so the engine never draws into
+a released window – frames presented between the producer's cleanup and Dart hearing of it go nowhere (Flutter asks
+for rendering to stop synchronously in `onSurfaceCleanup`; across the platform channel it stops a moment later).
+Without the plugin, without the JNI functions or when the window cannot be drawn into, `MapView` takes the RGBA path;
+`zeroCopy: false` chooses it. It is **proved only in CI** (no Android SDK on the development machine): the job
+*android / flutter SurfaceProducer* in `map-hosts.yml` builds the example for x86_64 with
+`BIRDOKULO_DEMO_CHECK=surface`, runs it on the emulator (SwiftShader), waits for `birdokulo-demo: drawn PASS` (tiles
+drawn into the surface, not into RGBA), checks a `screencap`, sends the app to the background with a trim of its
+memory and back, and waits for `resumed PASS` (`packages/flutter/example/scripts/run-android-emulator.sh`). On a
+device: OPEN; measurements as on iOS: OPEN.
 
 ### Host programs without an SDK
 

@@ -23,6 +23,17 @@ void main() {
     engine.dispose();
   });
 
+  test('ABI 1.4: only a surface map takes a new surface', () {
+    final MapEngine engine;
+    try {
+      engine = MapEngine.create(8, 8, 1);
+    } on MapError {
+      return;
+    }
+    expect(engine.setSurface(4, null), isFalse);
+    engine.dispose();
+  });
+
   test('a map, or a typed error why there is none', () {
     final MapEngine engine;
     try {

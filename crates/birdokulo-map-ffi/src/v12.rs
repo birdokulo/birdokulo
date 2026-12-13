@@ -29,7 +29,11 @@ pub(crate) fn context(context: MapContext) -> *mut BirdokuloContext {
 /// A surface the host owns, and how it is configured.
 #[derive(Debug)]
 pub(crate) struct SurfaceTarget {
-    pub(crate) surface: wgpu::Surface<'static>,
+    /// None while the host has taken the surface away (`birdokulo_map_set_surface` with a null handle, ABI 1.4).
+    pub(crate) surface: Option<wgpu::Surface<'static>>,
+    /// Where new surfaces for this map are made (`birdokulo_map_set_surface`), and the adapter they must suit.
+    pub(crate) instance: wgpu::Instance,
+    pub(crate) adapter: wgpu::Adapter,
     pub(crate) config: wgpu::SurfaceConfiguration,
     /// Milliseconds the last `birdokulo_map_present` took on the CPU (draw, encode, submit, present).
     pub(crate) frame_ms: f64,
@@ -43,7 +47,9 @@ impl SurfaceTarget {
     pub(crate) fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
         self.config.width = width.max(1);
         self.config.height = height.max(1);
-        self.surface.configure(device, &self.config);
+        if let Some(surface) = &self.surface {
+            surface.configure(device, &self.config);
+        }
     }
 }
 
@@ -162,7 +168,11 @@ pub mod kind {
 ///
 /// # Safety
 /// The handles are what `kind` names, alive until the surface is dropped.
-unsafe fn target(kind: u32, handle: *mut c_void, display: *mut c_void) -> Result<wgpu::SurfaceTargetUnsafe, String> {
+pub(crate) unsafe fn target(
+    kind: u32,
+    handle: *mut c_void,
+    display: *mut c_void,
+) -> Result<wgpu::SurfaceTargetUnsafe, String> {
     let Some(h) = NonNull::new(handle) else { return Err("the handle is null".to_owned()) };
     let raw = |window: rwh::RawWindowHandle, display: Option<rwh::RawDisplayHandle>| {
         Ok(wgpu::SurfaceTargetUnsafe::RawHandle { raw_display_handle: display, raw_window_handle: window })
@@ -312,7 +322,15 @@ unsafe fn surface_map(
     // The RGBA path is not used for a surface map; a 1 × 1 target keeps the struct whole.
     let target = Offscreen::new(map.device(), 1, 1);
     let copyable = caps.usages.contains(wgpu::TextureUsages::COPY_SRC);
-    let surface = SurfaceTarget { surface, config, frame_ms: 0.0, copyable, pixels: Vec::new() };
+    let surface = SurfaceTarget {
+        surface: Some(surface),
+        instance: context.instance.clone(),
+        adapter: context.adapter.clone(),
+        config,
+        frame_ms: 0.0,
+        copyable,
+        pixels: Vec::new(),
+    };
     Ok(wrap(map, target, context.adapter_name(), Some(surface)))
 }
 
@@ -358,11 +376,13 @@ pub unsafe extern "C" fn birdokulo_map_present(map: *mut BirdokuloMap) -> i32 {
     if m.map.error().is_some() {
         return -1;
     }
+    // Taken away by the host (ABI 1.4): nothing to draw into until it gives a new one.
+    let Some(surface) = s.surface.as_ref() else { return 1 };
     let started = std::time::Instant::now();
-    let frame = match s.surface.get_current_texture() {
+    let frame = match surface.get_current_texture() {
         wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
         _ => {
-            s.surface.configure(m.map.device(), &s.config);
+            surface.configure(m.map.device(), &s.config);
             return 1;
         }
     };
@@ -618,7 +638,7 @@ pub(crate) mod tests {
     }
 
     /// Sends a message without arguments.
-    fn send(receiver: *mut c_void, selector: &std::ffi::CStr) -> *mut c_void {
+    pub(crate) fn send(receiver: *mut c_void, selector: &std::ffi::CStr) -> *mut c_void {
         // SAFETY: objc_msgSend called with the signature of a method without arguments returning an object (or
         // nothing), as the selectors used here are.
         unsafe {
@@ -628,7 +648,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn metal_layer() -> *mut c_void {
+    pub(crate) fn metal_layer() -> *mut c_void {
         // SAFETY: a class name, NUL-terminated.
         let class = unsafe { objc_getClass(c"CAMetalLayer".as_ptr()) };
         assert!(!class.is_null());
