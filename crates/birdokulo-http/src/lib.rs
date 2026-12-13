@@ -28,7 +28,7 @@ use birdokulo_service::{AppError, Options, Quality, Query as Asked, Structured, 
         title = "birdokulo",
         description = "The open API of birdokulo: free, self-hosted geocoding – official address data and OpenStreetMap, in Rust."
     ),
-    paths(search, structured, reverse, health, data),
+    paths(search, structured, reverse, health, data, nominatim::search, nominatim::reverse),
     components(schemas(
         Problem,
         HitView,
@@ -39,7 +39,8 @@ use birdokulo_service::{AppError, Options, Quality, Query as Asked, Structured, 
         FileView,
         SourceView,
         StateView,
-        StateKindView
+        StateKindView,
+        nominatim::NominatimPlace
     ))
 )]
 pub struct ApiDoc;
@@ -520,7 +521,8 @@ async fn no_web() -> ApiError {
     ApiError(StatusCode::NOT_FOUND, "this server serves the API alone, under /api/v1".into())
 }
 
-/// The router: the API under `/api/v1`, endpoints shaped like Photon's at `/api` and `/reverse`, and – with `web` –
+/// The router: the API under `/api/v1`, endpoints shaped like Photon's at `/api` and `/reverse` and like Nominatim's
+/// under `/nominatim`, and – with `web` –
 /// the web app around them.
 pub fn router(workspace: Workspace, web: bool) -> Router {
     shared_router(Arc::new(workspace), web)
@@ -541,7 +543,10 @@ fn shared_router(workspace: Shared, web: bool) -> Router {
         .route("/api", get(photon::search))
         .route("/api/", get(photon::search))
         .route("/reverse", get(photon::reverse))
-        .route("/reverse/", get(photon::reverse));
+        .route("/reverse/", get(photon::reverse))
+        // Shaped like Nominatim's (docs/api.md): under a prefix, since `/reverse` is Photon's.
+        .route("/nominatim/search", get(nominatim::search))
+        .route("/nominatim/reverse", get(nominatim::reverse));
     let router = if web { router.fallback(web_app) } else { router.fallback(no_web) };
     router.with_state(workspace)
 }
@@ -604,6 +609,7 @@ async fn stopped() {
     }
 }
 
+mod nominatim;
 mod photon;
 #[cfg(test)]
 mod tests;

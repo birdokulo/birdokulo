@@ -4,42 +4,81 @@
 //! The answers are birdokulo's; what differs from Photon is listed in docs/api.md. Like the rest of the API, they go
 //! through the workspace only and log nothing.
 
+use std::collections::HashMap;
+
 use axum::{
     Json,
     extract::{Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use birdokulo_service::{Hit, Options, Quality, Query as Asked};
+use birdokulo_service::{Hit, LIMIT_MAX, Options, Quality, Query as Asked, RADIUS_MAX};
 
-use crate::{ApiError, Shared};
+use crate::Shared;
 
-/// What `/api` takes: Photon's parameters; those birdokulo does not use (`lang`, `osm_tag`, `layer`, `zoom`,
+/// How many results `/api` gives unless told: 15, as Photon (`RequestBase`, 2026-12-13).
+const SEARCH_LIMIT: usize = 15;
+/// How many results `/reverse` gives unless told: 1, as Photon (`ReverseRequest`).
+const REVERSE_LIMIT: usize = 1;
+/// The radius of `/reverse` unless told, in kilometres: 1, as Photon.
+const REVERSE_RADIUS_KM: f64 = 1.0;
+/// The largest radius Photon takes, in kilometres (its documentation): birdokulo takes it and looks
+/// [`RADIUS_MAX`] metres far at most.
+const PHOTON_RADIUS_MAX_KM: f64 = 5000.0;
+
+/// An error as Photon answers it: status 400 and `{"message": "…"}` (its `GeoJsonFormatter.formatError`).
+#[derive(Debug)]
+pub struct PhotonError(String);
+
+impl IntoResponse for PhotonError {
+    fn into_response(self) -> Response {
+        (StatusCode::BAD_REQUEST, Json(json!({ "message": self.0 }))).into_response()
+    }
+}
+
+impl From<birdokulo_service::AppError> for PhotonError {
+    fn from(error: birdokulo_service::AppError) -> Self {
+        PhotonError(error.to_string())
+    }
+}
+
+/// The parameters as given; those birdokulo does not use (`lang`, `osm_tag`, `layer`, `zoom`,
 /// `location_bias_scale`, …) are ignored.
-#[derive(Debug, Clone, Deserialize)]
-pub struct SearchParams {
-    q: String,
-    #[serde(default = "default_limit")]
-    limit: usize,
-    lat: Option<f64>,
-    lon: Option<f64>,
-    /// `minLon,minLat,maxLon,maxLat` – the order birdokulo's `bbox` has too.
-    bbox: Option<String>,
+type Params = HashMap<String, String>;
+
+/// A number parameter: none where not given, an error in Photon's words where it is not a number.
+fn number<T: std::str::FromStr>(params: &Params, name: &str) -> Result<Option<T>, PhotonError> {
+    params
+        .get(name)
+        .map(|v| v.trim().parse::<T>().map_err(|_| PhotonError(format!("Invalid value for '{name}' parameter."))))
+        .transpose()
 }
 
-/// What `/reverse` takes; `radius` in kilometres, as Photon has it.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ReverseParams {
-    lat: f64,
-    lon: f64,
-    #[serde(default = "default_limit")]
-    limit: usize,
-    radius: Option<f64>,
+/// Photon's `limit`: at least 1 and at most [`LIMIT_MAX`] (Photon's default `-max-results` is 50 too), clamped rather
+/// than refused, as Photon does.
+fn limit(params: &Params, default: usize) -> Result<usize, PhotonError> {
+    Ok(number::<i64>(params, "limit")?.map_or(default, |l| l.clamp(1, LIMIT_MAX as i64) as usize))
 }
 
-fn default_limit() -> usize {
-    5
+/// A point: `lat` and `lon` together, in their ranges; `required` where the endpoint needs one.
+fn point(params: &Params, required: bool) -> Result<Option<(f64, f64)>, PhotonError> {
+    let (lat, lon) = (number::<f64>(params, "lat")?, number::<f64>(params, "lon")?);
+    let point = match (lat, lon) {
+        (Some(lat), Some(lon)) => (lat, lon),
+        (None, None) if !required => return Ok(None),
+        (None, _) => return Err(PhotonError("Missing parameter 'lat'.".into())),
+        (_, None) => return Err(PhotonError("Missing parameter 'lon'.".into())),
+    };
+    if !(-90.0..=90.0).contains(&point.0) {
+        return Err(PhotonError("Invalid value for 'lat' parameter.".into()));
+    }
+    if !(-180.0..=180.0).contains(&point.1) {
+        return Err(PhotonError("Invalid value for 'lon' parameter.".into()));
+    }
+    Ok(Some(point))
 }
 
 /// A GeoJSON feature collection.
@@ -51,7 +90,7 @@ pub struct FeatureCollection {
 }
 
 /// The German names of the states, by their ISO 3166-2 code – as Photon names them without `lang`.
-const STATES: [(&str, &str); 16] = [
+pub(crate) const STATES: [(&str, &str); 16] = [
     ("DE-BB", "Brandenburg"),
     ("DE-BE", "Berlin"),
     ("DE-BW", "Baden-Württemberg"),
@@ -131,21 +170,30 @@ fn collection(hits: Vec<Hit>) -> Json<FeatureCollection> {
     Json(FeatureCollection { kind: "FeatureCollection".into(), features: hits.into_iter().map(feature).collect() })
 }
 
-/// Forward geocoding of free text, answered as Photon does.
+/// Forward geocoding of free text, answered as Photon does: `q`, `limit` (default 15), `lat`/`lon`, `bbox`.
 pub async fn search(
     State(workspace): State<Shared>,
-    Query(params): Query<SearchParams>,
-) -> Result<Json<FeatureCollection>, ApiError> {
-    let near = crate::Near { lat: params.lat, lon: params.lon, bbox: params.bbox.as_deref() };
-    let options: Options = near.options(params.limit, false)?;
-    Ok(collection(workspace.find(Asked::Text(&params.q), options)?))
+    Query(params): Query<Params>,
+) -> Result<Json<FeatureCollection>, PhotonError> {
+    let q = params.get("q").map(|q| q.trim()).filter(|q| !q.is_empty());
+    let q = q.ok_or_else(|| PhotonError("missing search term 'q': /?q=berlin".into()))?;
+    let bbox = params.get("bbox").map(|b| birdokulo_service::bbox(b)).transpose()?;
+    let options =
+        Options { limit: limit(&params, SEARCH_LIMIT)?, focus: point(&params, false)?, bbox, complete: false };
+    Ok(collection(workspace.find(Asked::Text(q), options)?))
 }
 
-/// Reverse geocoding, answered as Photon does; `radius` in kilometres.
+/// Reverse geocoding, answered as Photon does: `lat`, `lon`, `limit` (default 1), `radius` in kilometres (default 1;
+/// Photon takes up to 5,000, birdokulo looks 10 km far at most).
 pub async fn reverse(
     State(workspace): State<Shared>,
-    Query(params): Query<ReverseParams>,
-) -> Result<Json<FeatureCollection>, ApiError> {
-    let radius = params.radius.map(|km| km * 1000.0);
-    Ok(collection(workspace.reverse(params.lat, params.lon, params.limit, radius)?))
+    Query(params): Query<Params>,
+) -> Result<Json<FeatureCollection>, PhotonError> {
+    let (lat, lon) = point(&params, true)?.unwrap_or_default();
+    let km = number::<f64>(&params, "radius")?.unwrap_or(REVERSE_RADIUS_KM);
+    if !(0.0..=PHOTON_RADIUS_MAX_KM).contains(&km) {
+        return Err(PhotonError("Invalid value for 'radius' parameter.".into()));
+    }
+    let metres = (km * 1000.0).clamp(1.0, RADIUS_MAX);
+    Ok(collection(workspace.reverse(lat, lon, limit(&params, REVERSE_LIMIT)?, Some(metres))?))
 }
