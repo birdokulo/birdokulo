@@ -4,7 +4,7 @@
 //!
 //! Until 0.2.2 this was a Levenshtein automaton built ahead (`fst`'s): milliseconds to build and up to 10,000 states of
 //! 4 KB each, so a thread kept the last eight – and a server for Germany grew by up to a gigabyte with them (spec § 9).
-//! A row is a few dozen bytes on the stack of the walk, and nothing is kept between queries.
+//! A row is a dozen bytes on the stack of the walk, and nothing is kept between queries.
 
 use fst::Automaton;
 
@@ -12,53 +12,69 @@ use fst::Automaton;
 /// keys of the same beginning (`frozen.rs`). Keys are rarely longer than 40 characters.
 pub(crate) const LONGEST: usize = 63;
 
+/// The most typing errors looked for (spec § 5.3 allows two).
+const MOST: usize = 3;
+
+/// The cells of a row kept: those within `max` of the diagonal – any other is certainly above `max`.
+const BAND: usize = 2 * MOST + 1;
+
 /// The keys within `max` edits (insertions, deletions, substitutions of a character) of a word.
 #[derive(Debug)]
 pub(crate) struct Typos {
     wanted: Vec<char>,
-    /// At most [`u8::MAX`] − 1; a cell above `max` is kept at `max + 1`.
+    /// At most [`MOST`]; a cell above `max` is kept at `max + 1`.
     max: u8,
 }
 
-/// Where the walk is: the edit distances of what was read so far to each start of the word, and the bytes of a
-/// character not yet complete (keys are UTF-8; almost always ASCII, as umlauts and ß are folded).
-#[derive(Debug, Clone)]
+/// Where the walk is: of the edit distances of what was read so far to each start of the word, those within `max` of
+/// the diagonal – cell `k` is the start of `depth - max + k` characters –, and the bytes of a character not yet
+/// complete (keys are UTF-8; almost always ASCII, as umlauts and ß are folded). A dozen bytes, copied as the walk goes.
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Row {
-    cells: [u8; LONGEST + 1],
-    /// How many characters were read, at most 255: only the cells within `max` of it can be `max` or less.
-    depth: u8,
+    band: [u8; BAND],
+    /// How many characters were read.
+    depth: u16,
     pending: [u8; 4],
     pending_len: u8,
 }
 
 impl Typos {
-    /// None for a word longer than [`LONGEST`].
+    /// None for a word longer than [`LONGEST`] or more than [`MOST`] errors.
     pub(crate) fn new(wanted: &str, max: usize) -> Option<Self> {
         let wanted: Vec<char> = wanted.chars().collect();
-        (wanted.len() <= LONGEST).then(|| Typos { wanted, max: max.min(usize::from(u8::MAX) - 1) as u8 })
+        (wanted.len() <= LONGEST && max <= MOST).then_some(Typos { wanted, max: max as u8 })
     }
 
-    fn cells<'a>(&self, row: &'a Row) -> &'a [u8] {
-        &row.cells[..=self.wanted.len()]
+    /// The start of the word cell `k` of a row at `depth` stands for, if it is one: `0..=len`.
+    fn start_of(&self, depth: u16, k: usize) -> Option<usize> {
+        let j = (usize::from(depth) + k).checked_sub(usize::from(self.max))?;
+        (j <= self.wanted.len()).then_some(j)
     }
 
-    /// The cells that can be `max` or less at a depth: a cell is at least the difference of its index and the depth.
-    fn band(&self, depth: u8) -> std::ops::RangeInclusive<usize> {
-        let (depth, max) = (usize::from(depth), usize::from(self.max));
-        depth.saturating_sub(max)..=(depth + max).min(self.wanted.len())
+    /// The distance to the whole word, if it is within the band.
+    fn whole(&self, row: &Row) -> Option<u8> {
+        let k = (self.wanted.len() + usize::from(self.max)).checked_sub(usize::from(row.depth))?;
+        row.band.get(k).copied().filter(|_| k <= 2 * usize::from(self.max))
     }
 
-    /// The next row once character `c` is read; only the band is computed, the rest stays above `max`.
+    /// The next row once character `c` is read.
     fn step(&self, row: &Row, c: char) -> Row {
         let limit = self.max + 1;
         let depth = row.depth.saturating_add(1);
-        let mut next = Row { cells: [limit; LONGEST + 1], depth, pending: [0; 4], pending_len: 0 };
-        next.cells[0] = row.cells[0].saturating_add(1).min(limit);
-        for j in self.band(depth).filter(|j| *j > 0) {
-            let replace = row.cells[j - 1].saturating_add(u8::from(self.wanted[j - 1] != c));
-            let insert = row.cells[j].saturating_add(1);
-            let delete = next.cells[j - 1].saturating_add(1);
-            next.cells[j] = replace.min(insert).min(delete).min(limit);
+        let width = 2 * usize::from(self.max);
+        let mut next = Row { band: [limit; BAND], depth, pending: [0; 4], pending_len: 0 };
+        for k in 0..=width {
+            let Some(j) = self.start_of(depth, k) else { continue };
+            next.band[k] = if j == 0 {
+                // The empty start: every character read is an insertion.
+                u8::try_from(depth).unwrap_or(u8::MAX).min(limit)
+            } else {
+                // The same start of the word one row up is cell k + 1 there, the start one shorter cell k.
+                let replace = row.band[k].saturating_add(u8::from(self.wanted[j - 1] != c));
+                let insert = if k < width { row.band[k + 1].saturating_add(1) } else { limit };
+                let delete = if k > 0 { next.band[k - 1].saturating_add(1) } else { limit };
+                replace.min(insert).min(delete).min(limit)
+            };
         }
         next
     }
@@ -77,19 +93,22 @@ impl Automaton for Typos {
     type State = Row;
 
     fn start(&self) -> Row {
-        let mut row = Row { cells: [self.max + 1; LONGEST + 1], depth: 0, pending: [0; 4], pending_len: 0 };
-        for (j, cell) in row.cells.iter_mut().take(self.wanted.len() + 1).enumerate() {
-            *cell = (j.min(usize::from(self.max) + 1)) as u8;
+        let limit = self.max + 1;
+        let mut row = Row { band: [limit; BAND], depth: 0, pending: [0; 4], pending_len: 0 };
+        for k in 0..=2 * usize::from(self.max) {
+            if let Some(j) = self.start_of(0, k) {
+                row.band[k] = (j as u8).min(limit);
+            }
         }
         row
     }
 
     fn is_match(&self, row: &Row) -> bool {
-        row.pending_len == 0 && self.cells(row)[self.wanted.len()] <= self.max
+        row.pending_len == 0 && self.whole(row).is_some_and(|d| d <= self.max)
     }
 
     fn can_match(&self, row: &Row) -> bool {
-        self.band(row.depth).any(|j| row.cells[j] <= self.max)
+        row.band[..=2 * usize::from(self.max)].iter().any(|&d| d <= self.max)
     }
 
     fn accept(&self, row: &Row, byte: u8) -> Row {
@@ -97,7 +116,7 @@ impl Automaton for Typos {
             return self.step(row, char::from(byte));
         }
         // A character of several bytes: gathered, then read as one.
-        let mut next = row.clone();
+        let mut next = *row;
         if byte >= 0xc0 || next.pending_len == 0 {
             next.pending_len = 0;
         }
@@ -132,7 +151,7 @@ mod tests {
             }
             row = typos.accept(&row, b);
         }
-        typos.is_match(&row).then(|| usize::from(typos.cells(&row)[typos.wanted.len()]))
+        typos.is_match(&row).then(|| usize::from(typos.whole(&row).unwrap()))
     }
 
     #[test]
