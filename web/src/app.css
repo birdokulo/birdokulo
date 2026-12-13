@@ -57,8 +57,14 @@ ul {
 li {
   display: flex;
   justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
   padding: 0.4rem 0;
   border-bottom: 1px solid var(--border);
+}
+
+li strong {
+  flex: 1 1 auto;
 }
 
 .error {
@@ -74,12 +80,14 @@ ol li {
 }
 
 .quality {
-  margin-left: 0.5rem;
+  flex: none;
   font-family: ui-monospace, monospace;
 }
 
 li small {
   display: block;
+  flex: 0 1 18rem;
+  text-align: right;
   opacity: 0.75;
 }
 
