@@ -76,12 +76,14 @@ jobs:
       - name: 16 KB page alignment
         if: matrix.pages
         run: python3 scripts/check-page-size.py out/*.so
-      # The header is the public interface: it compiles as C99 and declares exactly the library's exported functions.
+      # The header is the public interface: it compiles as C99 (and as C++) and declares exactly the library's
+      # exported functions.
       - name: Header matches the library
         if: matrix.platform == 'linux-x64'
         run: |
           h=crates/birdokulo-map-ffi/include/birdokulo_map.h
           cc -std=c99 -Wall -Werror -fsyntax-only -x c "$h"
+          c++ -std=c++11 -Wall -Werror -fsyntax-only -x c++ "$h"
           nm -D --defined-only out/*.so | awk '{print $3}' | grep -E '^birdokulo_' | sort > exported.txt
           grep -oE '\bbirdokulo_[a-z0-9_]+\(' "$h" | tr -d '(' | sort -u > declared.txt
           diff -u declared.txt exported.txt

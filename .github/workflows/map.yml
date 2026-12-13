@@ -15,6 +15,8 @@ on:
       - "rust-toolchain.toml"
       - ".github/workflows/map.yml"
       - ".github/workflows/map-native.yml"
+      - ".github/workflows/map-hosts.yml"
+      - "examples/hosts/**"
       - "scripts/render-fixtures.sh"
       - "scripts/compare-images.py"
       - "tests/fixtures/map/**"
@@ -27,6 +29,8 @@ on:
       - "rust-toolchain.toml"
       - ".github/workflows/map.yml"
       - ".github/workflows/map-native.yml"
+      - ".github/workflows/map-hosts.yml"
+      - "examples/hosts/**"
       - "scripts/render-fixtures.sh"
       - "scripts/compare-images.py"
       - "tests/fixtures/map/**"
@@ -179,3 +183,7 @@ jobs:
   # The engine's native library for every platform of the Flutter package – as the release builds it.
   native:
     uses: ./.github/workflows/map-native.yml
+
+  # The engine embedded without an SDK: a host program per platform draws into a surface it owns (examples/hosts/).
+  hosts:
+    uses: ./.github/workflows/map-hosts.yml

@@ -12,8 +12,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" { // C++ hosts link the unmangled names
+#endif
+
 #define BIRDOKULO_MAP_ABI_MAJOR 1
-#define BIRDOKULO_MAP_ABI_MINOR 2 // 1.0: birdokulo 0.1; 1.1: 0.2 (abi_version, error, project … set_appearance); 1.2: 0.2.1
+#define BIRDOKULO_MAP_ABI_MINOR 3 // 1.0: birdokulo 0.1; 1.1: 0.2 (abi_version, error, project … set_appearance); 1.2: 0.2.1; 1.3: 0.2.2
 
 typedef struct BirdokuloMap BirdokuloMap;
 
@@ -176,5 +180,15 @@ double birdokulo_map_trim_memory(BirdokuloMap *map, uint32_t level); // 1 unused
 // The current view as PNG; *len bytes, valid until the next call; NULL on error
 const uint8_t *birdokulo_map_screenshot_png(BirdokuloMap *map, size_t *len);
 int32_t birdokulo_map_set_label_occlusion(BirdokuloMap *map, int32_t on); // 1 hide labels behind buildings/hills (default)
+
+// 1.3 (birdokulo 0.2.2) – surfaces (docs/map.md, "Drawing into a surface").
+// Like birdokulo_map_present, and the frame read back from the surface: RGBA, *width × *height × 4 bytes (physical
+// pixels), valid until the next call. NULL: birdokulo_map_error(map) != 0 the map cannot draw; else
+// birdokulo_map_error(NULL) 0 the surface was busy (draw again), 3 it cannot be read back (_error_text(NULL): why).
+const uint8_t *birdokulo_map_present_read(BirdokuloMap *map, uint32_t *width, uint32_t *height);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

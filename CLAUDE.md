@@ -29,6 +29,7 @@ comments. Prototype: the index is built in memory from files in the intermediate
 | `crates/birdokulo-map-prep` | OSM, LoD2 and terrain → tiles; `pack`; a static tile server – AGPL |
 | `packages/flutter` | Flutter package `birdokulo_sdk` (binding + map widget, MIT); `example/` the demo app (AGPL) |
 | `packages/ts` | TypeScript SDK `@birdokulo/sdk` (map class + WASM core, MIT); `examples/solid` the demo (AGPL) |
+| `examples/hosts` | host programs per platform that embed the map engine through the C ABI without an SDK and check a frame drawn into a surface they own (AGPL; `docs/map.md`, "Host programs without an SDK") |
 
 The map's design, tile format, themes and measurements: `docs/map.md`. Until 2026-12-12 it was a repository of its
 own (`engine`); now everything – server, clients, SDKs – lives here. Only apps that are released as apps get a

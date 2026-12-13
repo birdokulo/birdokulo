@@ -23,10 +23,14 @@ pub struct BirdokuloContext {
 /// A surface the host owns, and how it is configured.
 #[derive(Debug)]
 pub(crate) struct SurfaceTarget {
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
+    pub(crate) surface: wgpu::Surface<'static>,
+    pub(crate) config: wgpu::SurfaceConfiguration,
     /// Milliseconds the last `birdokulo_map_present` took on the CPU (draw, encode, submit, present).
     pub(crate) frame_ms: f64,
+    /// The adapter can copy from the surface's textures (`birdokulo_map_present_read`, ABI 1.3).
+    pub(crate) copyable: bool,
+    /// The last frame read back from the surface (`birdokulo_map_present_read`): RGBA, rows tight.
+    pub(crate) pixels: Vec<u8>,
 }
 
 impl SurfaceTarget {
@@ -255,14 +259,20 @@ unsafe fn surface_map(
 ) -> Result<*mut BirdokuloMap, MapError> {
     // SAFETY: the caller passes a live context or null.
     let shared = unsafe { context.as_ref() }.map(|c| c.context.clone());
-    let instance = shared.as_ref().map_or_else(
-        || wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle()),
-        |c| c.instance.clone(),
-    );
     // SAFETY: the caller guarantees the handles are of `kind` and outlive the map (which owns the surface).
-    let surface = unsafe { target(kind, handle, display) }
-        .and_then(|t| unsafe { instance.create_surface_unsafe(t) }.map_err(|e| e.to_string()))
-        .map_err(|e| MapError::Device(format!("no surface: {e}")))?;
+    let target = unsafe { target(kind, handle, display) }.map_err(|e| MapError::Device(format!("no surface: {e}")))?;
+    let instance = match (&shared, &target) {
+        (Some(c), _) => c.instance.clone(),
+        // A device of its own: the instance gets the host's display, as OpenGL (EGL) needs it on Linux and Android,
+        // and honours wgpu's environment variables (`WGPU_BACKEND=gl` and so on; docs/map.md).
+        (None, wgpu::SurfaceTargetUnsafe::RawHandle { raw_display_handle: Some(d), .. }) => {
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(Box::new(HostDisplay(*d))).with_env())
+        }
+        (None, _) => wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env()),
+    };
+    // SAFETY: as above.
+    let surface =
+        unsafe { instance.create_surface_unsafe(target) }.map_err(|e| MapError::Device(format!("no surface: {e}")))?;
     let context = match shared {
         Some(c) => c,
         None => {
@@ -276,7 +286,7 @@ unsafe fn surface_map(
         }
     };
     let caps = surface.get_capabilities(&context.adapter);
-    let Some(format) = caps.formats.iter().copied().find(|f| !f.is_srgb()).or(caps.formats.first().copied()) else {
+    let Some(format) = surface_format(&caps.formats) else {
         return Err(MapError::Device("the adapter cannot present to this surface".to_owned()));
     };
     let (width, height) = (width.max(1), height.max(1));
@@ -295,7 +305,38 @@ unsafe fn surface_map(
     let map = context.map(format, width, height, pixel_ratio, max_zoom);
     // The RGBA path is not used for a surface map; a 1 × 1 target keeps the struct whole.
     let target = Offscreen::new(map.device(), 1, 1);
-    Ok(wrap(map, target, context.adapter_name(), Some(SurfaceTarget { surface, config, frame_ms: 0.0 })))
+    let copyable = caps.usages.contains(wgpu::TextureUsages::COPY_SRC);
+    let surface = SurfaceTarget { surface, config, frame_ms: 0.0, copyable, pixels: Vec::new() };
+    Ok(wrap(map, target, context.adapter_name(), Some(surface)))
+}
+
+/// The format a surface map draws in: 8-bit BGRA or RGBA without sRGB conversion (the style's colours are sRGB
+/// values; screenshots and `birdokulo_map_present_read` take 4 bytes a pixel), else any other without sRGB
+/// conversion, else the first. Wayland and Android offer 10-bit and half-float formats too, sometimes first.
+fn surface_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::TextureFormat> {
+    use wgpu::TextureFormat::{Bgra8Unorm, Rgba8Unorm};
+    [Bgra8Unorm, Rgba8Unorm]
+        .into_iter()
+        .find(|f| formats.contains(f))
+        .or_else(|| formats.iter().copied().find(|f| !f.is_srgb()))
+        .or(formats.first().copied())
+}
+
+/// The host's display connection (Wayland, X11, Android, …) for a wgpu instance of a surface map's own.
+#[derive(Debug)]
+struct HostDisplay(rwh::RawDisplayHandle);
+
+// SAFETY: the handle is a plain pointer the host keeps valid while the map lives (the contract of
+// `birdokulo_map_new_for_surface`); wgpu only reads it, and the map is used by one thread at a time.
+unsafe impl Send for HostDisplay {}
+// SAFETY: as for Send.
+unsafe impl Sync for HostDisplay {}
+
+impl rwh::HasDisplayHandle for HostDisplay {
+    fn display_handle(&self) -> Result<rwh::DisplayHandle<'_>, rwh::HandleError> {
+        // SAFETY: valid while the map lives, see above.
+        Ok(unsafe { rwh::DisplayHandle::borrow_raw(self.0) })
+    }
 }
 
 /// Draws a frame into the map's surface and presents it. 0 drawn, 1 not drawn (the surface was out of date or
@@ -488,6 +529,7 @@ fn own_bytes(m: &BirdokuloMap) -> usize {
         + m.png.capacity()
         + m.requests.capacity() * 4
         + m.target.pixels.capacity() * 2
+        + m.surface.as_ref().map_or(0, |s| s.pixels.capacity())
 }
 
 /// Gives memory back under pressure: 1 drops the tiles the last frame did not draw, 2 every tile (fetched again
@@ -505,6 +547,9 @@ pub unsafe extern "C" fn birdokulo_map_trim_memory(map: *mut BirdokuloMap, level
         m.staging = Vec::new();
         m.points = Vec::new();
         m.png = Vec::new();
+        if let Some(s) = m.surface.as_mut() {
+            s.pixels = Vec::new();
+        }
         freed += before - own_bytes(m);
     }
     freed as f64
@@ -634,6 +679,16 @@ mod tests {
             assert!(crate::birdokulo_map_render(m).is_null(), "no RGBA path for a surface map");
             crate::birdokulo_map_resize(m, 320, 200, 1.0);
             assert_eq!(birdokulo_map_present(m), 0);
+            // ABI 1.3: the frame read back from the layer's texture, at the new size.
+            let (mut w, mut h) = (0, 0);
+            let rgba = crate::v13::birdokulo_map_present_read(m, &mut w, &mut h);
+            assert!(
+                !rgba.is_null(),
+                "{:?}",
+                std::ffi::CStr::from_ptr(crate::birdokulo_map_error_text(std::ptr::null_mut()))
+            );
+            assert_eq!((w, h), (320, 200));
+            assert_eq!(*rgba.add(3), 255, "opaque");
             let mut len = 0;
             let png = birdokulo_map_screenshot_png(m, &mut len);
             assert!(!png.is_null() && len > 8 && *png.add(1) == b'P');

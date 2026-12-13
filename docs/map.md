@@ -279,10 +279,11 @@ function (CI checks that it compiles as C99 and matches the library's symbols). 
 and byte buffers; strings the library returns stay valid until the next call of the same function on the same map;
 the library owns its buffers (tile bytes, points), so a host needs no allocator. One map is used from one thread.
 
-**ABI version:** `birdokulo_map_abi_version()` returns `major << 16 | minor` – today **1.2** (`BIRDOKULO_MAP_ABI_MAJOR`,
+**ABI version:** `birdokulo_map_abi_version()` returns `major << 16 | minor` – today **1.3** (`BIRDOKULO_MAP_ABI_MAJOR`,
 `_MINOR` in the header). A minor version only adds functions; a major version changes or removes one. Check it
 before the first call: the same major and at least the minor the host was written for. The ABI version is separate
-from the release version (0.2.0 ships ABI 1.1, 0.2.1 ABI 1.2).
+from the release version (0.2.0 ships ABI 1.1, 0.2.1 ABI 1.2, 0.2.2 ABI 1.3). The header declares its functions
+`extern "C"` for C++ hosts (since 0.2.2; before, a C++ host had to wrap the `#include` itself).
 
 **Errors are values:** `birdokulo_map_new` returns NULL when the GPU cannot draw; `birdokulo_map_error(NULL)` then
 gives the code and `birdokulo_map_error_text(NULL)` the message (per thread). On a running map
@@ -383,6 +384,9 @@ New in ABI 1.2 (0.2.1; see "Embedding"): `birdokulo_map_context_new`, `_context_
 `_screenshot_png`, `_set_label_occlusion`; `birdokulo_map_stat` 8/9 (labels hidden by buildings or hills, ms placing
 labels). The WASM module exports `abi_version()`, equal to `birdokulo_map_abi_version()` of the same release.
 
+New in ABI 1.3 (0.2.2): `birdokulo_map_present_read` (see "Drawing into a surface"). The WASM module's `abi_version()`
+says 1.3 as well; on the web a canvas is read back with `capture()` as before.
+
 ## Embedding
 
 What a host needs beyond drawing one map into RGBA (0.2.1). Everything is in `birdokulo-map` and exposed 1:1: C ABI
@@ -399,29 +403,66 @@ error); `birdokulo_map_resize` reconfigures the surface; `birdokulo_map_render` 
 the surface); with NULL it gets a device of its own, picked for the surface. The handles must outlive the map.
 Window ids are passed cast to a pointer.
 
-| kind | platform | `handle` | `display` | tested |
+| kind | platform | `handle` | `display` | tested (0.2.2) |
 |---|---|---|---|---|
-| 1 | iOS, macOS | `CAMetalLayer *` | NULL | macOS: a test makes a `CAMetalLayer` through the Objective-C runtime and draws into it |
-| 2 | macOS | `NSView *` (wgpu adds a Metal layer) | NULL | compiles; OPEN |
-| 3 | iOS | `UIView *` | NULL | OPEN (compiles for the iOS targets in CI) |
-| 4 | Android | `ANativeWindow *` (`ANativeWindow_fromSurface`) | NULL | OPEN (CI build only) |
-| 5 | Windows | `HWND` | `HINSTANCE` or NULL | OPEN (CI build only) |
-| 6 | Linux | `wl_surface *` | `wl_display *` (required) | OPEN (CI build only) |
-| 7 | Linux | Xlib `Window` | `Display *` | OPEN (CI build only) |
-| 8 | Linux | XCB window id | `xcb_connection_t *` | OPEN (CI build only) |
-| 9 | Windows (WinUI) | `SwapChainPanel` (DX12) | NULL | OPEN (CI build only) |
-| 10 | Windows | `IDCompositionVisual *` (DX12) | NULL | OPEN (CI build only) |
+| 1 | iOS, macOS | `CAMetalLayer *` | NULL | macOS: run locally (host program, unit test); iOS simulator: run locally, with its screenshot; both in CI, pending its first run |
+| 2 | macOS | `NSView *` (wgpu adds a Metal layer) | NULL | run locally; in CI, pending its first run |
+| 3 | iOS | `UIView *` | NULL | iOS simulator: run locally, with its screenshot; in CI, pending its first run; no device yet (OPEN) |
+| 4 | Android | `ANativeWindow *` (`ANativeWindow_fromSurface`) | NULL | APK built in CI; run on an emulator in CI (not counted until it has passed once); OPEN |
+| 5 | Windows | `HWND` | `HINSTANCE` or NULL | run in CI (Direct3D 12, WARP); OPEN until its first run |
+| 6 | Linux | `wl_surface *` | `wl_display *` (required) | run in CI (weston headless; Vulkan by lavapipe, GL by llvmpipe); OPEN until its first run |
+| 7 | Linux | Xlib `Window` | `Display *` | run in CI (Xvfb; Vulkan by lavapipe, GL by llvmpipe), the window read back from the X server too; OPEN until its first run |
+| 8 | Linux | XCB window id | `xcb_connection_t *` | run in CI (Xvfb, lavapipe), the window read back from the X server too; OPEN until its first run |
+| 9 | Windows (WinUI) | `SwapChainPanel` (DX12) | NULL | library built in CI only: a host needs a WinUI or UWP app around the panel (OPEN) |
+| 10 | Windows | `IDCompositionVisual *` (DX12) | NULL | built in CI; run where the session has DirectComposition (a hosted runner may not: then skipped with a warning); OPEN |
 
 A kind the platform does not have fails with error 3 and a message. On Linux, wgpu picks Vulkan or GL (EGL) for the
-surface by what the adapter offers; whether EGL works for Wayland and X11 surfaces here is OPEN. The Flutter package
-binds the functions (`MapEngine.createForSurface`, `present`), but its `MapView` still draws RGBA into an image; a
-zero-copy Flutter texture needs platform code per OS (OPEN).
+surface by what the adapter offers. A surface map without a context gets a wgpu instance of its own that knows the
+host's display (EGL needs it on Linux and Android) and honours wgpu's environment variables, so
+`WGPU_BACKEND=gl` (or `vulkan`, `dx12`, `metal`) picks the backend – CI runs the Xlib and Wayland hosts with both.
+The surface's format is 8-bit BGRA or RGBA where the surface offers one (since 0.2.2; Wayland and Android may list
+10-bit or half-float formats first). The Flutter package binds the functions (`MapEngine.createForSurface`,
+`present`, `presentRead`), but its `MapView` still draws RGBA into an image; a zero-copy Flutter texture needs
+platform code per OS (OPEN).
+
+**Busy frames:** `birdokulo_map_present` returns 1 when the surface gives no texture – out of date (it is configured
+again), a timeout, or, on macOS, a window that is occluded or not on screen yet (wgpu skips those frames rather than
+wait a second for the next drawable). Draw again when the window is visible; the macOS host waits for that before its
+first frame.
+
+**Reading a frame back (ABI 1.3):** `birdokulo_map_present_read(map, &width, &height)` draws and presents a frame like
+`_present` and copies that frame from the surface's texture: RGBA, `width × height × 4` physical pixels, valid until
+the next call. The first call configures the surface again so that it can be copied from (`COPY_SRC`; a surface whose
+adapter cannot copy from it, or whose format is not 8-bit RGBA or BGRA, gives NULL with error 3 and the reason in
+`birdokulo_map_error_text(NULL)`; a busy surface gives NULL with error 0 – draw again). It proves the engine drew into
+the host's surface; that the compositor shows it is what a platform screenshot adds.
 
 **Measured** (macOS, M1 Max, real tiles, Berlin Mitte z16, pitch 50°, 60 frames, ignored test
 `v12::tests::surface_against_rgba`): at 2400 × 1600 the RGBA path (draw, read back, copy) took a median of 10.1–15.3 ms
 per frame, the surface (draw, present, waiting until the GPU is done) 8.9–12.1 ms; without waiting the calling thread
 spends 8.6–9.0 ms (the GPU works on in parallel). At 1200 × 800 both were about 5 ms (RGBA 4.8, surface 5.3): the
 saving is the read-back, which grows with the pixels.
+
+### Host programs without an SDK
+
+`examples/hosts/` (AGPL) holds a small program per platform that does what an embedding host does: make a window or
+view, `birdokulo_map_new_for_surface`, feed tiles from an archive through `birdokulo_archive_*`, draw until nothing is
+left to load, read the frame back with `birdokulo_map_present_read` and check it is not blank (enough pixels away from
+the theme's background, at least 16 colours; `common/host.c`, plain C99). The archive is the synthetic town of
+`tests/fixtures/map/musterstadt.osm`, prepared and packed by `examples/hosts/build-archive.sh` (needs osmium; about
+6 KB). The workflow *Map engine, hosts* (`map-hosts.yml`, called by `map.yml`) runs them on hosted runners without a
+GPU.
+
+| Platform | Program | Run | Platform check besides the read-back |
+|---|---|---|---|
+| macOS | `macos/host.m` (Objective-C, AppKit): `--kind nsview` or `metal-layer` | `macos/run.sh <archive>` – passed locally on 2026-12-13 (M1 Max, both kinds; also `host <de-2d.bmap> 13.405 52.52 15`, the 7.6 GB base map of Germany read by byte ranges) | – (a screen capture needs the user's permission) |
+| iOS | `ios/main.m` (UIKit app without an Xcode project; scene life cycle) | `ios/run-simulator.sh <archive>` – boots a simulator headless, installs, launches per kind; passed locally on 2026-12-13 (iOS 27.2 simulator, both kinds) | `simctl io screenshot`, checked by `check-image.py` |
+| Linux | `linux/host.c`: `--kind xlib`, `xcb` or `wayland` (xdg-shell) | `linux/run.sh <archive> <out> [kinds]` – starts Xvfb and a headless weston if there is no display | X11: the window's content from the X server (`XGetImage`, `xcb_get_image`) |
+| Windows | `windows/host.c` (HWND), `windows/composition.cpp` (DirectComposition; C++ for `dcomp.h`) | `windows/run.cmd <archive> <out>` (MSVC; after `cargo build --release -p birdokulo-map-ffi`) | `PrintWindow`, logged for information only (a flip-model swap chain may not show in it without a desktop compositor) |
+| Android | `android/main.c` (NativeActivity, no Java), `AndroidManifest.xml` | `android/build-apk.sh <archive> <out> [abi]` (aapt2, no Gradle), `android/run-emulator.sh <apk> <out>` | `adb exec-out screencap`, checked by `check-image.py` |
+
+Not run locally (no machine for it here): Linux, Windows and Android – their first CI run is OPEN. SwapChainPanel
+(kind 9) has no host program: it needs a WinUI or UWP app (OPEN).
 
 ### Several maps on one device
 

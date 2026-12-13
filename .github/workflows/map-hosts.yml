@@ -1,0 +1,201 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The map engine embedded without an SDK, on every platform (docs/map.md, "Drawing into a surface"): small host
+# programs (examples/hosts/) make a window or view, draw into it through the C ABI (birdokulo_map_new_for_surface),
+# load a tile archive of the synthetic town in tests/fixtures/map, read the presented frame back from the surface
+# (birdokulo_map_present_read) and check that it is not blank – where the platform allows, its own screenshot too.
+# Called by map.yml. Runners have no GPU: Linux draws with Mesa (lavapipe, llvmpipe), Windows with Direct3D 12's WARP,
+# macOS and the iOS simulator with Metal, the Android emulator with SwiftShader. Added in 0.2.2; every job is OPEN
+# until its first run. Jobs marked `continue-on-error` report without failing the workflow until they have passed
+# once (then drop the mark).
+name: Map engine, hosts
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  archive:
+    name: tile archive
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: osmium
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends osmium-tool
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          key: map-hosts-archive
+      - run: sh examples/hosts/build-archive.sh fixture
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hosts-archive
+          path: fixture/musterstadt.bmap
+          retention-days: 7
+          if-no-files-found: error
+
+  # Xlib and XCB on Xvfb, Wayland on weston's headless backend; Vulkan by lavapipe, OpenGL (EGL) by llvmpipe.
+  linux:
+    name: linux / ${{ matrix.surface }} (${{ matrix.backend }})
+    needs: archive
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: ${{ matrix.backend == 'gl' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { surface: xlib, backend: vulkan }
+          - { surface: xcb, backend: vulkan }
+          - { surface: wayland, backend: vulkan }
+          - { surface: xlib, backend: gl }
+          - { surface: wayland, backend: gl }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Mesa, X and Wayland servers, development files
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends mesa-vulkan-drivers libegl1 libegl-mesa0 \
+            libgl1-mesa-dri xvfb weston libx11-dev libxcb1-dev libwayland-dev wayland-protocols pkg-config
+          dpkg-query -W mesa-vulkan-drivers weston xvfb
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          key: map-hosts-linux
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hosts-archive
+          path: fixture
+      - name: Draw into the ${{ matrix.surface }} surface
+        env:
+          WGPU_BACKEND: ${{ matrix.backend }}
+          SURFACE: ${{ matrix.surface }}
+        run: sh examples/hosts/linux/run.sh fixture/musterstadt.bmap out "$SURFACE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: hosts-linux-${{ matrix.surface }}-${{ matrix.backend }}
+          path: |
+            out/*.ppm
+            out/*.log
+          retention-days: 7
+          if-no-files-found: warn
+
+  # macOS: an NSView and a CAMetalLayer in a window; iOS: a UIView and a CAMetalLayer in an app on the simulator, with
+  # the simulator's screenshot checked as well.
+  apple:
+    name: macOS and iOS simulator
+    needs: archive
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain from rust-toolchain.toml, with the simulator target
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          key: map-hosts-apple
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hosts-archive
+          path: fixture
+      - name: macOS – NSView, CAMetalLayer
+        run: sh examples/hosts/macos/run.sh fixture/musterstadt.bmap out/macos
+      - name: iOS simulator – UIView, CAMetalLayer
+        run: sh examples/hosts/ios/run-simulator.sh fixture/musterstadt.bmap out/ios
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: hosts-apple
+          path: |
+            out/*/*.ppm
+            out/*/*.png
+            out/*/*.log
+          retention-days: 7
+          if-no-files-found: warn
+
+  # An HWND, and an IDCompositionVisual where the runner's session has DirectComposition. SwapChainPanel (kind 9)
+  # needs a WinUI or UWP app around it: not built here (OPEN).
+  windows:
+    name: windows / hwnd, composition visual
+    needs: archive
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain from rust-toolchain.toml
+        shell: bash
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          key: map-hosts-windows
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hosts-archive
+          path: fixture
+      - name: Engine library
+        shell: bash
+        run: cargo build --release --locked -p birdokulo-map-ffi
+      - name: Draw into an HWND and a composition visual
+        shell: cmd
+        run: examples\hosts\windows\run.cmd fixture\musterstadt.bmap out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: hosts-windows
+          path: out/*.ppm
+          retention-days: 7
+          if-no-files-found: warn
+
+  # An ANativeWindow of a NativeActivity: the APK is built (required); running it on an emulator with KVM is reported
+  # without failing the workflow until it has passed once.
+  android:
+    name: android / ANativeWindow
+    needs: archive
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain from rust-toolchain.toml, with the emulator's target
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-linux-android
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          key: map-hosts-android
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hosts-archive
+          path: fixture
+      - name: APK
+        run: sh examples/hosts/android/build-apk.sh fixture/musterstadt.bmap out x86_64
+      - name: KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run on the emulator
+        continue-on-error: true
+        run: sh examples/hosts/android/run-emulator.sh out/host.apk out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: hosts-android
+          path: |
+            out/host.apk
+            out/*.png
+            out/*.ppm
+            out/*.log
+          retention-days: 7
+          if-no-files-found: warn

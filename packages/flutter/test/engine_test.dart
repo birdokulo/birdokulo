@@ -48,7 +48,7 @@ void main() {
     engine.dispose();
   });
 
-  test('ABI 1.2: a context, flights, memory, a screenshot', () {
+  test('ABI 1.2 and 1.3: a context, flights, memory, a screenshot, no surface to read', () {
     final MapContext context;
     try {
       context = MapContext.create();
@@ -68,6 +68,8 @@ void main() {
     final png = engine.screenshotPng()!;
     expect(png.sublist(1, 4), 'PNG'.codeUnits);
     expect(engine.setLabelOcclusion(false), isFalse);
+    // ABI 1.3: an offscreen map has no surface to read back.
+    expect(engine.presentRead(), isNull);
     engine.dispose();
   });
 }
