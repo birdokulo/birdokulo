@@ -75,8 +75,8 @@ impl StyleTable {
             if !look.shown(zoom) {
                 continue;
             }
-            t.color[i] = look.color;
-            t.casing[i] = look.casing;
+            t.color[i] = look.color_at(zoom);
+            t.casing[i] = look.casing_at(zoom);
             let w = interpolate(&look.width, zoom) * pixel_ratio;
             let extra = interpolate(&look.casing_width, zoom) * pixel_ratio;
             // Dashes (physical pixels at the centre of the screen), stretched with the zoom between integer levels so
@@ -123,13 +123,15 @@ pub fn label_priority(class: Class) -> u8 {
     }
 }
 
-/// How a label is drawn: size in logical pixels, text and halo colour, whether in capitals with spacing.
+/// How a label is drawn: size in logical pixels, text and halo colour, whether in capitals with spacing, whether
+/// slanted.
 #[derive(Clone, Copy, Debug)]
 pub struct LabelLook {
     pub size: f32,
     pub color: [u8; 4],
     pub halo: [u8; 4],
     pub caps: bool,
+    pub italic: bool,
 }
 
 /// How a point-of-interest symbol is drawn: size in logical pixels, background colour, and the colour of the symbol

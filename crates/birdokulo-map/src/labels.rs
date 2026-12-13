@@ -106,6 +106,11 @@ enum Candidate<'a> {
 }
 
 /// The height (metres, exaggerated) of a point of a tile on its terrain.
+/// How far a label's glyphs lean (0 upright).
+fn slant(look: LabelLook) -> f32 {
+    if look.italic { text::SLANT } else { 0.0 }
+}
+
 fn height(camera: &Camera, terrain: Option<&TerrainGrid>, x: f64, y: f64) -> f64 {
     terrain.map_or(0.0, |t| t.at(x, y) * camera.exaggeration)
 }
@@ -265,7 +270,8 @@ impl<'a> Placer<'a> {
             if rough[2] < 0.0 || rough[0] > w || rough[3] < 0.0 || rough[1] > h || self.grid.hits(&rough, self.pad) {
                 return false;
             }
-            let (quads, bbox) = text::layout(self.atlas, &name, px, spacing, x, y, look.color, look.halo);
+            let (quads, bbox) =
+                text::layout_slanted(self.atlas, &name, px, spacing, x, y, look.color, look.halo, slant(look));
             if self.grid.hits(&bbox, self.pad) || self.hides(world) {
                 return false;
             }
@@ -305,7 +311,17 @@ impl<'a> Placer<'a> {
         ) else {
             return false;
         };
-        let (quads, bbox) = text::layout(self.atlas, &name, px, spacing, left + width / 2.0, y, look.color, look.halo);
+        let (quads, bbox) = text::layout_slanted(
+            self.atlas,
+            &name,
+            px,
+            spacing,
+            left + width / 2.0,
+            y,
+            look.color,
+            look.halo,
+            slant(look),
+        );
         for (g, color, halo) in [(bg, icon.background, look.halo), (symbol, icon.symbol, [0; 4])] {
             let rect = [x + g.dx, y + g.dy, x + g.dx + g.w as f32, y + g.dy + g.h as f32];
             text::quad(&mut self.out, rect, g, color, halo);
@@ -457,7 +473,11 @@ impl<'a> Placer<'a> {
             let normal = [-d[1], d[0]];
             let (xl0, yl0) = (g.dx - g.advance / 2.0, baseline + g.dy);
             let (xl1, yl1) = (xl0 + g.w as f32, yl0 + g.h as f32);
-            let corner = |x: f32, y: f32| [p[0] + x * d[0] + y * normal[0], p[1] + x * d[1] + y * normal[1]];
+            let lean = slant(look);
+            let corner = |x: f32, y: f32| {
+                let x = x + (baseline - y) * lean;
+                [p[0] + x * d[0] + y * normal[0], p[1] + x * d[1] + y * normal[1]]
+            };
             let corners = [corner(xl0, yl0), corner(xl1, yl0), corner(xl0, yl1), corner(xl1, yl1)];
             text::quad_at(&mut out, corners, g, look.color, look.halo);
         }

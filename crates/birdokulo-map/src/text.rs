@@ -385,6 +385,10 @@ pub fn shape(atlas: &mut Atlas, text: &str, px: f32, spacing: f32) -> (Vec<(f32,
     (glyphs, (pen - spacing).max(0.0))
 }
 
+/// How far an italic label leans: horizontal shift per unit of height above the baseline (about 12°, the angle of
+/// Noto Sans Italic; the oblique is drawn from the upright face, the only one embedded).
+pub const SLANT: f32 = 0.21;
+
 /// Quads (six vertices each) for one line of text centred on `(x, y)`, and its bounding box.
 #[allow(clippy::too_many_arguments)]
 pub fn layout(
@@ -397,6 +401,22 @@ pub fn layout(
     color: [u8; 4],
     halo: [u8; 4],
 ) -> (Vec<TextVertex>, [f32; 4]) {
+    layout_slanted(atlas, text, px, spacing, x, y, color, halo, 0.0)
+}
+
+/// As [`layout`], with the glyphs leaning right by `slant` (0 upright, [`SLANT`] italic).
+#[allow(clippy::too_many_arguments)]
+pub fn layout_slanted(
+    atlas: &mut Atlas,
+    text: &str,
+    px: f32,
+    spacing: f32,
+    x: f32,
+    y: f32,
+    color: [u8; 4],
+    halo: [u8; 4],
+    slant: f32,
+) -> (Vec<TextVertex>, [f32; 4]) {
     let (glyphs, width) = shape(atlas, text, px, spacing);
     let (left, baseline) = ((x - width / 2.0).round(), (y + px * 0.35).round());
     let mut out = Vec::with_capacity(glyphs.len() * 6);
@@ -406,7 +426,14 @@ pub fn layout(
         }
         let x0 = left + pen.round() + g.dx;
         let y0 = baseline + g.dy;
-        quad(&mut out, [x0, y0, x0 + g.w as f32, y0 + g.h as f32], g, color, halo);
+        let (x1, y1) = (x0 + g.w as f32, y0 + g.h as f32);
+        if slant == 0.0 {
+            quad(&mut out, [x0, y0, x1, y1], g, color, halo);
+        } else {
+            let lean = |y: f32| (baseline - y) * slant;
+            let c = [[x0 + lean(y0), y0], [x1 + lean(y0), y0], [x0 + lean(y1), y1], [x1 + lean(y1), y1]];
+            quad_at(&mut out, c, g, color, halo);
+        }
     }
     let bbox = [left - 2.0, baseline - px * 0.95, left + width + 2.0, baseline + px * 0.3];
     (out, bbox)
@@ -438,6 +465,17 @@ mod tests {
         assert_eq!(quads.len(), 10 * 6);
         assert!(bbox[2] - bbox[0] > 60.0 && bbox[2] - bbox[0] < 110.0);
         assert!(atlas.glyph('ß', 16.0).is_some());
+    }
+
+    #[test]
+    fn italic_leans_right() {
+        let mut atlas = Atlas::new(1.0);
+        let (upright, _) = layout(&mut atlas, "l", 20.0, 0.0, 50.0, 50.0, [0; 4], [255; 4]);
+        let (italic, _) = layout_slanted(&mut atlas, "l", 20.0, 0.0, 50.0, 50.0, [0; 4], [255; 4], SLANT);
+        // Vertices: top left, top right, bottom left, …: the top moves right, the bottom (below the baseline) left.
+        assert!(italic[0].pos[0] > upright[0].pos[0] + 2.0);
+        assert!(italic[2].pos[0] < upright[2].pos[0] + 1.0);
+        assert_eq!(italic[0].uv, upright[0].uv);
     }
 
     #[test]

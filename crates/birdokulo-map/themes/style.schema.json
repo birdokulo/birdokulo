@@ -297,9 +297,7 @@
       "additionalProperties": false,
       "properties": {
         "color": {
-          "type": "string",
-          "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
-          "description": "sRGB: #rgb, #rrggbb or #rrggbbaa (alpha)."
+          "$ref": "#/$defs/paint"
         },
         "visible": {
           "type": "boolean"
@@ -323,14 +321,10 @@
       "additionalProperties": false,
       "properties": {
         "color": {
-          "type": "string",
-          "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
-          "description": "sRGB: #rgb, #rrggbb or #rrggbbaa (alpha)."
+          "$ref": "#/$defs/paint"
         },
         "casing": {
-          "type": "string",
-          "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
-          "description": "sRGB: #rgb, #rrggbb or #rrggbbaa (alpha)."
+          "$ref": "#/$defs/paint"
         },
         "width": {
           "type": "array",
@@ -408,9 +402,7 @@
       "additionalProperties": false,
       "properties": {
         "color": {
-          "type": "string",
-          "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
-          "description": "sRGB: #rgb, #rrggbb or #rrggbbaa (alpha)."
+          "$ref": "#/$defs/paint"
         },
         "halo": {
           "type": "string",
@@ -424,6 +416,10 @@
         },
         "caps": {
           "type": "boolean"
+        },
+        "italic": {
+          "type": "boolean",
+          "description": "Slanted (since 0.2.3): an oblique drawn from the embedded upright face, about 12°; along lines too."
         },
         "visible": {
           "type": "boolean"
@@ -441,6 +437,36 @@
           "description": "Shown below this zoom (exclusive)."
         }
       }
+    },
+    "paint": {
+      "description": "A colour – sRGB: #rgb, #rrggbb or #rrggbbaa (alpha) – or, since 0.2.3, [zoom, colour] stops (zooms strictly increasing, at most 16), interpolated linearly in sRGB and constant outside.",
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$"
+        },
+        {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 24
+              },
+              {
+                "type": "string",
+                "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$"
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        }
+      ]
     }
   }
 }
