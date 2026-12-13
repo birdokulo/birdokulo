@@ -23,12 +23,28 @@ struct Data {
     /// § 7.2), once per file; they are searched together.
     #[arg(long = "data", required = true)]
     files: Vec<PathBuf>,
+    /// How index files are held: `disk` keeps all but the houses in memory and reads those from the file when a
+    /// search needs them (the operating system caches them); `full` reads each file into memory whole
+    /// (docs/operation.md, "Memory").
+    #[arg(long, value_enum, default_value_t = MemoryArg::Disk)]
+    memory: MemoryArg,
+}
+
+/// [`birdokulo_service::Memory`] on the command line.
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum MemoryArg {
+    Disk,
+    Full,
 }
 
 impl Data {
     fn load(&self) -> anyhow::Result<Workspace> {
         let started = std::time::Instant::now();
-        let workspace = Workspace::load(&self.files)?;
+        let memory = match self.memory {
+            MemoryArg::Disk => birdokulo_service::Memory::Disk,
+            MemoryArg::Full => birdokulo_service::Memory::Full,
+        };
+        let workspace = Workspace::load_with(&self.files, memory)?;
         let (streets, addresses, skipped) = workspace.size();
         eprintln!(
             "birdokulo: {addresses} addresses in {streets} streets ({skipped} skipped) in {:.1?}",

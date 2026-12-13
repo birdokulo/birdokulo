@@ -310,6 +310,7 @@ name = "birdokulo-store"
 version = "0.2.1"
 dependencies = [
  "birdokulo-core",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

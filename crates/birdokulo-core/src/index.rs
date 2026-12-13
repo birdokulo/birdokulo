@@ -441,6 +441,8 @@ pub(crate) trait Store {
     fn street_name(&self, id: usize) -> (&str, &str);
     /// A street with its houses.
     fn street(&self, id: usize) -> StreetView<'_>;
+    /// A street without its houses – which an index file may have to read from disk.
+    fn street_head(&self, id: usize) -> StreetView<'_>;
     /// How many addresses the street's place has, for ranking.
     fn place_size(&self, id: usize) -> usize;
     /// A postcode by its number; 0 is none.
@@ -842,6 +844,17 @@ impl Store for Index {
             district: &street.district,
             area: &street.area,
             houses: street.houses.iter().map(|(n, h)| (n.clone(), h.clone())).collect(),
+        }
+    }
+
+    fn street_head(&self, id: usize) -> StreetView<'_> {
+        let street = &self.streets[id];
+        StreetView {
+            name: &street.name,
+            place: &street.place,
+            district: &street.district,
+            area: &street.area,
+            houses: Vec::new(),
         }
     }
 
@@ -1328,7 +1341,7 @@ fn places(store: &impl Store, query: &str, unfinished: bool) -> Vec<Hit> {
     type Group = (String, String, usize, String, bool, usize);
     let mut groups: Vec<(Group, Vec<usize>)> = Vec::new();
     for id in ids {
-        let street = store.street(id);
+        let street = store.street_head(id);
         let completed = found.completed(id);
         // Its names: the place, the place's first part, the district. Found by their start, else by typing errors.
         let short = short_place(street.place).map(key).unwrap_or_default();
