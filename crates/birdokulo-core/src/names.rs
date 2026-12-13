@@ -144,14 +144,16 @@ pub fn category_weight(category: &str) -> u8 {
     match (key, value) {
         ("aeroway", "aerodrome") => 90,
         // A sight a little more than a station: many stations are named after the sight beside them ("Brandenburger
-        // Tor").
+        // Tor", "Olympiastadion").
         ("tourism", "attraction" | "museum" | "zoo" | "theme_park" | "aquarium") => 85,
         ("historic", "castle" | "monument" | "city_gate" | "palace" | "fort") => 85,
+        ("leisure", "stadium") => 85,
         ("railway", "station") => 80,
-        ("leisure", "stadium") | ("amenity", "university" | "townhall" | "theatre" | "concert_hall") => 70,
+        ("amenity", "university" | "townhall" | "theatre" | "concert_hall") => 70,
         ("aeroway", "terminal") | ("man_made", "lighthouse" | "tower" | "observatory") => 70,
         ("amenity", "hospital" | "place_of_worship" | "arts_centre" | "ferry_terminal" | "bus_station") => 60,
         ("railway", "halt") | ("leisure", "park" | "garden" | "nature_reserve") | ("tourism", "viewpoint") => 60,
+        ("landuse", "recreation_ground") => 60,
         ("historic", _) | ("man_made", _) => 50,
         ("amenity", "college" | "library" | "cinema" | "courthouse" | "prison" | "school") => 50,
         ("shop", "mall" | "department_store") | ("office", "government") => 50,
@@ -174,6 +176,8 @@ pub(crate) fn prominence(stored_category: &str) -> u8 {
 /// Whether a name is the words asked for and the name of its place, in either order – "Leipzig Hauptbahnhof" for
 /// "Hauptbahnhof Leipzig", "Berliner Fernsehturm" for "Fernsehturm Berlin", "Frankfurt (Main) Hauptbahnhof" for
 /// "Hauptbahnhof Frankfurt": the rest of the name starts with a key of its place and is at most a few letters longer.
+/// Since 0.2.3 also without a place asked for: "Olympiastadion Berlin" is the whole name for "Olympiastadion", as the
+/// station "Olympiastadion" beside it is – then prominence decides.
 fn name_and_place(name: &str, wanted: &str, named: &NamedView) -> bool {
     let rest = name.strip_prefix(wanted).or_else(|| name.strip_suffix(wanted)).filter(|r| !r.is_empty());
     let Some(rest) = rest else { return false };
@@ -237,7 +241,7 @@ pub(crate) fn find(store: &impl Store, reading: &Reading, unfinished: Option<&st
         let name = key(named.name);
         let whole = name == wanted
             || (completed && name.starts_with(&wanted))
-            || (!place.is_empty() && errors == 0 && name_and_place(&name, &wanted, &named));
+            || (errors == 0 && name_and_place(&name, &wanted, &named));
         let natural = if reading.natural { 0.0 } else { 0.05 };
         let prominence = prominence(named.category);
         let brackets = if !whole && only_in_brackets(named.name, &wanted) { IN_BRACKETS } else { 0.0 };

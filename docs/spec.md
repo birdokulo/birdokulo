@@ -191,7 +191,8 @@ Since 0.2.1 the index also holds **named places** from OpenStreetMap: nodes and 
 says what they are – `tourism`, `historic`, `amenity`, `shop`, `leisure`, `office`, `craft`, `healthcare` (every value
 but a few rarely looked for by name: benches, waste baskets, vending machines, parking spaces, post boxes …), and
 `man_made` (towers, lighthouses, mills, water towers, observatories), `railway` (stations, halts), `aeroway`
-(aerodromes, terminals) with the values named. The set is `CATEGORIES` in `birdokulo-sources/src/osm.rs`. Where an
+(aerodromes, terminals) and, since 0.2.3, `landuse=recreation_ground` (a large open space for the public not tagged as
+a park – the Tempelhofer Feld is one) with the values named. The set is `CATEGORIES` in `birdokulo-sources/src/osm.rs`. Where an
 object has several, the first in that order names its **category** (`tourism=attraction` before `man_made=tower`).
 Its place is `addr:city`, else the municipality it lies in, as for addresses (§ 7.1); its address, where it has one,
 is kept with it – and the address is an address too. Since 0.2.2 also **relations**: `type=multipolygon` (a site, a
@@ -199,8 +200,9 @@ park, a large building mapped as an area) at the area-weighted centroid of its o
 `type=public_transport` (a station's stop area) at the centroid of the rings their member ways close to, else the mean
 of their members' points – a site of separate buildings lies at the mean of them. A multipolygon with a house number
 and street is an address too. Limits: a relation is placed by those of its members the extract holds; a relation of
-relations by its direct members only; one tagged like its own outer way gives two named places (OPEN: leave out the
-way's).
+relations by its direct members only. A relation tagged like one of its own member ways – the same name and category –
+is one named place since 0.2.3: the way is left out, and its address (where the relation has none) and the importance
+of its tags go to the relation.
 
 A named place is found by its whole name and by each part of it from a word on and each word of four letters or more –
 "Berliner Fernsehturm" by "Fernsehturm", "Apotheke am Markt" by "Apotheke" –, with the place it lies in or without:
@@ -220,23 +222,29 @@ a bus station, restaurants and kiosks; "Fernsehturm" a dozen towers and bars. Th
    counts as the whole name: "Leipzig Hauptbahnhof" for `Hauptbahnhof Leipzig`, "Berliner Fernsehturm" for
    `Fernsehturm Berlin`, "Frankfurt (Main) Hauptbahnhof" for `Hauptbahnhof Frankfurt` – the rest of the name starts with
    the key of its place, district or the place's short name and is at most six letters longer (`berliner`,
-   `frankfurtmain`).
+   `frankfurtmain`). Since 0.2.3 also when no place is asked for: "Olympiastadion Berlin" is the whole name for
+   `Olympiastadion`, as much as the station "Olympiastadion" beside it, and "Berlin Hauptbahnhof" for `Hauptbahnhof` –
+   prominence decides between them.
 2. **Prominence**, 0 to 100: half the weight of its category, half the importance its source gives it. The category's
    weight (`category_weight` in `birdokulo-core/src/names.rs`): 90 an airport, 85 sights, museums, zoos, castles and
    monuments, 80 a station (`railway=station`) – a station a little less than a sight, since many are named after the
    sight beside them ("Brandenburger Tor"; a first try with stations at 100 put the S-Bahn station before the gate) –,
-   70 stadiums, universities, town halls, theatres, towers and
-   lighthouses, 60 hospitals, churches, bus stations, halts and parks, 50 other historic and man-made objects, schools,
+   since 0.2.3 stadiums 85 too (stations are named after them: "Olympiastadion"),
+   70 universities, town halls, theatres, towers and
+   lighthouses, 60 hospitals, churches, bus stations, halts, parks and recreation grounds, 50 other historic and man-made objects, schools,
    libraries, cinemas, malls, 40 other tourism, 30 other amenities and leisure, 20 restaurants, cafés, bars, shops,
    offices and healthcare, 10 crafts. The importance from OpenStreetMap (`birdokulo-sources/src/osm.rs`): a `wikidata`
-   tag 40, a `wikipedia` tag 20, and the area of a closed way or a relation – from
-   1,000 m² 5, 1 ha 10, 10 ha 20, 1 km² 30 –, at most 100. The weights are a judgement, set so that the examples below
+   tag 40, a `wikipedia` tag 20, the area of a closed way or a relation – from
+   1,000 m² 5, 1 ha 10, 10 ha 20, 1 km² 30 –, and since 0.2.3 a station's size by Deutsche Bahn's category
+   (`railway:station_category` 1 30, 2 20, 3 10; 1 are the biggest main stations), at most 100. The weights are a judgement, set so that the examples below
    come right; the importance is what the data says (OPEN: a measure from use, as Nominatim's importance from
    Wikipedia's links).
 3. **Score and order.** Prominence adds up to 0.04 to the score (a whole name 0.80–0.84, a part 0.78–0.82; never a
    place's 0.85), so a prominent named place found by a part of its name comes before an obscure one of exactly that
    name; a part found only in brackets loses 0.02 – "Ruhbank (Fernsehturm)" is a stop named after the tower. Between
-   equal scores the more prominent comes first, then the closer to a focus, then the bigger place.
+   equal scores the more prominent comes first, then the closer to a focus, then the bigger place. So `Hauptbahnhof`
+   alone is the main station of the most prominence and, among equals, of the biggest place: Berlin's (category 1,
+   Wikidata and Wikipedia: importance 90, prominence 85, as Hamburg's – Berlin is bigger).
 
 The importance travels in the intermediate format (column `importance`, § 7.2) and in the index file with the category
 (§ 7.2); a file in the intermediate format of 0.2.1 gives every named place importance 0 – the category's weight still
@@ -254,10 +262,19 @@ with an address), found first: `Hauptbahnhof Leipzig` the station "Leipzig Haupt
 Hauptbahnhof Leipzig" second), `Fernsehturm` the one in Berlin (Stuttgart's second), `Fernsehturm, Berlin` and
 `Berliner Fernsehturm` the tower, not the bar in it; `Brandenburger Tor` the gate, not the S-Bahn station;
 `Hauptbahnhof Frankfurt` and `Hauptbahnhof München` the stations; `Kölner Dom`, `Zeche Zollverein`, `Fernsehturm
-Stuttgart`, `Schloss Neuschwanstein` as before. Still wrong: `Olympiastadion` gives the stations of that name in Berlin
-before the stadium (how the stadium is named and tagged in the data: OPEN), `Hauptbahnhof` alone a station named
-"Hauptbahnhof" in Frankfurt am Main rather than the busiest one, and `Tempelhofer Feld` finds no park of that name
-(OPEN: how it is tagged). Search as you type with them: see § 9.
+Stuttgart`, `Schloss Neuschwanstein` as before. Still wrong then: `Olympiastadion` gave the stations of that name in
+Berlin before the stadium, `Hauptbahnhof` alone a station named "Hauptbahnhof" in Frankfurt am Main, and `Tempelhofer
+Feld` no park. Why, read in the extract (2026-12-13): the stadium is named "Olympiastadion Berlin" (`leisure=stadium`,
+Wikidata, Wikipedia, its area) and the S-Bahn station "Olympiastadion" (`railway=station`, category 3) – the station
+was the whole name, the stadium a part; the main stations are named "Berlin Hauptbahnhof", "Leipzig Hauptbahnhof",
+while stations of the underground are named "Hauptbahnhof"; the Tempelhofer Feld is a multipolygon tagged
+`landuse=recreation_ground`, no category of ours then. **0.2.3** (the same extract read again: 1,778,867 named places,
+1,886 more – 2,195 recreation grounds, fewer relations given twice; named places of the same name, category and place
+within 300 m of each other 26,066 instead of 26,323; index file 1,175.7 MB, 22,303,441 addresses), found first:
+`Olympiastadion` the stadium in Berlin, then the one in Munich, then the station; `Hauptbahnhof` "Berlin
+Hauptbahnhof"; `Hauptbahnhof Frankfurt`, `Hauptbahnhof München`, `Hauptbahnhof Leipzig` the main stations there;
+`Tempelhofer Feld` the open space; `Fernsehturm`, `Fernsehturm, Berlin`, `Brandenburger Tor`, `Kölner Dom`, `Zeche
+Zollverein`, `Schloss Neuschwanstein`, `Fernsehturm Stuttgart` as before. Search as you type with them: see § 9.
 
 ### 5.7 Reverse geocoding
 
@@ -397,8 +414,10 @@ layout 3: 1,000.4 MB with addresses only, 1,174.2 MB with the named places (2026
 layout 3** and adds two conventions a reader of 0.2.1 does not know: the named places are written the most prominent
 first, and a category may end in U+001F and the importance of the named places that share it – 0.2.1 would show that
 in `category`, a file of 0.2.1 read by 0.2.2 ranks by the categories' weights alone. It is
-written beside its target and renamed. Typing errors are found with a Levenshtein
-automaton on the key maps, which visits only the keys that can match. **Read on demand** (0.2.2, `serve --memory
+written beside its target and renamed. Typing errors are found by walking the key maps
+with one row of the edit-distance table per character, computed as the walk goes (since 0.2.3; before, a Levenshtein
+automaton built ahead): it visits only the keys that can match, and a word of more than 63 characters is compared only
+with the keys of the same first four. **Read on demand** (0.2.2, `serve --memory
 disk`, the default): all of the file but the houses is read into memory when it is opened and checked; a street's
 houses – 892 of Germany's 1,174 MB, 40 bytes each, a street's in a row – are read from the file with one positional
 read when a search needs them, and checked as they are read; the operating system's page cache keeps them, shared and
@@ -489,7 +508,8 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
   - Of 643 queries (624 addresses picked from the official data, 19 street and place names alone) the slowest was "Johann-Gottlieb-Fichte-Straße
     15, Neustadt an der Weinstraße", 160 ms: its reading without a place, a 50-character key, was too long for a
     typing-error automaton, and every key of Germany was compared. Such a key is now compared only with keys of the
-    same first four characters (a typing error in them is not found), and readings that split elsewhere than at a comma
+    same first four characters (a typing error in them is not found; since 0.2.3 only a key of more than 63
+    characters), and readings that split elsewhere than at a comma
     or the house number are skipped once a natural one found the house without errors: 12 ms. Now median 1.9 ms, 95 %
     under 9.1 ms; slowest a street name alone that exists thousands of times ("Hauptstraße 1", 64 ms – each such street
     is looked at; OPEN whether to bound that).
@@ -497,8 +517,10 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
   instead of 2.4 GB, for OpenStreetMap Germany alone 6.1 GB instead of 9.6 GB. One file per state builds next to a
   running server at the minimum size; OpenStreetMap is built in CI.
 - Typing errors: a Levenshtein automaton takes milliseconds to build – longer than searching with it – so a thread
-  keeps the last 32; with several layers each is built once per query, not once per layer (per layer 7–9 ms → 0.2–0.7
-  ms).
+  kept the last 32; with several layers each is built once per query, not once per layer (per layer 7–9 ms → 0.2–0.7
+  ms). Since 0.2.3 no automaton is built: the key map is walked with one row of the edit-distance table per character
+  (`birdokulo-core/src/typos.rs`), only the cells within the allowed errors of the diagonal – nothing to build, nothing
+  to keep (below, "Memory, explained").
 - All of Germany (official BE, BB, BW, NW, RP, SN, ST + OpenStreetMap Germany, 4.9 GB), 2026-12-11: `birdokulo build`
   6 min 40 s, 9.2 GB peak, 2 GB intermediate format; `birdokulo index` 2 min, 11.7 GB peak; index file 935 MB with
   21,211,383 addresses in 1,189,692 streets; served: 0.41 s start, 1.8 GB, answers 7–15 ms, 67 ms for a street name
@@ -545,6 +567,26 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
   still cost about 1 ms in the median and 8–14 ms at the 95th percentile on a busy machine; the 0.5 ms are not won
   back for certain. The target of § 5.5 (95 % under 20 ms) is missed with named places on such a machine; a
   measurement on a quiet one is still **OPEN**.
+- **0.2.3** (2026-12-13, the same 2,617 starts, `scripts/measure.py typing`, servers side by side, in turns – each
+  round asks each once, after one warm-up run each; load average 27 to 52 on 10 cores, quieter than above but not
+  quiet). The 0.2.2 file (layout 3, named places of 0.2.2) served by both binaries:
+
+  | Binary | Median per round | 95 % under, per round |
+  |---|---|---|
+  | 0.2.2 | 6.4, 6.3, 7.0, 6.4 ms | 30.7, 27.2, 29.1, 25.9 ms |
+  | 0.2.3 | 4.5, 4.8, 5.1, 4.7 ms | 18.7, 20.6, 21.7, 19.7 ms |
+  | 0.2.3 with the 0.2.3 file | 4.6, 5.3, 5.0, 4.7 ms | 16.3, 20.5, 24.8, 17.9 ms |
+
+  The walk for typing errors builds nothing, where 0.2.2 built an automaton of milliseconds for every new word typed;
+  a second set of rounds with the walk's final form (only the band around the diagonal kept, above) against 0.2.2: median
+  4.0, 4.0, 4.1, 4.7 ms against 5.3, 4.8, 5.0, 4.8 ms, 95 % 15.5, 14.7, 14.4, 24.5 ms against 23.8, 18.9, 17.6, 14.7 ms –
+  faster in three rounds of four. The same answers in all. **What the named places cost**, measured in one process
+  without HTTP (`crates/birdokulo-store/tests/real_data.rs`, `named_places_cost_as_you_type`: each start asked of the
+  file with named places and of the one with addresses alone, in turns which first): the difference per query has a
+  median of 0.00–0.05 ms in 0.2.2 and in 0.2.3, and lies between −15 and +14 ms for 90 % of the queries in both
+  directions alike – the noise of the machine. The 0.5–1 ms of § 9 above were the difference between two servers
+  measured one after the other, not a cost of the named places; there is none to win back. The target of § 5.5 (95 %
+  under 20 ms) is met in most rounds with named places; on a quiet machine: **OPEN**.
 - Answer times on the same machine and data (while it was building other code): one query after another median
   7.4 ms, 95 % under 10.6 ms, the slowest 20 ms; search as you type § 5.5.
 - **Read on demand** (0.2.2, § 7.2; 2026-12-13, Germany, layout 3 with named places, 1,174 MB; Apple Silicon laptop
@@ -568,11 +610,24 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
     1.2–1.3 ms – within the noise of the busy machine. A file just written past the page cache (`F_NOCACHE`, a cold
     cache cannot be forced without root) answered alike: search 9.6 ms in the first round, 9.7 ms in the second
     (OPEN: a truly cold cache on a server's disk).
-  - **Resident memory grows with queries in both** – the allocator keeps what a query that looks at many streets
-    allocated (above, 2026-12-12): after 2,000–8,000 queries `disk` 0.8–1.2 GB, `full` 1.6–2.1 GB. So **`disk` is the
-    default**: a third of the memory at the start, half under load, a reload without twice the index, a faster start,
-    answers within a few tenths of a millisecond. `full` remains for a disk too slow for random reads (OPEN: measured
+  - **Resident memory grew with queries in both** in 0.2.2: after 2,000–8,000 queries `disk` 0.8–1.2 GB, `full`
+    1.6–2.1 GB – put down to the allocator then; the cause is below (0.2.3). **`disk` is the default**: a third of the
+    memory at the start, a reload without twice the index, a faster start, answers within a few tenths of a
+    millisecond. `full` remains for a disk too slow for random reads (OPEN: measured
     only on a laptop's SSD) and for Windows, where replacing an open file may fail (operation).
+- **Why the server grew, and the fix** (0.2.3; 2026-12-13, Germany, the 0.2.2 file, `--memory disk`, 4 threads,
+  `scripts/measure.py load`, the machine busy – load average 60 to 120 on 10 cores). 0.2.2: 0.28 GB after the start,
+  0.96 GB after 10,000 queries, 0.86 GB after 100,000 (peak 1.1 GB). The heap then (`heap`, `vmmap` on macOS): 827 MB
+  in large blocks still in use – the file's 276 MB and **27 blocks of 8, 16 and 32 MB, 566 MB**: the state tables of
+  the cached typing-error automata (`fst`'s Levenshtein automaton keeps 4 KB per state, up to 10,000 states; 8 per
+  thread) – and another 333 MB of freed large blocks the allocator had not yet given back, left by building them. The
+  queries that look at many streets are not the cause, as far as measured: without the automata the server stays flat
+  (below). Since 0.2.3 no automaton is
+  built or kept (above, typing errors): 0.29 GB after the start, 0.36 GB after 10,000, **0.39 GB after 100,000,
+  200,000 and 300,000** queries (0 errors; heap in use 284 MB – the file's part and small blocks); `--memory full`
+  1.18 → 1.26 → 1.27 GB after 100,000. The same answers as 0.2.2 to 3,217 queries (2,617 typed starts, 300 addresses,
+  300 with a typing error). **Bound:** with `disk` the part of the file held in memory (0.28 GB for Germany) and some
+  0.1 GB; inside the 4 GB minimum with room for a reload and for the page cache. On Linux: OPEN (measured on macOS).
 - How to run it – listen address, reverse proxy, service manager, changing data: [operation](operation.md).
 
 ## 10. Licences of birdokulo
@@ -586,9 +641,10 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
 ## 11. Open
 
 - Official house coordinates of the other states ([sources](sources.md): open in 15 of 16, mostly without postcodes; Bayern only for a fee); the quality field (A/B/C) of HK-DE.
-- Reading on demand (0.2.2, § 7.2) leaves the houses to the page cache without a memory map. Still open: why the
-  server grows with queries (§ 9 – the allocator keeps memory of queries that look at many streets; a bound on those,
-  or another allocator); a cold page cache on a server's disk; Windows (replacing an open file, `seek_read`).
+- Reading on demand (0.2.2, § 7.2) leaves the houses to the page cache without a memory map. Why the server grew with
+  queries is found and fixed in 0.2.3 (§ 9: the cached typing-error automata). Still open: a cold page cache on a
+  server's disk; Windows – reads at positions and a file renamed over an open one are tested in CI since 0.2.3, not
+  yet run there ([operation](operation.md#changing-the-data)); Linux's figures for memory (measured on macOS only).
 - CI build (workflow *Data*, 2026-12-11, not yet run): one job per source keeps each small; the largest is
   OpenStreetMap Germany – 5 GB extract, about 2 GB intermediate format, 1 GB index file. Whether a hosted runner's memory
   and disk suffice is checked on the first run (OPEN); how sources that need an account (Brandenburg via GEOBROKER) or
@@ -598,8 +654,8 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
 - Whether parser and normalisation become MIT too, for offline apps.
 - Fraction house numbers (`12/1`) vs lists (`72/74`) – check against the data.
 - Target values (§ 9); index size for Berlin/Brandenburg, Germany, Europe, the planet.
-- The details of Photon's and Nominatim's forms marked OPEN in [API](api.md#shaped-like-photon) – not run against
-  servers of theirs.
+- The details of Photon's and Nominatim's forms marked OPEN in [API](api.md#shaped-like-photon) – compared with their
+  source code once more in 0.2.3, not run against servers of theirs.
 - Ranking among namesakes in one place (road class?); closeness to a given point decides among equally good answers
   since 0.2 – whether it should also outweigh a small difference in score: OPEN.
 - Search as you type: a house number as it is typed (`2` on the way to `27`), and a start of two characters.

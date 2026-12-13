@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use fst::{IntoStreamer, Map, MapBuilder, Streamer, automaton::Levenshtein};
+use fst::{IntoStreamer, Map, MapBuilder, Streamer};
 
 use crate::{
     housenumber::HouseNumber,
@@ -30,6 +30,7 @@ use crate::{
     },
     names::NamedView,
     normalize::distance,
+    typos::Typos,
 };
 
 /// The first bytes of an index file; the last one is the version of the layout.
@@ -310,7 +311,7 @@ pub trait ReadAt: Send + Sync {
 
 /// The sections [`Frozen::on_disk`] leaves in the file and reads when they are needed: the houses, 892 of the 1,174 MB
 /// of Germany (layout 3) – a search reads the houses of a few streets, each in one read. Everything else – strings,
-/// streets, key maps and lists, named places – stays in memory: the key maps are searched by automata, the named
+/// streets, key maps and lists, named places – stays in memory: the key maps are walked for typing errors, the named
 /// places looked at by the thousand in one query (spec § 9, 2026-12-13).
 const ON_DISK: [usize; 1] = [HOUSES];
 
@@ -581,8 +582,8 @@ impl<B: AsRef<[u8]>> Frozen<B> {
         self.text(self.item(field, i), 0)
     }
 
-    /// The keys of a map within `max` typing errors of `wanted`, with their values and errors: a Levenshtein
-    /// automaton visits only the keys that can match; where it would grow too big, the keys with the same beginning.
+    /// The keys of a map within `max` typing errors of `wanted`, with their values and errors: the walk of
+    /// [`Typos`] visits only the keys that can match; for a word too long for it, the keys with the same beginning.
     fn within(&self, field: usize, wanted: &str, max: usize) -> Vec<(u64, usize)> {
         let map = self.map(field);
         let mut found = Vec::new();
@@ -591,15 +592,14 @@ impl<B: AsRef<[u8]>> Frozen<B> {
                 found.push((value, d));
             }
         };
-        match automaton(wanted, max) {
-            Some(automaton) => {
-                let mut stream = map.search(&*automaton).into_stream();
+        match Typos::new(wanted, max) {
+            Some(typos) => {
+                let mut stream = map.search(&typos).into_stream();
                 while let Some((key, value)) = stream.next() {
                     take(key, value);
                 }
             }
-            // Too long for an automaton (about 50 characters at two errors): only the keys that begin like it – a
-            // scan of all keys took 100 ms.
+            // Too long (over 63 characters): only the keys that begin like it – a scan of all keys took 100 ms.
             None => {
                 let prefix: String = wanted.chars().take(PREFIX).collect();
                 let mut stream = map.range().ge(&prefix).into_stream();
@@ -797,38 +797,8 @@ impl<B: AsRef<[u8]>> Store for Frozen<B> {
     }
 }
 
-/// How many automata a thread keeps: the readings of one query, in every key map and layer. One for two typing errors
-/// takes megabytes; with 32 a server for Germany grew by 1.1 GB within 600 queries, with 8 by 0.6 GB at the same
-/// answer times (2026-12-12, four threads; spec § 9).
-const AUTOMATA: usize = 8;
-
-/// Automata by the text and the errors they allow; none where one would grow too big.
-type Automata = Vec<((String, usize), Option<std::rc::Rc<Levenshtein>>)>;
-
-/// For keys too long for an automaton: how many first characters must match.
+/// For keys too long for [`Typos`]: how many first characters must match.
 const PREFIX: usize = 4;
-
-thread_local! {
-    static AUTOMATA_MADE: std::cell::RefCell<Automata> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// A Levenshtein automaton for `wanted`, or none where it would grow too big. Building one takes milliseconds –
-/// longer than searching with it – so the last few are kept: one query asks for the same in several maps and layers.
-fn automaton(wanted: &str, max: usize) -> Option<std::rc::Rc<Levenshtein>> {
-    AUTOMATA_MADE.with(|made| {
-        let mut made = made.borrow_mut();
-        let id = (wanted.to_owned(), max);
-        if let Some((_, automaton)) = made.iter().find(|(k, _)| *k == id) {
-            return automaton.clone();
-        }
-        let automaton = Levenshtein::new(wanted, max as u32).ok().map(std::rc::Rc::new);
-        if made.len() == AUTOMATA {
-            made.remove(0);
-        }
-        made.push((id, automaton.clone()));
-        automaton
-    })
-}
 
 impl<B: AsRef<[u8]>> Geocoder for Frozen<B> {
     fn find(&self, query: &Query, options: &Options) -> Vec<Hit> {

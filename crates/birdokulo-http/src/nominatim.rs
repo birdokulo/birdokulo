@@ -21,12 +21,13 @@ use birdokulo_service::{Bbox, Hit, Options, Quality, Query as Asked, RADIUS_MAX,
 
 use crate::Shared;
 
-/// How many results a search gives unless told, and at most: 10 and 40, as Nominatim's documentation says.
+/// How many results a search gives unless told, and at most: 10 and 50, as Nominatim's code (`search_endpoint`,
+/// 2026-12-13; its documentation still says 40).
 const LIMIT: usize = 10;
-const LIMIT_MAX: usize = 40;
+const LIMIT_MAX: usize = 50;
 
-/// An error as Nominatim's JSON formats answer it: `{"error": {"code": 400, "message": "…"}}` with that status
-/// (**OPEN**: written from Nominatim's answers as known, not checked against its source).
+/// An error as Nominatim's JSON formats answer it: `{"error": {"code": 400, "message": "…"}}` with that status (its
+/// `_format_error`, and 400 the default of `raise_error`; read in its source 2026-12-13).
 #[derive(Debug)]
 pub struct NominatimError(StatusCode, String);
 
@@ -71,7 +72,7 @@ pub struct SearchParams {
     pub country: Option<String>,
     /// `json`, `jsonv2` (default) or `geojson`; `xml` and `geocodejson` are not served.
     pub format: Option<String>,
-    /// How many results at most, 1 to 40 (default 10).
+    /// How many results at most, 1 to 50 (default 10); outside, the nearest of them.
     pub limit: Option<String>,
     /// `1` adds the `address` object (default 0, as Nominatim).
     pub addressdetails: Option<String>,
@@ -157,9 +158,9 @@ pub struct NominatimPlace {
     /// OpenStreetMap's value for a named place (`station`); `house`, `road`, `administrative`, `suburb` otherwise.
     #[serde(rename = "type")]
     pub kind: String,
-    /// Formats `jsonv2` and `geojson`: 30 a house or named place, 26 a street, 20 a district, 16 a place.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub place_rank: Option<u8>,
+    /// 30 a house or named place, 26 a street, 20 a district, 16 a place – in every format, as Nominatim's code
+    /// writes it (its documentation names it for `jsonv2` only).
+    pub place_rank: u8,
     /// birdokulo's score, 0 to 1 – not Nominatim's importance.
     pub importance: f64,
     /// `house`, `road`, `suburb`, `city`, or a named place's key (`railway`, `amenity`).
@@ -260,7 +261,7 @@ fn place(hit: Hit, format: Format, details: bool) -> NominatimPlace {
         class: (format == Format::Json).then(|| class.to_owned()),
         category: (format != Format::Json).then(|| class.to_owned()),
         kind: kind.to_owned(),
-        place_rank: (format != Format::Json).then_some(rank),
+        place_rank: rank,
         importance: hit.score,
         addresstype: addresstype.to_owned(),
         name,
@@ -367,7 +368,11 @@ pub async fn search(
         .any(|f| field(f).is_some());
     let q = field(&params.q);
     let hits = match (q, structured) {
-        (Some(_), true) => return Err(bad("Structured query parameters cannot be used together with 'q'.")),
+        // Nominatim's words, its missing space included (`search_endpoint`, 2026-12-13).
+        (Some(_), true) => {
+            return Err(bad("Structured query parameters(amenity, street, city, county, state, postalcode, country) \
+                 cannot be used together with 'q' parameter."));
+        }
         (Some(q), false) => workspace.find(Asked::Text(&q), options)?,
         (None, true) => {
             let place = field(&params.city).unwrap_or_default();
@@ -421,4 +426,34 @@ pub async fn reverse(
         Format::GeoJson => answer(hits, format, details),
         _ => json!(hits.into_iter().next().map(|h| place(h, format, details))),
     }))
+}
+
+/// What `/nominatim/status` takes: `format`, `text` (default) or `json`.
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct StatusParams {
+    /// `text` (default) or `json`.
+    pub format: Option<String>,
+}
+
+/// Whether the server answers, shaped like Nominatim's `/status` (its `status_endpoint`, 2026-12-13): `OK` as text, or
+/// with `format=json` `{"status": 0, "message": "OK", "data_updated": …, "software_version": …}` – the date of the
+/// OpenStreetMap data where the index file has one, the version birdokulo's.
+#[utoipa::path(get, path = "/nominatim/status", operation_id = "nominatim_status", params(StatusParams), tag = "nominatim",
+    responses(
+        (status = 200, description = "`OK` (text), or with `format=json` `{\"status\": 0, \"message\": \"OK\", \"data_updated\": \"…\", \"software_version\": \"…\"}`"),
+        (status = 400, description = "`{\"error\": {\"code\": 400, \"message\": \"…\"}}`")))]
+pub async fn status(State(workspace): State<Shared>, Query(params): Query<StatusParams>) -> Response {
+    match params.format.as_deref().map(str::trim) {
+        None | Some("") | Some("text") => "OK".into_response(),
+        Some("json") => {
+            let info = workspace.data();
+            let mut body = json!({ "status": 0, "message": "OK", "software_version": info.version });
+            if let Some(date) = info.dates.get("osm") {
+                body["data_updated"] = json!(format!("{date}T00:00:00+00:00"));
+            }
+            Json(body).into_response()
+        }
+        Some(_) => bad("Parameter 'format' must be one of: text, json.").into_response(),
+    }
 }

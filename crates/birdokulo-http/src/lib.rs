@@ -28,7 +28,7 @@ use birdokulo_service::{AppError, Options, Quality, Query as Asked, Structured, 
         title = "birdokulo",
         description = "The open API of birdokulo: free, self-hosted geocoding – official address data and OpenStreetMap, in Rust."
     ),
-    paths(search, structured, reverse, health, data, nominatim::search, nominatim::reverse),
+    paths(search, structured, reverse, health, data, nominatim::search, nominatim::reverse, nominatim::status),
     components(schemas(
         Problem,
         HitView,
@@ -546,7 +546,9 @@ fn shared_router(workspace: Shared, web: bool) -> Router {
         .route("/reverse/", get(photon::reverse))
         // Shaped like Nominatim's (docs/api.md): under a prefix, since `/reverse` is Photon's.
         .route("/nominatim/search", get(nominatim::search))
-        .route("/nominatim/reverse", get(nominatim::reverse));
+        .route("/nominatim/reverse", get(nominatim::reverse))
+        .route("/nominatim/status", get(nominatim::status))
+        .route("/status", get(photon::status));
     let router = if web { router.fallback(web_app) } else { router.fallback(no_web) };
     router.with_state(workspace)
 }

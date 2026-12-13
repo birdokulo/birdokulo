@@ -1130,8 +1130,8 @@ fn search(store: &impl Store, query: &str, complete: bool) -> Vec<Hit> {
     let mut named: Vec<(Hit, usize)> = Vec::new();
     for (n, reading) in readings(&query).iter().enumerate() {
         // The natural readings come first. Where one of them found the house without a typing error, the others –
-        // splits not at a comma or the house number – cannot do better; each costs typing-error automata of several
-        // milliseconds (a long query had ten readings and took 160 ms).
+        // splits not at a comma or the house number – cannot do better; each costs its own walks for typing errors
+        // (a long query had ten readings and took 160 ms).
         if !reading.natural
             && hits.iter().any(|(h, _)| {
                 matches!(h.quality, Quality::Exact | Quality::Block)
