@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- The Android host: a NativeActivity (no Java code) loading libhost.so (main.c). Debuggable, so run-emulator.sh can
+     fetch the frame it wrote with run-as. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.birdokulo.host"
+    android:versionCode="1"
+    android:versionName="1.0">
+    <application
+        android:label="birdokulo host"
+        android:hasCode="false"
+        android:debuggable="true"
+        android:extractNativeLibs="true">
+        <activity
+            android:name="android.app.NativeActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
+            <meta-data android:name="android.app.lib_name" android:value="host" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
