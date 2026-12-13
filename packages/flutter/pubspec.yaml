@@ -31,3 +31,15 @@ dependencies:
 dev_dependencies:
   flutter_test:
     sdk: flutter
+
+# Platform code for iOS and macOS only (darwin/, Swift): IOSurfaces shown as Flutter textures, so the map is drawn
+# without a copy (docs/map.md, "Flutter without a copy"). Elsewhere the widget copies RGBA into an image.
+flutter:
+  plugin:
+    platforms:
+      ios:
+        pluginClass: BirdokuloSdkPlugin
+        sharedDarwinSource: true
+      macos:
+        pluginClass: BirdokuloSdkPlugin
+        sharedDarwinSource: true

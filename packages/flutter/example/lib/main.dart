@@ -9,7 +9,9 @@
 // development machine (the Android emulator as 10.0.2.2). For a scripted demo: BIRDOKULO_DEMO_QUERY (searches, picks the first hit), BIRDOKULO_SCREENSHOT
 // (writes a PNG of the window once the map is idle), BIRDOKULO_DEMO_EXIT=1 (quits afterwards), BIRDOKULO_DEMO_VIEW
 // (`lon,lat,zoom` instead of a search), BIRDOKULO_DEMO_PITCH and BIRDOKULO_DEMO_BEARING (degrees), BIRDOKULO_DEMO_LABELS
-// (label layers, see `MapEngine.setLabelMask`), BIRDOKULO_DEMO_FOOTPRINTS=1 (buildings as 2D footprints). BIRDOKULO_THEME: a built-in theme id or a style file (theme_picker.dart).
+// (label layers, see `MapEngine.setLabelMask`), BIRDOKULO_DEMO_FOOTPRINTS=1 (buildings as 2D footprints), BIRDOKULO_DEMO_FRAMES (turns that many frames by a degree each
+// before the screenshot, so the stats line gives a median frame time), BIRDOKULO_ZERO_COPY=0 (the RGBA path on iOS and
+// macOS instead of IOSurfaces – to compare). BIRDOKULO_THEME: a built-in theme id or a style file (theme_picker.dart).
 //
 // Input: drag to pan; scroll or pinch to zoom; right-drag or Ctrl-drag turns (sideways) and tilts (up and down);
 // on a trackpad, rotating two fingers turns; on a touch screen two fingers pinch, twist to turn and move up or down
@@ -45,9 +47,26 @@ const _defines = {
   'BIRDOKULO_ARCHIVE': String.fromEnvironment('BIRDOKULO_ARCHIVE'),
   'BIRDOKULO_TILES': String.fromEnvironment('BIRDOKULO_TILES'),
   'BIRDOKULO_GEOCODER': String.fromEnvironment('BIRDOKULO_GEOCODER'),
+  'BIRDOKULO_ZERO_COPY': String.fromEnvironment('BIRDOKULO_ZERO_COPY'),
+  // The scripted demo, for the simulators (an app launched there gets no environment of the caller's).
+  'BIRDOKULO_DEMO_QUERY': String.fromEnvironment('BIRDOKULO_DEMO_QUERY'),
+  'BIRDOKULO_DEMO_VIEW': String.fromEnvironment('BIRDOKULO_DEMO_VIEW'),
+  'BIRDOKULO_DEMO_PITCH': String.fromEnvironment('BIRDOKULO_DEMO_PITCH'),
+  'BIRDOKULO_DEMO_BEARING': String.fromEnvironment('BIRDOKULO_DEMO_BEARING'),
+  'BIRDOKULO_DEMO_LABELS': String.fromEnvironment('BIRDOKULO_DEMO_LABELS'),
+  'BIRDOKULO_DEMO_TERRAIN': String.fromEnvironment('BIRDOKULO_DEMO_TERRAIN'),
+  'BIRDOKULO_DEMO_FOOTPRINTS': String.fromEnvironment('BIRDOKULO_DEMO_FOOTPRINTS'),
+  'BIRDOKULO_DEMO_FRAMES': String.fromEnvironment('BIRDOKULO_DEMO_FRAMES'),
+  'BIRDOKULO_SCREENSHOT': String.fromEnvironment('BIRDOKULO_SCREENSHOT', defaultValue: '-'),
+  'BIRDOKULO_DEMO_EXIT': String.fromEnvironment('BIRDOKULO_DEMO_EXIT'),
 };
 
-String? _env(String name) => Platform.environment[name] ?? (_defines[name]!.isEmpty ? null : _defines[name]);
+String? _env(String name) =>
+    Platform.environment[name] ?? (_defines[name]!.isEmpty || _defines[name] == '-' ? null : _defines[name]);
+
+/// A setting that may be empty (BIRDOKULO_SCREENSHOT): '-' at build time stands for not set.
+String? _envOrEmpty(String name) =>
+    Platform.environment[name] ?? (_defines[name] == '-' ? null : _defines[name]);
 
 String? _setting(String env, String key) => _env(env) ?? _bundled[key] as String?;
 
@@ -109,7 +128,7 @@ class _MapPageState extends State<MapPage> {
   @override
   void initState() {
     super.initState();
-    final demo = Platform.environment['BIRDOKULO_DEMO_QUERY'] ?? Platform.environment['BIRDOKULO_DEMO_VIEW'];
+    final demo = _env('BIRDOKULO_DEMO_QUERY') ?? _env('BIRDOKULO_DEMO_VIEW');
     if (demo != null) unawaited(_runDemo(demo));
   }
 
@@ -152,7 +171,7 @@ class _MapPageState extends State<MapPage> {
 
   Future<void> _runDemo(String query) async {
     await Future<void>.delayed(const Duration(seconds: 2));
-    final env = Platform.environment;
+    final env = {for (final name in _defines.keys) name: ?_env(name)};
     final view = env['BIRDOKULO_DEMO_VIEW']?.split(',').map(double.parse).toList();
     if (view != null && view.length == 3) {
       _map.currentState?.showView(view[0], view[1], view[2]);
@@ -175,8 +194,15 @@ class _MapPageState extends State<MapPage> {
     if (terrain != null) _map.currentState?.setTerrain(terrain);
     if (env['BIRDOKULO_DEMO_FOOTPRINTS'] == '1') _map.currentState?.setFootprints(true);
     await _map.currentState?.idle();
+    final frames = int.tryParse(env['BIRDOKULO_DEMO_FRAMES'] ?? '') ?? 0;
+    final engine = _map.currentState?.engine;
+    for (var i = 0; i < frames && engine != null; i++) {
+      final o = engine.orientation;
+      _map.currentState?.setOrientation(o.pitch, o.bearing + 1);
+      await _map.currentState?.idle();
+    }
     await Future<void>.delayed(const Duration(milliseconds: 600));
-    final path = Platform.environment['BIRDOKULO_SCREENSHOT'];
+    final path = _envOrEmpty('BIRDOKULO_SCREENSHOT');
     if (path != null && mounted) {
       final boundary = _boundary.currentContext!.findRenderObject()! as RenderRepaintBoundary;
       final image = await boundary.toImage(pixelRatio: MediaQuery.of(context).devicePixelRatio);
@@ -189,10 +215,11 @@ class _MapPageState extends State<MapPage> {
         file = File('${Directory.systemTemp.path}/birdokulo-map-demo.png');
         await file.writeAsBytes(png!.buffer.asUint8List());
       }
-      stdout.writeln('screenshot: ${file.path}');
-      stdout.writeln('stats: ${_map.currentState?.statsLine}');
+      // debugPrint: stdout on macOS, the system log on iOS.
+      debugPrint('screenshot: ${file.path}');
+      debugPrint('stats: ${_map.currentState?.statsLine}');
     }
-    if (Platform.environment['BIRDOKULO_DEMO_EXIT'] == '1') exit(0);
+    if (_env('BIRDOKULO_DEMO_EXIT') == '1') exit(0);
   }
 
   @override
@@ -210,7 +237,7 @@ class _MapPageState extends State<MapPage> {
         child: Scaffold(
         body: Stack(children: [
           Positioned.fill(
-              child: MapView(key: _map, http: _http, archivePath: archivePath, tilesUrl: tilesUrl, attribution: _attribution, onEngine: _engineReady,
+              child: MapView(key: _map, http: _http, zeroCopy: _env('BIRDOKULO_ZERO_COPY') != '0', archivePath: archivePath, tilesUrl: tilesUrl, attribution: _attribution, onEngine: _engineReady,
                   onTileError: (e) => setState(() => _error = e),
                   // A permanent error: this GPU will not draw the map – an app would show something else here.
                   onError: (e) => setState(() => _error = e.permanent ? 'no map on this GPU: ${e.message}' : 'the map stopped: ${e.message}'))),

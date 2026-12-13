@@ -9,6 +9,20 @@ void main() {
     expect(MapEngine.abiVersion, (MapEngine.abiMajor, MapEngine.abiMinor));
   });
 
+  test('ABI 1.4: IOSurfaces that are not refuse with a reason, an RGBA map has none to draw into', () {
+    expect(() => MapEngine.createForIOSurfaces([], 64, 48, 1), throwsA(isA<MapError>()));
+    expect(() => MapEngine.createForIOSurfaces([0], 64, 48, 1), throwsA(isA<MapError>()));
+    final MapEngine engine;
+    try {
+      engine = MapEngine.create(8, 8, 1);
+    } on MapError {
+      return;
+    }
+    expect(engine.presentIOSurface(), -1);
+    expect(engine.setIOSurfaces([0], 8, 8, 1), isFalse);
+    engine.dispose();
+  });
+
   test('a map, or a typed error why there is none', () {
     final MapEngine engine;
     try {
