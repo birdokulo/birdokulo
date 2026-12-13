@@ -14,6 +14,8 @@ export interface TileMeta {
   data_date?: string | null;
   /** The sources the tile set holds (objects with an `id`, from 0.2 on; texts before). */
   sources?: unknown[];
+  /** Which part of a split map the set is (0.2.2): `base`, `3d` (an add-on, `BirdokuloMap.addAddon`) or `full`. */
+  layer?: string;
 }
 
 export interface TileSource {

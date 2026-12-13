@@ -4,6 +4,7 @@
 
 #![cfg(target_arch = "wasm32")]
 
+mod addons;
 mod v12;
 
 use birdokulo_map::format::{Source, TileId};

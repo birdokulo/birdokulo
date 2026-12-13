@@ -21,6 +21,9 @@ pub struct TileSetMeta {
     pub data_date: Option<String>,
     /// Ids of the sources the tile set holds ([`birdokulo_map_format::source`]), OpenStreetMap first.
     pub sources: Vec<String>,
+    /// Which part of a split map the set is (0.2.2): `base`, `3d` (an add-on, [`Map::add_addon`]) or `full`;
+    /// none for sets of earlier preparations.
+    pub layer: Option<String>,
 }
 
 /// `meta.json` is small (a few KiB); more is refused.
@@ -70,6 +73,11 @@ impl TileSetMeta {
             Some(Value::String(s)) => meta.data_date = Some(s.clone()),
             Some(_) => return Err(bad("data_date", "a string")),
         }
+        match get("layer") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(s)) => meta.layer = Some(s.clone()),
+            Some(_) => return Err(bad("layer", "a string")),
+        }
         if let Some(v) = get("sources") {
             let Value::Array(list) = v else { return Err(bad("sources", "an array")) };
             for item in list {
@@ -97,6 +105,9 @@ impl Map {
     /// ([`Map::meta`]). An invalid file changes nothing; the error says why.
     pub fn set_meta(&mut self, json: &str) -> Result<&TileSetMeta, String> {
         let meta = TileSetMeta::from_json(json)?;
+        if meta.layer.as_deref() == Some("3d") {
+            return Err("meta.json: a 3D add-on (layer \"3d\") goes to add_addon, over a base".into());
+        }
         if let Some([w, s, e, n]) = meta.bounds {
             self.set_bounds(w, s, e, n);
         }

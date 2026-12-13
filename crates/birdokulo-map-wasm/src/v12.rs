@@ -15,7 +15,7 @@ use crate::{WebMap, js_error};
 /// native library of the same release, so a host binding the module directly can check it.
 #[wasm_bindgen]
 pub fn abi_version() -> u32 {
-    (1 << 16) | 2
+    (1 << 16) | 3
 }
 
 /// One WebGPU device for several maps on a page. WebGL 2 has no such thing – each canvas has a context of its own –

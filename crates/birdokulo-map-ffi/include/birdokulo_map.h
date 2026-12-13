@@ -13,7 +13,7 @@
 #include <stdint.h>
 
 #define BIRDOKULO_MAP_ABI_MAJOR 1
-#define BIRDOKULO_MAP_ABI_MINOR 2 // 1.0: birdokulo 0.1; 1.1: 0.2 (abi_version, error, project … set_appearance); 1.2: 0.2.1
+#define BIRDOKULO_MAP_ABI_MINOR 3 // 1.0: birdokulo 0.1; 1.1: 0.2 (abi_version, error, project … set_appearance); 1.2: 0.2.1; 1.3: 0.2.2
 
 typedef struct BirdokuloMap BirdokuloMap;
 
@@ -176,5 +176,15 @@ double birdokulo_map_trim_memory(BirdokuloMap *map, uint32_t level); // 1 unused
 // The current view as PNG; *len bytes, valid until the next call; NULL on error
 const uint8_t *birdokulo_map_screenshot_png(BirdokuloMap *map, size_t *len);
 int32_t birdokulo_map_set_label_occlusion(BirdokuloMap *map, int32_t on); // 1 hide labels behind buildings/hills (default)
+
+// 1.3 (birdokulo 0.2.2) – docs/map.md, "Split maps: base and 3D add-on". A 3D add-on (terrain, buildings; meta.json
+// with "layer": "3d") laid over the base set: fetch its tiles like base tiles; a base tile is drawn once the add-on
+// tiles asked for with it have been answered (loaded or missing) – answer every request.
+uint32_t birdokulo_map_addon_add(BirdokuloMap *map, const uint8_t *json, size_t len); // its meta.json; id, 0: error (meta_text 2)
+int32_t birdokulo_map_addon_remove(BirdokuloMap *map, uint32_t addon);               // 1 removed, 0 none
+const uint32_t *birdokulo_map_addon_requests(BirdokuloMap *map); // n, then n × (addon, z, x, y)
+// The first len bytes of the staging buffer (birdokulo_map_staging) are that add-on tile; 0 or -1
+int32_t birdokulo_map_addon_loaded(BirdokuloMap *map, uint32_t addon, uint32_t z, uint32_t x, uint32_t y, size_t len);
+void birdokulo_map_addon_missing(BirdokuloMap *map, uint32_t addon, uint32_t z, uint32_t x, uint32_t y);
 
 #endif

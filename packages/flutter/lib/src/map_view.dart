@@ -27,6 +27,9 @@ class MapView extends StatefulWidget {
   final String? archivePath;
   /// A tile server (`birdokulo-map-prep serve`): `meta.json` and `z/x/y.bmt` below this URL.
   final String tilesUrl;
+  /// 3D add-ons (0.2.2) laid over the base: archives (`.bmap`) on disk; their terrain and buildings replace the
+  /// base's flat ground and buildings.
+  final List<String> addonArchivePaths;
   /// Set to what the drawn map needs named.
   final ValueNotifier<String>? attribution;
   /// Set to the sources of what the drawn map shows, as data (id, licence, link, text).
@@ -52,6 +55,7 @@ class MapView extends StatefulWidget {
       required this.http,
       this.archivePath,
       this.tilesUrl = 'http://127.0.0.1:18098',
+      this.addonArchivePaths = const [],
       this.attribution,
       this.sources,
       this.onEngine,
@@ -70,6 +74,8 @@ class MapViewState extends State<MapView> {
   MapEngine? _engine;
   /// The archive the tiles come from (null: the tile server), opened with the engine.
   Future<TileArchive>? _archive;
+  /// The add-ons' archives by the engine's add-on id.
+  final Map<int, TileArchive> _addons = {};
   ui.Image? _image;
   bool _drawing = false;
   bool _again = false;
@@ -140,6 +146,9 @@ class MapViewState extends State<MapView> {
     _turn?.cancel();
     unawaited(_viewChanges.close());
     _archive?.then((a) => a.close(), onError: (_) {});
+    for (final a in _addons.values) {
+      a.close();
+    }
     _engine?.dispose();
     _image?.dispose();
     super.dispose();
@@ -327,6 +336,24 @@ class MapViewState extends State<MapView> {
   /// Hands the tile set's meta.json to the engine: requests stay within its bounds (no tile outside the data is
   /// fetched), and its data date and sources become known ([MapEngine.dataDate], [MapEngine.metaSources]).
   Future<void> _loadMeta() async {
+    await _loadBaseMeta();
+    for (final path in widget.addonArchivePaths) {
+      try {
+        final archive = await TileArchive.open(path);
+        final engine = _engine;
+        if (engine == null) {
+          archive.close();
+          return;
+        }
+        _addons[engine.addAddon(await archive.metaText())] = archive;
+      } on Object catch (e) {
+        widget.onTileError?.call('add-on $path: $e');
+      }
+    }
+    _schedule();
+  }
+
+  Future<void> _loadBaseMeta() async {
     final archive = widget.archivePath;
     if (archive != null) {
       _archive = TileArchive.open(archive);
@@ -358,6 +385,21 @@ class MapViewState extends State<MapView> {
     for (final (z, x, y) in engine.requests()) {
       unawaited(_get(z, x, y));
     }
+    for (final (a, z, x, y) in engine.addonRequests()) {
+      unawaited(_getAddon(a, z, x, y));
+    }
+  }
+
+  Future<void> _getAddon(int addon, int z, int x, int y) async {
+    final archive = _addons[addon];
+    try {
+      final bytes = archive == null ? null : await archive.tile(z, x, y);
+      if (_engine == null) return;
+      if (bytes == null || !_engine!.addonLoaded(addon, z, x, y, bytes)) _engine!.addonMissing(addon, z, x, y);
+    } catch (_) {
+      _engine?.addonMissing(addon, z, x, y);
+    }
+    _schedule();
   }
 
   Future<void> _get(int z, int x, int y) async {

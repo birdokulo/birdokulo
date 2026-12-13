@@ -62,6 +62,22 @@ external int _mapLoaded(Pointer<Void> a0, int a1, int a2, int a3, int a4);
 @Native<Void Function(Pointer<Void>, Uint32, Uint32, Uint32)>(symbol: 'birdokulo_map_tile_missing')
 external void _mapMissing(Pointer<Void> a0, int a1, int a2, int a3);
 
+// ABI 1.3 (0.2.2): 3D add-ons laid over the base.
+@Native<Uint32 Function(Pointer<Void>, Pointer<Uint8>, Size)>(symbol: 'birdokulo_map_addon_add')
+external int _mapAddonAdd(Pointer<Void> a0, Pointer<Uint8> a1, int a2);
+
+@Native<Int32 Function(Pointer<Void>, Uint32)>(symbol: 'birdokulo_map_addon_remove')
+external int _mapAddonRemove(Pointer<Void> a0, int a1);
+
+@Native<Pointer<Uint32> Function(Pointer<Void>)>(symbol: 'birdokulo_map_addon_requests')
+external Pointer<Uint32> _mapAddonRequests(Pointer<Void> a0);
+
+@Native<Int32 Function(Pointer<Void>, Uint32, Uint32, Uint32, Uint32, Size)>(symbol: 'birdokulo_map_addon_loaded')
+external int _mapAddonLoaded(Pointer<Void> a0, int a1, int a2, int a3, int a4, int a5);
+
+@Native<Void Function(Pointer<Void>, Uint32, Uint32, Uint32, Uint32)>(symbol: 'birdokulo_map_addon_missing')
+external void _mapAddonMissing(Pointer<Void> a0, int a1, int a2, int a3, int a4);
+
 @Native<Int32 Function(Pointer<Void>)>(symbol: 'birdokulo_map_needs_redraw')
 external int _mapNeedsRedraw(Pointer<Void> a0);
 
@@ -327,7 +343,7 @@ class MapEngine {
 
   /// The C ABI version this binding is written for; [create] refuses a library of another major version or an
   /// older minor one.
-  static const abiMajor = 1, abiMinor = 2;
+  static const abiMajor = 1, abiMinor = 3;
 
   /// The library's C ABI version as (major, minor).
   static (int, int) get abiVersion {
@@ -594,6 +610,33 @@ class MapEngine {
   }
 
   void tileMissing(int z, int x, int y) => _mapMissing(_map, z, x, y);
+
+  /// Lays a 3D add-on over the map (0.2.2; its meta.json with `"layer": "3d"`): its terrain replaces the base's
+  /// flat ground, its buildings the base's. Returns its id; throws a [FormatException] with the reason.
+  int addAddon(String metaJson) {
+    final id = _withBytes(utf8.encode(metaJson), (p, n) => _mapAddonAdd(_map, p, n));
+    if (id == 0) throw FormatException(_cString(_mapMetaText(_map, 2)));
+    return id;
+  }
+
+  /// Removes an add-on; false if there is none of that id.
+  bool removeAddon(int id) => _mapAddonRemove(_map, id) == 1;
+
+  /// Add-on tiles to fetch now as (add-on, z, x, y); a base tile is drawn once these are answered.
+  List<(int, int, int, int)> addonRequests() {
+    final p = _mapAddonRequests(_map);
+    final n = p[0];
+    return [for (var i = 0; i < n; i++) (p[1 + i * 4], p[2 + i * 4], p[3 + i * 4], p[4 + i * 4])];
+  }
+
+  /// Hands a fetched add-on tile to the engine; false if the tile it completes could not be put together.
+  bool addonLoaded(int addon, int z, int x, int y, Uint8List bytes) {
+    final staging = _mapStaging(_map, bytes.length);
+    staging.asTypedList(bytes.length).setAll(0, bytes);
+    return _mapAddonLoaded(_map, addon, z, x, y, bytes.length) == 0;
+  }
+
+  void addonMissing(int addon, int z, int x, int y) => _mapAddonMissing(_map, addon, z, x, y);
   bool get needsRedraw => _mapNeedsRedraw(_map) != 0;
   bool get loading => _mapStat(_map, 6) != 0;
 

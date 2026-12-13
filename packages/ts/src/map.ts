@@ -117,6 +117,8 @@ export class BirdokuloMap extends EventTarget {
   readonly #map: WebMap;
   readonly #source: TileSource;
   readonly #version: number;
+  /** 3D add-ons laid over the base (0.2.2): their tile sources by the engine's id. */
+  readonly #addons = new Map<number, TileSource>();
   readonly #onChange?: (state: MapState) => void;
   readonly #onViewChange?: (revision: number) => void;
   readonly #onError?: (error: MapError) => void;
@@ -599,6 +601,28 @@ export class BirdokuloMap extends EventTarget {
     }
   }
 
+  /**
+   * Lays a 3D add-on over the map (0.2.2, docs/map.md "Split maps: base and 3D add-on"): a tile set with terrain and
+   * buildings (`meta.json` with `"layer": "3d"`) from a tile server or one archive. Its terrain replaces the base's
+   * flat ground, its buildings the base's. Returns its id; throws if it is no add-on of this engine's format.
+   */
+  async addAddon(where: { tiles?: string; archive?: string }): Promise<number> {
+    const source = where.archive ? archiveSource(where.archive) : serverSource(where.tiles ?? "/tiles-3d");
+    const meta = await source.meta();
+    const id = this.#map.addon_add(JSON.stringify(meta));
+    this.#addons.set(id, source);
+    this.redraw();
+    return id;
+  }
+
+  /** Removes an add-on; false if there is none of that id. */
+  removeAddon(id: number): boolean {
+    const removed = this.#map.addon_remove(id);
+    this.#addons.delete(id);
+    this.redraw();
+    return removed;
+  }
+
   /** Removes the map from the page and frees the engine. */
   destroy(): void {
     if (this.#destroyed) return;
@@ -629,6 +653,34 @@ export class BirdokuloMap extends EventTarget {
         })
         .catch(() => {
           if (!this.#destroyed) this.#map.tile_missing(z, x, y);
+        })
+        .finally(() => this.redraw());
+    }
+    // The add-on tiles that go with them: a base tile is drawn once these are answered.
+    const extra = this.#map.addon_requests();
+    for (let i = 0; i < extra.length; i += 4) {
+      const [a, z, x, y] = [extra[i], extra[i + 1], extra[i + 2], extra[i + 3]];
+      const source = this.#addons.get(a);
+      if (!source) {
+        this.#map.addon_missing(a, z, x, y);
+        continue;
+      }
+      source
+        .tile(z, x, y, this.#version)
+        .then((bytes) => {
+          if (this.#destroyed) return;
+          if (bytes) {
+            try {
+              this.#map.addon_loaded(a, z, x, y, bytes);
+            } catch (e) {
+              console.warn(`add-on ${a} tile ${z}/${x}/${y}:`, e);
+            }
+          } else {
+            this.#map.addon_missing(a, z, x, y);
+          }
+        })
+        .catch(() => {
+          if (!this.#destroyed) this.#map.addon_missing(a, z, x, y);
         })
         .finally(() => this.redraw());
     }

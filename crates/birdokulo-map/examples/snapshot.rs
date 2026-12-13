@@ -5,7 +5,8 @@
 //! (tiles read from disk here; the apps fetch them over HTTP). Prints frame times. `BIRDOKULO_PITCH` and
 //! `BIRDOKULO_BEARING` (degrees) tilt and turn the view; `BIRDOKULO_THEME` picks a built-in theme (`cigno`,
 //! `korvo`, `amtlich`) or names a style file (`*.json`). `BIRDOKULO_OCCLUSION=0` draws labels hidden behind
-//! buildings and hills too.
+//! buildings and hills too. `BIRDOKULO_ADDON=<dir>` lays a 3D add-on (a tile directory whose `meta.json` says
+//! `"layer": "3d"`) over the tiles (0.2.2).
 
 use std::fs;
 use std::path::PathBuf;
@@ -46,10 +47,21 @@ fn main() -> Result<(), String> {
     if args.get(8).is_some() {
         map.set_marker(Some((lon, lat)));
     }
+    let addon = match std::env::var("BIRDOKULO_ADDON") {
+        Ok(path) => {
+            let path = PathBuf::from(path);
+            let meta = fs::read_to_string(path.join("meta.json")).map_err(|e| format!("{}: {e}", path.display()))?;
+            let id = map.add_addon(&meta)?;
+            Some((id, path))
+        }
+        Err(_) => None,
+    };
     let mut loaded = 0;
+    let started = std::time::Instant::now();
     loop {
         let wanted = map.requests();
-        if wanted.is_empty() {
+        let extra = map.addon_requests();
+        if wanted.is_empty() && extra.is_empty() {
             break;
         }
         for id in wanted {
@@ -61,7 +73,14 @@ fn main() -> Result<(), String> {
                 Err(_) => map.tile_missing(id),
             }
         }
+        for (a, id) in extra {
+            match addon.as_ref().filter(|(x, _)| *x == a).and_then(|(_, dir)| fs::read(dir.join(id.path())).ok()) {
+                Some(bytes) => map.addon_loaded(a, id, &bytes).map_err(|e| format!("add-on {id}: {e}"))?,
+                None => map.addon_missing(a, id),
+            }
+        }
     }
+    eprintln!("tiles read and uploaded in {:.0?}", started.elapsed());
     let mut target = Offscreen::new(map.device(), width, height);
     let mut times = Vec::new();
     for _ in 0..30 {
