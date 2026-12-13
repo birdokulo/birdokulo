@@ -48,7 +48,7 @@ void main() {
     engine.dispose();
   });
 
-  test('ABI 1.2: a context, flights, memory, a screenshot', () {
+  test('ABI 1.2 and 1.3: a context, flights, memory, a screenshot, no surface to read', () {
     final MapContext context;
     try {
       context = MapContext.create();

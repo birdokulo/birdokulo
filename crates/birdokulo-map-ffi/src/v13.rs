@@ -115,7 +115,7 @@ fn read(m: &mut BirdokuloMap) -> Result<Option<(u32, u32)>, String> {
     }
     buffer.unmap();
     if bgra {
-        for px in s.pixels.chunks_exact_mut(4) {
+        for px in s.pixels.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
     }

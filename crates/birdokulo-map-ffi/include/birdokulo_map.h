@@ -12,6 +12,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" { // C++ hosts link the unmangled names
+#endif
+
 #define BIRDOKULO_MAP_ABI_MAJOR 1
 #define BIRDOKULO_MAP_ABI_MINOR 3 // 1.0: birdokulo 0.1; 1.1: 0.2 (abi_version, error, project … set_appearance); 1.2: 0.2.1; 1.3: 0.2.2
 
@@ -182,5 +186,9 @@ int32_t birdokulo_map_set_label_occlusion(BirdokuloMap *map, int32_t on); // 1 h
 // pixels), valid until the next call. NULL: birdokulo_map_error(map) != 0 the map cannot draw; else
 // birdokulo_map_error(NULL) 0 the surface was busy (draw again), 3 it cannot be read back (_error_text(NULL): why).
 const uint8_t *birdokulo_map_present_read(BirdokuloMap *map, uint32_t *width, uint32_t *height);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
