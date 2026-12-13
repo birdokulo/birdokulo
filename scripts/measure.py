@@ -9,10 +9,13 @@
 #   scripts/measure.py load <sample.json> --pid=PID           1,000,000 mixed queries on 4 threads; the server's RSS
 #   scripts/measure.py reverse <sample.json>                  reverse geocoding at 1,000 points near addresses
 #   scripts/measure.py search <sample.json>                   1,000 random addresses "street number, place"
+#   scripts/measure.py offset <official.csv> <osm.csv>        how far OpenStreetMap's address points lie from the
+#                                                             official ones, per state (no server needed)
 #
 # Options: --server=http://127.0.0.1:18095, --queries=N (load), --threads=N (load).
 import csv
 import http.client
+import math
 import json
 import random
 import statistics
@@ -220,10 +223,75 @@ def reverse(path):
           f"slowest {ms[-1]:.1f} ms; {empty} without an answer")
 
 
+def street_key(text):
+    """The key of a street, as birdokulo compares them (spec § 5.1), for the usual cases."""
+    text = text.lower()
+    for a, b in (("ß", "ss"), ("ä", "ae"), ("ö", "oe"), ("ü", "ue")):
+        text = text.replace(a, b)
+    words = []
+    for word in text.split():
+        if word.endswith("str.") or word.endswith("str"):
+            word = word[: -4 if word.endswith(".") else -3] + "strasse"
+        words.append(word)
+    return "".join(c for c in "".join(words) if c.isalnum())
+
+
+def metres(lat1, lon1, lat2, lon2):
+    """Haversine, on a sphere of 6,371,008.8 m."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
+    return 2 * 6_371_008.8 * math.asin(min(1.0, math.sqrt(a)))
+
+
+def offset(official, osm):
+    """For each official address that OpenStreetMap has too – the same municipality key, street key and house
+    number, each once in OpenStreetMap –, the distance between the two points; per state and in all. House numbers
+    that are blocks or lists (7-9, 72/74) are left out, and so is an address OpenStreetMap has twice."""
+    csv.field_size_limit(1 << 20)
+    simple = lambda n: n.replace(" ", "").lower()
+    plain = lambda n: n and not any(c in n for c in "-,/&+")
+    points = {}
+    with open(osm, newline="", encoding="utf-8") as f:
+        reader = csv.reader(f)
+        at = {name: i for i, name in enumerate(next(reader))}
+        for row in reader:
+            area, street, number = row[at["area"]], row[at["street"]], simple(row[at["housenumber"]])
+            if row[at["source"]] != "osm" or not area or not street or not plain(number):
+                continue
+            k = f"{area}|{street_key(street)}|{number}"
+            points[k] = None if k in points else (float(row[at["lat"]]), float(row[at["lon"]]))
+    print(f"{len(points)} OpenStreetMap addresses read", flush=True)
+    per_state, official_n = {}, {}
+    with open(official, newline="", encoding="utf-8") as f:
+        reader = csv.reader(f)
+        at = {name: i for i, name in enumerate(next(reader))}
+        for row in reader:
+            source, area, number = row[at["source"]], row[at["area"]], simple(row[at["housenumber"]])
+            if source == "osm" or not area or not plain(number):
+                continue
+            official_n[source] = official_n.get(source, 0) + 1
+            point = points.get(f"{area}|{street_key(row[at['street']])}|{number}")
+            if point:
+                d = metres(point[0], point[1], float(row[at["lat"]]), float(row[at["lon"]]))
+                per_state.setdefault(source, []).append(d)
+
+    def line(name, ds, n):
+        ds.sort()
+        q = lambda p: ds[min(len(ds) - 1, int(len(ds) * p))]
+        within = lambda m: 100 * sum(1 for d in ds if d <= m) / len(ds)
+        print(f"{name}: {len(ds)} of {n} official addresses matched; median {statistics.median(ds):.1f} m, "
+              f"95 % under {q(0.95):.1f} m, 99 % under {q(0.99):.0f} m; within 10 m {within(10):.1f} %, "
+              f"within 50 m {within(50):.1f} %, beyond 100 m {100 - within(100):.2f} %")
+
+    for source in sorted(per_state):
+        line(source, per_state[source], official_n[source])
+    line("all", [d for ds in per_state.values() for d in ds], sum(official_n.values()))
+
+
 if __name__ == "__main__":
     commands = {"sample": lambda: sample(args[1], args[2]), "places": lambda: places(args[1]),
                 "typing": lambda: typing(args[1]), "search": lambda: search(args[1]), "load": lambda: load(args[1]),
-                "reverse": lambda: reverse(args[1])}
+                "reverse": lambda: reverse(args[1]), "offset": lambda: offset(args[1], args[2])}
     if not args or args[0] not in commands:
-        sys.exit(__doc__ or "usage: scripts/measure.py sample|places|typing|search|load|reverse …")
+        sys.exit(__doc__ or "usage: scripts/measure.py sample|places|typing|search|load|reverse|offset …")
     commands[args[0]]()

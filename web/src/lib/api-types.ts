@@ -95,6 +95,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/nominatim/reverse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Reverse geocoding shaped like Nominatim's `/reverse`: the one address nearest to the point, at most 10 km away, in
+         *     `json`, `jsonv2` (default) or `geojson`. Nothing there: `{"error": "Unable to geocode"}` with status 200, as
+         *     Nominatim answers.
+         */
+        get: operations["nominatim_reverse"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nominatim/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Forward geocoding shaped like Nominatim's `/search`: free text or structured, in `json`, `jsonv2` (default) or
+         *     `geojson` – an array of places, or a GeoJSON `FeatureCollection`.
+         */
+        get: operations["nominatim_search"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -209,6 +250,62 @@ export interface components {
             step: number;
             /** @description The last house number. */
             to: string;
+        };
+        /** @description One place in Nominatim's JSON formats (`json`, `jsonv2`); for `geojson` the same fields are a feature's properties. */
+        NominatimPlace: {
+            /** @description The address in parts (with `addressdetails=1`). */
+            address?: {
+                [key: string]: string;
+            } | null;
+            /** @description `house`, `road`, `suburb`, `city`, or a named place's key (`railway`, `amenity`). */
+            addresstype: string;
+            /**
+             * @description The box around the answer, as strings: south, north, west, east – the point itself: birdokulo keeps no extent
+             *     (format `json`/`jsonv2`).
+             */
+            boundingbox?: string[] | null;
+            /** @description Formats `jsonv2` and `geojson`: what `class` is in `json`. */
+            category?: string | null;
+            /**
+             * @description Format `json`: what kind of object – OpenStreetMap's key for a named place (`railway`), `place` for an address,
+             *     `highway` for a street, `boundary` for a place, `place` for a district.
+             */
+            class?: string | null;
+            /** @description The whole answer in one line, from house number to country. */
+            display_name: string;
+            /**
+             * Format: double
+             * @description birdokulo's own: reverse only, metres from the point.
+             */
+            distance?: number | null;
+            /**
+             * Format: double
+             * @description birdokulo's score, 0 to 1 – not Nominatim's importance.
+             */
+            importance: number;
+            /** @description Latitude, WGS 84, as a string (format `json`/`jsonv2`). */
+            lat?: string | null;
+            /** @description What the sources' licences ask a client to show with the answer, joined by "; ". */
+            licence: string;
+            /** @description Longitude, WGS 84, as a string (format `json`/`jsonv2`). */
+            lon?: string | null;
+            /** @description A named place's, street's or place's name; empty for a house. */
+            name: string;
+            /**
+             * Format: int64
+             * @description A number for the answer: the same for the same answer of the same index file, not stable across index files –
+             *     as Nominatim's, it is no identifier to keep.
+             */
+            place_id: number;
+            /**
+             * Format: int32
+             * @description Formats `jsonv2` and `geojson`: 30 a house or named place, 26 a street, 20 a district, 16 a place.
+             */
+            place_rank?: number | null;
+            /** @description birdokulo's own: how good the answer is (`exact`, `interpolated`, `street`, `place`, `name` …). */
+            quality: string;
+            /** @description OpenStreetMap's value for a named place (`station`); `house`, `road`, `administrative`, `suburb` otherwise. */
+            type: string;
         };
         /** @description An error: what was refused or went wrong. */
         Problem: {
@@ -418,6 +515,101 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Problem"];
                 };
+            };
+        };
+    };
+    nominatim_reverse: {
+        parameters: {
+            query?: {
+                /** @description Latitude, WGS 84. */
+                lat?: string;
+                /** @description Longitude, WGS 84. */
+                lon?: string;
+                /** @description `json`, `jsonv2` (default) or `geojson`. */
+                format?: string;
+                /** @description `0` leaves out the `address` object (default 1, as Nominatim). */
+                addressdetails?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One place (`json`, `jsonv2`); with `format=geojson` a FeatureCollection of one feature; nothing near: `{"error": "Unable to geocode"}`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NominatimPlace"];
+                };
+            };
+            /** @description `{"error": {"code": 400, "message": "…"}}` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    nominatim_search: {
+        parameters: {
+            query?: {
+                /** @description Free text: an address, a place, a named place. */
+                q?: string;
+                /** @description Structured: a named place's name (a shop, a sight). */
+                amenity?: string;
+                /** @description Structured: house number and street, `7 Musterstraße` or `Musterstraße 7`. */
+                street?: string;
+                /** @description Structured: the place. */
+                city?: string;
+                /** @description Structured: the postcode, five digits. */
+                postalcode?: string;
+                /** @description Structured: accepted and ignored – the municipality decides. */
+                county?: string;
+                /** @description Structured: accepted and ignored. */
+                state?: string;
+                /** @description Structured: accepted and ignored. */
+                country?: string;
+                /** @description `json`, `jsonv2` (default) or `geojson`; `xml` and `geocodejson` are not served. */
+                format?: string;
+                /** @description How many results at most, 1 to 40 (default 10). */
+                limit?: string;
+                /** @description `1` adds the `address` object (default 0, as Nominatim). */
+                addressdetails?: string;
+                /**
+                 * @description A box `x1,y1,x2,y2` (longitude, latitude of two corners): with `bounded=1` only answers inside, otherwise its
+                 *     centre is a focus – among equally good answers the closer first.
+                 */
+                viewbox?: string;
+                /** @description `1`: only answers inside `viewbox`. */
+                bounded?: string;
+                /** @description Comma-separated ISO 3166-1 codes (`de`): only answers in these countries. */
+                countrycodes?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description An array of places (`json`, `jsonv2`); with `format=geojson` a FeatureCollection whose features carry these fields as properties. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NominatimPlace"][];
+                };
+            };
+            /** @description `{"error": {"code": 400, "message": "…"}}` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

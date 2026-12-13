@@ -51,6 +51,9 @@ fn the_description_names_every_route() {
         "HitView",
         "partial_block",
         "distance",
+        "/nominatim/search",
+        "/nominatim/reverse",
+        "NominatimPlace",
     ] {
         assert!(description.contains(part), "{part}");
     }
@@ -129,12 +132,93 @@ async fn shaped_like_photon() {
     assert_eq!(json["features"].as_array().unwrap().len(), 1);
     assert_eq!(json["features"][0]["properties"]["housenumber"], "1");
     assert_eq!(json["features"][0]["properties"]["distance"], 0.0);
-    assert_eq!(get(&router, "/api?q=%20").await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    // Photon's errors: status 400, `{"message": …}`; its defaults: 15 results, reverse 1 within 1 km.
+    for uri in
+        ["/api?q=%20", "/api", "/api?q=x&limit=x", "/api?q=x&lat=52", "/reverse?lat=95&lon=13", "/reverse?lon=13"]
+    {
+        let (status, body) = get(&router, uri).await;
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+        assert!(json["message"].is_string(), "{uri}: {body}");
+    }
+    let (_, body) = get(&router, "/reverse?lat=52.1001&lon=13.1001").await;
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["features"].as_array().unwrap().len(), 1, "one by default");
+    let (_, body) = get(&router, "/api?q=Bismarckstra%C3%9Fe&limit=500").await;
+    assert_eq!(get(&router, "/reverse?lat=52.1&lon=13.1&radius=6000").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(get(&router, "/reverse?lat=52.1&lon=13.1&radius=100").await.0, StatusCode::OK, "looks 10 km far");
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(json["features"].as_array().is_some_and(|f| !f.is_empty()), "a limit too big is clamped");
     // Still the API under /api/v1, and the web app elsewhere.
     assert_eq!(get(&router, "/api/v1/health").await.0, StatusCode::OK);
     assert_eq!(get(&router, "/api/v1/nothing").await.0, StatusCode::NOT_FOUND);
     // Without the web app too.
     assert_eq!(get(&super::router(workspace(), false), "/api?q=Musterstadt").await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn shaped_like_nominatim() {
+    let router = router(workspace(), true);
+    let json = |body: &str| serde_json::from_str::<serde_json::Value>(body).unwrap();
+    // jsonv2 by default: an array, lat/lon as strings, category and place_rank.
+    let (status, body) =
+        get(&router, "/nominatim/search?q=Musterstra%C3%9Fe%207-9%20Musterstadt&addressdetails=1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let first = &json(&body)[0];
+    assert_eq!((first["category"].as_str(), first["type"].as_str()), (Some("place"), Some("house")));
+    assert_eq!(first["place_rank"], 30);
+    assert!(first["lat"].as_str().unwrap().starts_with("52."), "{first}");
+    assert_eq!(first["address"]["road"], "Musterstraße");
+    assert_eq!(first["address"]["house_number"], "7-9");
+    assert_eq!(first["boundingbox"].as_array().unwrap().len(), 4);
+    assert!(first["display_name"].as_str().unwrap().starts_with("7-9, Musterstraße"), "{first}");
+    assert!(first["licence"].as_str().is_some_and(|l| !l.is_empty()));
+    assert!(first["place_id"].as_u64().is_some());
+    // json: class instead of category, no place_rank, no address unless asked.
+    let (_, body) = get(&router, "/nominatim/search?q=Musterstadt&format=json").await;
+    let first = &json(&body)[0];
+    assert_eq!((first["class"].as_str(), first["category"].as_str()), (Some("boundary"), None));
+    assert!(first.get("place_rank").is_none() && first.get("address").is_none());
+    // Structured, either order of number and street.
+    for street in ["Musterstra%C3%9Fe%207", "7%20Musterstra%C3%9Fe"] {
+        let (status, body) = get(&router, &format!("/nominatim/search?street={street}&city=Musterstadt")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(json(&body)[0]["type"], "house", "{body}");
+    }
+    // geojson: a FeatureCollection, properties without lat/lon, a box per feature.
+    let (_, body) = get(&router, "/nominatim/search?q=Musterstadt&format=geojson&limit=1").await;
+    let collection = json(&body);
+    assert_eq!(collection["type"], "FeatureCollection");
+    let feature = &collection["features"][0];
+    assert_eq!(feature["bbox"].as_array().unwrap().len(), 4);
+    assert!(feature["properties"].get("lat").is_none() && feature["properties"]["category"].is_string());
+    // Reverse: one object, with the address by default; nothing near: Nominatim's answer.
+    let (status, body) = get(&router, "/nominatim/reverse?lat=52.1001&lon=13.1001&format=jsonv2").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let place = json(&body);
+    assert_eq!((place["address"]["house_number"].as_str(), place["distance"].as_f64()), (Some("1"), Some(0.0)));
+    let (status, body) = get(&router, "/nominatim/reverse?lat=10&lon=10").await;
+    assert_eq!((status, json(&body)), (StatusCode::OK, serde_json::json!({"error": "Unable to geocode"})));
+    let (_, body) = get(&router, "/nominatim/reverse?lat=52.1001&lon=13.1001&format=geojson").await;
+    assert_eq!(json(&body)["features"].as_array().unwrap().len(), 1);
+    // Errors: 400 and `{"error": {"code", "message"}}`.
+    for uri in [
+        "/nominatim/search",
+        "/nominatim/search?q=x&format=xml",
+        "/nominatim/search?q=x&street=y",
+        "/nominatim/search?q=x&viewbox=1,2",
+        "/nominatim/reverse?lat=52",
+        "/nominatim/reverse?lat=x&lon=13",
+    ] {
+        let (status, body) = get(&router, uri).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+        assert_eq!(json(&body)["error"]["code"], 400, "{uri}");
+    }
+    // A box: bounded keeps only what lies inside; country codes.
+    let (_, body) = get(&router, "/nominatim/search?q=Musterstadt&viewbox=0,0,1,1&bounded=1").await;
+    assert_eq!(json(&body), serde_json::json!([]));
+    let (_, body) = get(&router, "/nominatim/search?q=Musterstadt&countrycodes=fr").await;
+    assert_eq!(json(&body), serde_json::json!([]));
 }
 
 #[tokio::test]

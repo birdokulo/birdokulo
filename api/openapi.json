@@ -334,6 +334,223 @@
           }
         }
       }
+    },
+    "/nominatim/reverse": {
+      "get": {
+        "tags": [
+          "nominatim"
+        ],
+        "summary": "Reverse geocoding shaped like Nominatim's `/reverse`: the one address nearest to the point, at most 10 km away, in\n`json`, `jsonv2` (default) or `geojson`. Nothing there: `{\"error\": \"Unable to geocode\"}` with status 200, as\nNominatim answers.",
+        "operationId": "nominatim_reverse",
+        "parameters": [
+          {
+            "name": "lat",
+            "in": "query",
+            "description": "Latitude, WGS 84.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "lon",
+            "in": "query",
+            "description": "Longitude, WGS 84.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "`json`, `jsonv2` (default) or `geojson`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "addressdetails",
+            "in": "query",
+            "description": "`0` leaves out the `address` object (default 1, as Nominatim).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One place (`json`, `jsonv2`); with `format=geojson` a FeatureCollection of one feature; nothing near: `{\"error\": \"Unable to geocode\"}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NominatimPlace"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`{\"error\": {\"code\": 400, \"message\": \"…\"}}`"
+          }
+        }
+      }
+    },
+    "/nominatim/search": {
+      "get": {
+        "tags": [
+          "nominatim"
+        ],
+        "summary": "Forward geocoding shaped like Nominatim's `/search`: free text or structured, in `json`, `jsonv2` (default) or\n`geojson` – an array of places, or a GeoJSON `FeatureCollection`.",
+        "operationId": "nominatim_search",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Free text: an address, a place, a named place.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "amenity",
+            "in": "query",
+            "description": "Structured: a named place's name (a shop, a sight).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "street",
+            "in": "query",
+            "description": "Structured: house number and street, `7 Musterstraße` or `Musterstraße 7`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "city",
+            "in": "query",
+            "description": "Structured: the place.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "postalcode",
+            "in": "query",
+            "description": "Structured: the postcode, five digits.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "county",
+            "in": "query",
+            "description": "Structured: accepted and ignored – the municipality decides.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "Structured: accepted and ignored.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "country",
+            "in": "query",
+            "description": "Structured: accepted and ignored.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "`json`, `jsonv2` (default) or `geojson`; `xml` and `geocodejson` are not served.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many results at most, 1 to 40 (default 10).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "addressdetails",
+            "in": "query",
+            "description": "`1` adds the `address` object (default 0, as Nominatim).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "viewbox",
+            "in": "query",
+            "description": "A box `x1,y1,x2,y2` (longitude, latitude of two corners): with `bounded=1` only answers inside, otherwise its\ncentre is a focus – among equally good answers the closer first.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "bounded",
+            "in": "query",
+            "description": "`1`: only answers inside `viewbox`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "countrycodes",
+            "in": "query",
+            "description": "Comma-separated ISO 3166-1 codes (`de`): only answers in these countries.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "An array of places (`json`, `jsonv2`); with `format=geojson` a FeatureCollection whose features carry these fields as properties.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/NominatimPlace"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`{\"error\": {\"code\": 400, \"message\": \"…\"}}`"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -614,6 +831,125 @@
           "to": {
             "type": "string",
             "description": "The last house number."
+          }
+        }
+      },
+      "NominatimPlace": {
+        "type": "object",
+        "description": "One place in Nominatim's JSON formats (`json`, `jsonv2`); for `geojson` the same fields are a feature's properties.",
+        "required": [
+          "place_id",
+          "licence",
+          "type",
+          "importance",
+          "addresstype",
+          "name",
+          "display_name",
+          "quality"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The address in parts (with `addressdetails=1`).",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "addresstype": {
+            "type": "string",
+            "description": "`house`, `road`, `suburb`, `city`, or a named place's key (`railway`, `amenity`)."
+          },
+          "boundingbox": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The box around the answer, as strings: south, north, west, east – the point itself: birdokulo keeps no extent\n(format `json`/`jsonv2`)."
+          },
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Formats `jsonv2` and `geojson`: what `class` is in `json`."
+          },
+          "class": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Format `json`: what kind of object – OpenStreetMap's key for a named place (`railway`), `place` for an address,\n`highway` for a street, `boundary` for a place, `place` for a district."
+          },
+          "display_name": {
+            "type": "string",
+            "description": "The whole answer in one line, from house number to country."
+          },
+          "distance": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "birdokulo's own: reverse only, metres from the point."
+          },
+          "importance": {
+            "type": "number",
+            "format": "double",
+            "description": "birdokulo's score, 0 to 1 – not Nominatim's importance."
+          },
+          "lat": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Latitude, WGS 84, as a string (format `json`/`jsonv2`)."
+          },
+          "licence": {
+            "type": "string",
+            "description": "What the sources' licences ask a client to show with the answer, joined by \"; \"."
+          },
+          "lon": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Longitude, WGS 84, as a string (format `json`/`jsonv2`)."
+          },
+          "name": {
+            "type": "string",
+            "description": "A named place's, street's or place's name; empty for a house."
+          },
+          "place_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "A number for the answer: the same for the same answer of the same index file, not stable across index files –\nas Nominatim's, it is no identifier to keep.",
+            "minimum": 0
+          },
+          "place_rank": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Formats `jsonv2` and `geojson`: 30 a house or named place, 26 a street, 20 a district, 16 a place.",
+            "minimum": 0
+          },
+          "quality": {
+            "type": "string",
+            "description": "birdokulo's own: how good the answer is (`exact`, `interpolated`, `street`, `place`, `name` …)."
+          },
+          "type": {
+            "type": "string",
+            "description": "OpenStreetMap's value for a named place (`station`); `house`, `road`, `administrative`, `suburb` otherwise."
           }
         }
       },

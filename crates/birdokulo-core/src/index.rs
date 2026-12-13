@@ -43,6 +43,11 @@ pub struct Record {
     pub name: String,
     /// What a named place is, as `key=value` of OpenStreetMap (`tourism=attraction`); empty for an address.
     pub category: String,
+    /// How important a named place is beyond its category, 0 to 100 (spec § 5.6): what the source says about it –
+    /// in OpenStreetMap a Wikidata or Wikipedia entry, a station of public transport, the size of its area. 0 for an
+    /// address, and where unknown.
+    #[serde(default)]
+    pub importance: u8,
 }
 
 /// How good a result is (spec § 5.4).
@@ -125,6 +130,10 @@ pub struct Hit {
     /// How many addresses the place has: for ranking, not part of the answer.
     #[serde(skip)]
     pub place_size: usize,
+    /// How prominent a named place is, 0 to 100 (spec § 5.6): for ranking among answers of the same score, not part
+    /// of the answer; 0 for everything else.
+    #[serde(skip)]
+    pub prominence: u8,
     /// How the query was matched, so that several layers can choose as one index would.
     #[serde(skip)]
     pub(crate) matched: Matched,
@@ -584,12 +593,15 @@ impl Index {
         for k in keys {
             self.by_name.entry(k).or_default().push(id);
         }
-        let category = match self.category_ids.get(&record.category) {
+        // The importance travels with the category (spec § 5.6): one string per category and importance, a few
+        // thousand for Germany – the record of a named place stays as it is.
+        let stored = crate::names::stored_category(&record.category, record.importance);
+        let category = match self.category_ids.get(&stored) {
             Some(id) => *id,
             None => {
                 let id = self.categories.len() as u32;
-                self.categories.push(record.category.clone());
-                self.category_ids.insert(record.category.clone(), id);
+                self.categories.push(stored.clone());
+                self.category_ids.insert(stored, id);
                 id
             }
         };
@@ -1165,8 +1177,8 @@ fn step(quality: Quality) -> Quality {
     if matches!(quality, Quality::Place | Quality::Name) { Quality::Street } else { quality }
 }
 
-/// The best first: by quality, a whole name before a completed one, score, then – with a focus – the closer, then the
-/// bigger place (spec § 5.4).
+/// The best first: by quality, a whole name before a completed one, score, the more prominent named place, then – with
+/// a focus – the closer, then the bigger place (spec § 5.4, § 5.6).
 pub(crate) fn rank(hits: &mut [Hit], focus: Option<(f64, f64)>) {
     let near = |hit: &Hit| focus.map_or(0.0, |point| metres((hit.lat, hit.lon), point));
     hits.sort_by(|a, b| {
@@ -1174,6 +1186,7 @@ pub(crate) fn rank(hits: &mut [Hit], focus: Option<(f64, f64)>) {
             .cmp(&step(b.quality))
             .then(a.matched.completed.cmp(&b.matched.completed))
             .then(b.score.total_cmp(&a.score))
+            .then(b.prominence.cmp(&a.prominence))
             .then(near(a).total_cmp(&near(b)))
             .then(b.place_size.cmp(&a.place_size))
             .then(a.label.cmp(&b.label))
@@ -1436,6 +1449,7 @@ fn places(store: &impl Store, query: &str, unfinished: bool) -> Vec<Hit> {
                 category: None,
                 distance: None,
                 place_size: size,
+                prominence: 0,
                 matched: Matched { reading: PLACE_READING, place_errors: errors, street_errors: 0, completed },
             };
             hit.locate(&area);
@@ -1477,6 +1491,7 @@ pub(crate) fn answer(street: &StreetView, numbers: Option<&HouseNumbers>, store:
         category: None,
         distance: None,
         place_size: 0,
+        prominence: 0,
         matched: Matched::default(),
     };
     hit.locate(street.area);

@@ -12,7 +12,9 @@
 //! file says about its data (UTF-8 lines `date<TAB>source<TAB>YYYY-MM-DD`), and – new in layout 3 – the grid for
 //! reverse geocoding (a map from a cell, eight bytes big endian, to a list of street ids; spec § 5.7) and the named
 //! places (spec § 5.6): their records ([`NAME`] bytes each), a key map to lists of their ids (u32), the categories
-//! (string references) and the localities they lie in ([`LOCALITY`] bytes each).
+//! (string references) and the localities they lie in ([`LOCALITY`] bytes each). Since 0.2.2 – the layout unchanged –
+//! the named places are written the most prominent first, and a category may end in U+001F and the importance of the
+//! named places that share it (spec § 5.6).
 //!
 //! Only this layout is read: an index file of another one is refused, and built again (spec § 7.2).
 
@@ -164,11 +166,24 @@ pub(crate) fn write(index: &Index, out: &mut impl std::io::Write) -> std::io::Re
     let places = key_map(&index.by_place, &mut lists);
     let postcodes_map = key_map(&index.by_postcode, &mut lists);
     let cells = key_map(index.cells.iter().map(|(cell, ids)| (cell.to_be_bytes(), ids)), &mut lists);
+    // Named places are written the most prominent first (0.2.2, spec § 5.6): a list of a key is sorted by id, so a
+    // reading that looks at the first of a common name ("Hauptbahnhof" without a place) looks at the prominent ones.
+    let mut order: Vec<usize> = (0..index.names.len()).collect();
+    order.sort_by_key(|id| {
+        std::cmp::Reverse(crate::names::prominence(&index.categories[index.names[*id].category as usize]))
+    });
+    let mut new_id = vec![0usize; order.len()];
+    for (new, old) in order.iter().enumerate() {
+        new_id[*old] = new;
+    }
+    let by_name: HashMap<&String, Vec<usize>> =
+        index.by_name.iter().map(|(k, ids)| (k, ids.iter().map(|id| new_id[*id]).collect())).collect();
     let mut name_lists = Vec::new();
-    let name_keys = key_map(&index.by_name, &mut name_lists);
+    let name_keys = key_map(by_name.iter().map(|(k, ids)| (*k, ids)), &mut name_lists);
+    drop(by_name);
     let name_lists: Vec<u8> = name_lists.iter().flat_map(|id| id.to_le_bytes()).collect();
     let mut names = Vec::with_capacity(index.names.len() * NAME);
-    for named in &index.names {
+    for named in order.iter().map(|id| &index.names[*id]) {
         for text in [&named.name, &named.street, &named.housenumber] {
             reference(&mut names, w.text(text));
         }
