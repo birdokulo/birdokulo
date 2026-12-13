@@ -373,6 +373,10 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
             a.labels.append(&mut b.labels);
             a
         });
+    // Appending block after block leaves the lists up to twice their size: given back before the next passes.
+    pass1.ways.shrink_to_fit();
+    pass1.way_refs.0.shrink_to_fit();
+    pass1.labels.shrink_to_fit();
     eprintln!(
         "pass 1 (ways, relations): {} ways, {} multipolygons, {} boundary members in {:.1?}",
         pass1.ways.len(),
@@ -400,7 +404,7 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
         .chain(boundary.keys().copied())
         .chain(pass1.labels.member_ids())
         .collect();
-    let members: Vec<(i64, bool, Vec<i64>)> = blobs(path)?
+    let mut members: Vec<(i64, bool, Vec<i64>)> = blobs(path)?
         .map(|block| {
             let mut out = Vec::new();
             for element in block.elements() {
@@ -499,15 +503,29 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
     let coords: Vec<u64> = coords.into_iter().map(AtomicU64::into_inner).collect();
     eprintln!("pass 3 (nodes): {} node positions, {} places in {:.1?}", ids.len(), places.len(), t.elapsed());
 
-    // Resolve geometry.
+    // Every node list now names its nodes by their place in the table of positions instead of their OSM id, and the
+    // list of ids is given back (4 bytes a node): equal nodes keep equal numbers, so lines and rings still join by
+    // their ends. Every id there is in the list – it was built from these lists.
+    let t_index = Instant::now();
+    let index = |id: i64| ids.find(id).expect("a node of the lists") as i64;
+    pass1.way_refs = remap_ways(&mut pass1.ways, &pass1.way_refs, &index);
+    members.par_iter_mut().for_each(|(_, _, refs)| refs.iter_mut().for_each(|id| *id = index(*id)));
+    pass1.labels.map_nodes(&index);
+    let node_count = ids.len();
+    drop(ids);
+    eprintln!("node lists by position: {node_count} nodes in {:.1?}", t_index.elapsed());
+
+    // Resolve geometry. The order keeps the peak low: what is resolved first is what frees the most input – the
+    // labels (house numbers on ways, named lines), then the multipolygons (their member ways), then the tagged ways
+    // – and each input is dropped as soon as it is used up.
     let t = Instant::now();
     let mut data_ids = None;
     let resolve_packed = |refs: &[i64]| -> Option<Vec<Packed>> {
         // Allocated at its final size: collected from an iterator of options, the list would grow by doubling and
         // keep up to twice the room it needs (hundreds of millions of points for Germany).
         let mut points = Vec::with_capacity(refs.len());
-        for id in refs {
-            points.push(ids.find(*id).map(|i| coords[i]).filter(|c| *c != MISSING)?);
+        for i in refs {
+            points.push(Some(coords[*i as usize]).filter(|c| *c != MISSING)?);
         }
         Some(points)
     };
@@ -526,30 +544,13 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
         data_ids = Some(kept);
     }
     let mut data = Data { places, ids: data_ids, ..Data::default() };
-    let mut lines: Vec<(u8, u8, Span)> = Vec::new();
-    let mut way_refs = std::mem::take(&mut pass1.way_refs);
-    // Taken, not cloned: the node lists of all ways are one of the largest blocks.
-    for (id, class, is_area, min_zoom, refs) in std::mem::take(&mut pass1.ways) {
-        if is_area {
-            let class = Class::from_u8(class).expect("a fill class");
-            if let Some(points) = resolve_packed(&way_refs.to_vec(refs)) {
-                let mut area = AreaFeature::new(class, vec![points]);
-                area.max_zoom = max_zoom(area.max_zoom);
-                data.areas.push(area);
-            }
-        } else {
-            if class == Class::Coastline as u8
-                && let Some(points) = resolve(&way_refs.to_vec(refs))
-            {
-                data.coast.push((id, points));
-            }
-            lines.push((class, min_zoom, refs));
-        }
-    }
     let member_refs: HashMap<i64, (bool, &Vec<i64>)> = members.iter().map(|(id, m, r)| (*id, (*m, r))).collect();
+
+    // Labels.
     let t_labels = Instant::now();
-    let labels =
-        labels::resolve(pass1.labels, node_labels, &resolve, &|id| member_refs.get(&id).map(|(_, r)| (*r).clone()));
+    let labels = labels::resolve(std::mem::take(&mut pass1.labels), node_labels, &resolve, &|id| {
+        member_refs.get(&id).map(|(_, r)| (*r).clone())
+    });
     eprintln!(
         "labels: {} points, {} house numbers, {} named lines in {:.1?}",
         labels.points.len(),
@@ -558,41 +559,19 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
         t_labels.elapsed()
     );
     data.labels = labels;
+
+    // Boundaries join the lines (their node lists into the ways' buffer), then the multipolygons: after these the
+    // member ways are no longer needed.
+    let mut way_refs = std::mem::take(&mut pass1.way_refs);
+    let mut boundary_lines: Vec<(u8, u8, Span)> = Vec::new();
     for (id, class) in &boundary {
         if let Some((false, refs)) = member_refs.get(id)
             && (context.is_none() || context_class(*class as u8))
         {
-            lines.push((*class as u8, class.min_zoom(), way_refs.push(refs)));
+            boundary_lines.push((*class as u8, class.min_zoom(), way_refs.push(refs)));
         }
     }
-    // Join lines of the same class and minimum zoom that share an end node: fewer, longer lines simplify better
-    // and need fewer vertices (OSM splits roads at every bridge, speed limit or lane change).
-    let before = lines.len();
-    let mut groups: HashMap<(u8, u8), Vec<Span>> = HashMap::new();
-    for (class, min_zoom, span) in lines {
-        groups.entry((class, min_zoom)).or_default().push(span);
-    }
-    let merged: Vec<LineFeature> = groups
-        .into_par_iter()
-        .flat_map_iter(|((class, min_zoom), ways)| {
-            let mut out = Vec::new();
-            merge_lines_by(
-                &ways,
-                |span| way_refs.to_vec(*span),
-                |refs| {
-                    if let Some(points) = resolve_packed(&refs) {
-                        out.push(LineFeature { class, min_zoom, max_zoom: max_zoom(u8::MAX), points });
-                    }
-                },
-            );
-            out
-        })
-        .collect();
-    drop(way_refs);
-    eprintln!("merged {before} ways into {} lines", merged.len());
-    data.lines = merged;
-    let areas: Vec<AreaFeature> = pass1
-        .multipolygons
+    let multipolygon_areas: Vec<AreaFeature> = std::mem::take(&mut pass1.multipolygons)
         .par_iter()
         .flat_map_iter(|(_, class, members)| {
             let ways = |outer: bool| -> Vec<Vec<i64>> {
@@ -623,7 +602,67 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
                 .collect::<Vec<_>>()
         })
         .collect();
-    data.areas.extend(areas);
+    drop(member_refs);
+    drop(members);
+
+    // The tagged ways: areas (allocated once at their number, with room for the multipolygons) and lines.
+    let ways = std::mem::take(&mut pass1.ways);
+    let area_ways = ways.iter().filter(|w| w.2).count();
+    data.areas.reserve_exact(area_ways + multipolygon_areas.len());
+    let mut lines: Vec<(u8, u8, Span)> = Vec::with_capacity(ways.len() - area_ways + boundary_lines.len());
+    // Taken, not cloned: the node lists of all ways are one of the largest blocks.
+    for (id, class, is_area, min_zoom, refs) in ways {
+        if is_area {
+            let class = Class::from_u8(class).expect("a fill class");
+            if let Some(points) = resolve_packed(&way_refs.to_vec(refs)) {
+                let mut area = AreaFeature::new(class, vec![points]);
+                area.max_zoom = max_zoom(area.max_zoom);
+                data.areas.push(area);
+            }
+        } else {
+            if class == Class::Coastline as u8
+                && let Some(points) = resolve(&way_refs.to_vec(refs))
+            {
+                data.coast.push((id, points));
+            }
+            lines.push((class, min_zoom, refs));
+        }
+    }
+    lines.append(&mut boundary_lines);
+    // Join lines of the same class and minimum zoom that share an end node: fewer, longer lines simplify better
+    // and need fewer vertices (OSM splits roads at every bridge, speed limit or lane change).
+    let before = lines.len();
+    let mut groups: HashMap<(u8, u8), Vec<Span>> = HashMap::new();
+    for (class, min_zoom, span) in lines {
+        groups.entry((class, min_zoom)).or_default().push(span);
+    }
+    // One list per group, then one list of exactly their size (collected through rayon's own lists, the lines would
+    // be held twice for a moment).
+    let per_group: Vec<Vec<LineFeature>> = groups
+        .into_par_iter()
+        .map(|((class, min_zoom), ways)| {
+            let mut out = Vec::new();
+            merge_lines_by(
+                &ways,
+                |span| way_refs.to_vec(*span),
+                |refs| {
+                    if let Some(points) = resolve_packed(&refs) {
+                        out.push(LineFeature { class, min_zoom, max_zoom: max_zoom(u8::MAX), points });
+                    }
+                },
+            );
+            out.shrink_to_fit();
+            out
+        })
+        .collect();
+    drop(way_refs);
+    let mut merged: Vec<LineFeature> = Vec::with_capacity(per_group.iter().map(Vec::len).sum());
+    for group in per_group {
+        merged.extend(group);
+    }
+    eprintln!("merged {before} ways into {} lines", merged.len());
+    data.lines = merged;
+    data.areas.extend(multipolygon_areas);
     eprintln!(
         "geometry: {} lines, {} areas, {} places in {:.1?}",
         data.lines.len(),
@@ -632,6 +671,35 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
         t.elapsed()
     );
     Ok(data)
+}
+
+/// The ways' node lists with `map` applied to every node, into a new buffer; the ways' spans move with them. In
+/// parallel, by chunks of ways (whose node lists lie one after the other in the buffer, in the order of the ways).
+fn remap_ways(ways: &mut [(i64, u8, bool, u8, Span)], arena: &RefArena, map: &(dyn Fn(i64) -> i64 + Sync)) -> RefArena {
+    let parts: Vec<Vec<u8>> = ways
+        .par_chunks_mut(1 << 16)
+        .map(|chunk| {
+            let mut out = Vec::new();
+            let mut ids = Vec::new();
+            for way in chunk {
+                ids.clear();
+                ids.extend(arena.iter(way.4).map(map));
+                let start = out.len();
+                encode_refs(&ids, &mut out);
+                way.4 = Span { start: start as u64, len: (out.len() - start) as u32 };
+            }
+            out
+        })
+        .collect();
+    let mut all = Vec::with_capacity(parts.iter().map(Vec::len).sum());
+    for (chunk, part) in ways.chunks_mut(1 << 16).zip(parts) {
+        let offset = all.len() as u64;
+        for way in chunk {
+            way.4.start += offset;
+        }
+        all.extend_from_slice(&part);
+    }
+    RefArena(all)
 }
 
 /// Node ids of a way, compact: zig-zag varints of the differences between neighbours (consecutive nodes of a way
@@ -685,6 +753,12 @@ fn decode_refs_vec(bytes: &[u8]) -> Vec<i64> {
 }
 
 impl Refs {
+    /// The same list with `map` applied to every node.
+    pub fn map(&self, map: &(dyn Fn(i64) -> i64 + Sync)) -> Refs {
+        let ids: Vec<i64> = self.iter().map(map).collect();
+        Refs::new(&ids)
+    }
+
     pub fn new(ids: &[i64]) -> Refs {
         let mut out = Vec::with_capacity(ids.len() * 3);
         encode_refs(ids, &mut out);

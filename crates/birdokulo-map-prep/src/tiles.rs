@@ -321,7 +321,7 @@ fn build_strip(
             // A name needs room: lines shorter than about 40 pixels at this level are left out (but at the
             // highest level, which is overzoomed).
             let min_length = if z == max_zoom { 0.0 } else { 40.0 / pixels_per_world };
-            let points = simplify(&l.points, tolerance);
+            let points = simplify(&unpack_all(&l.points), tolerance);
             if points.len() >= 2 {
                 split_line_label(&g, l, &points, min_length, &mut out);
             }
