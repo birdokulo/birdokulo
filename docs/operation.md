@@ -187,3 +187,84 @@ podman run -d --name birdokulo --read-only -p 127.0.0.1:8080:8080 \
 - **New data:** replace the file on the host (beside it, then rename) and send the container SIGHUP (`podman kill
   --signal HUP <name>`, `docker kill --signal HUP <name>`) – it loads the data again while the old answers (as in
   "Changing the data"); restarting the container works too.
+
+## Raster images without a GPU
+
+`birdokulo-map-prep serve --raster` draws map images on the server – PNG tiles and static views for clients that
+cannot draw the map themselves ([map engine](map.md), "Raster images").
+It needs a GPU or a software rasteriser. A VM without a GPU draws with **Mesa's lavapipe** (Vulkan on the CPU, the
+same LLVM rasteriser as llvmpipe for OpenGL): install it, and the server finds it as its only Vulkan device – or
+forces wgpu's fallback adapter with `--raster-software`. The log names what it draws on
+(`raster images: drawn on llvmpipe (LLVM …, 256 bits) (Vulkan, Cpu)`).
+
+**The program (0.2.3):** the release has `birdokulo-map-prep` for Linux twice. The static musl programs
+(`…-x86_64-unknown-linux-musl`, `…-aarch64-unknown-linux-musl`) run anywhere but cannot draw raster images: a static
+program cannot load the Vulkan driver. The glibc programs (`…-x86_64-unknown-linux-gnu`, `…-aarch64-unknown-linux-gnu`)
+have `--raster`; they are built on Ubuntu 22.04 and need **glibc 2.35 or later** (Debian 12 and later, Ubuntu 22.04
+and later, Fedora 36 and later; not RHEL 9 with 2.34 – build from source there, OPEN: not tried) and no shared library
+beyond glibc's own – the driver is loaded when `--raster` starts. `cargo binstall birdokulo-map-prep` takes the glibc
+program on a glibc system. CI runs it as downloaded on Ubuntu 22.04 (x64 and arm64) with nothing but lavapipe (job
+`raster-programs` in `ci.yml`; **OPEN until its first run**).
+
+**The driver** – the package with lavapipe (`libvulkan_lvp.so`) and the Vulkan loader (`libvulkan.so.1`):
+
+| System | Install | Checked |
+|---|---|---|
+| Debian, Ubuntu | `apt-get install --no-install-recommends mesa-vulkan-drivers` (brings `libvulkan1`) | in CI on Ubuntu 22.04 and 24.04 |
+| Fedora | `dnf install mesa-vulkan-drivers vulkan-loader` | package contents only (2026-12-13), not run |
+| Alpine | `apk add mesa-vulkan-swrast vulkan-loader` | package contents only (2026-12-13), not run |
+
+Alpine is musl: the glibc program does not run there, and the static musl one cannot load the driver. Build it on
+Alpine itself with Alpine's Rust (`apk add cargo`, then `cargo install birdokulo-map-prep --features raster`), which
+links dynamically against musl – OPEN: not tried. The packages pull in LLVM (the installed size is OPEN).
+
+**Speed:** lavapipe draws on the CPU with all its threads (`LP_NUM_THREADS` limits them). Render times on a CPU are
+OPEN (CI logs them as `Server-Timing` in the artifact of job `raster-programs`); every image is cached
+(`--raster-cache-mb`, default 256) and has an ETag, so a cache or CDN in front takes most of the load. Tiles are
+drawn four at a time (metatiles, [map engine](map.md), "Raster images").
+
+A systemd unit for a VM without a GPU – the same hardening as the geocoder's above; Mesa's shader cache goes to the
+unit's cache directory (OPEN: not run under systemd yet; the program itself is checked by CI as above):
+
+```ini
+# /etc/systemd/system/birdokulo-map-prep.service
+[Unit]
+Description=birdokulo map tiles and raster images
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/birdokulo-map-prep serve --archive /var/lib/birdokulo/de.bmap --raster --port 18098
+DynamicUser=yes
+ReadOnlyPaths=/var/lib/birdokulo
+CacheDirectory=birdokulo-map-prep
+Environment=MESA_SHADER_CACHE_DIR=%C/birdokulo-map-prep
+# Environment=LP_NUM_THREADS=4
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+MemoryMax=2G
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+It listens on 127.0.0.1 (`--host` for another address); put the reverse proxy in front as for the geocoder. A tile
+set moved over the old archive is opened again by itself – no reload needed. `MemoryMax` leaves room for the image
+cache (256 MB) and the drawing; OPEN: measured on a CPU.
+
+**Container image (0.2.3):** `ghcr.io/birdokulo/birdokulo-map-prep:<version>` (linux/amd64, linux/arm64;
+`packaging/Containerfile.raster`, built and attested by `release.yml`, its digest in the release notes – **OPEN until
+the first release run**) holds the glibc program on Debian 13 (slim) with `mesa-vulkan-drivers`, user 65532, and
+serves the archive `/data/de.bmap` with `--raster` on port 8080. Unlike the geocoder's image it has a libc and a
+shell – the driver needs them; Mesa's shader cache is off, so it runs with a read-only root file system:
+
+```sh
+podman run -d --name map --read-only -p 127.0.0.1:18098:8080 \
+  -v /srv/birdokulo:/data:ro ghcr.io/birdokulo/birdokulo-map-prep:<version>@sha256:<digest>
+```
+
+Other arguments replace the default (`… serve --host 0.0.0.0 --port 8080 --dir /data/tiles --raster`). Verify it with
+`gh attestation verify oci://ghcr.io/birdokulo/birdokulo-map-prep:<version> --repo birdokulo/birdokulo`. The release
+also leaves one tag per platform (`<version>-amd64`, `<version>-arm64`), from which the manifest is joined.

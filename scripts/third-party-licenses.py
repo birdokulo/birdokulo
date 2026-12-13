@@ -4,7 +4,8 @@
 # the crates with version, chosen licence and source, then each licence text (with the copyright lines the crate ships)
 # and the crates it covers. cargo-about (about.toml: accepted licences, release targets) finds the crates and their
 # licence files; birdokulo's own crates are left out (they are in LICENSE).
-#   scripts/third-party-licenses.py --out=<file> --title=<what> [--also=<what>=<licence file>]… <crate dir>…
+#   scripts/third-party-licenses.py --out=<file> --title=<what> [--also=<what>=<licence file>]… <crate dir>[:<features>]…
+# A crate dir may name the features the release builds it with, comma-separated (crates/birdokulo-map-prep:raster).
 # --also adds a work that is not a crate, with its licence text (the map engine's label font, Noto Sans, OFL-1.1).
 #   e.g. --title="the map engine (native library, XCFramework, WASM core)" crates/birdokulo-map-ffi crates/birdokulo-map-wasm
 # Needs cargo-about (`cargo install cargo-about --version =0.9.3 --locked --features cli`; the program is taken from
@@ -25,12 +26,14 @@ def option(name, default=None):
 
 
 def about(crate):
-    """cargo-about's JSON for one crate of the workspace"""
+    """cargo-about's JSON for one crate of the workspace (`<dir>` or `<dir>:<features>`)"""
+    crate, _, features = crate.partition(":")
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "about.json"
         subprocess.run(
             [os.environ.get("CARGO_ABOUT", "cargo-about"), "generate", "--format", "json", "--locked", "--fail",
-             "-c", str(ROOT / "about.toml"), "-m", str(ROOT / crate / "Cargo.toml"), "-o", str(out)],
+             "-c", str(ROOT / "about.toml"), "-m", str(ROOT / crate / "Cargo.toml"), "-o", str(out)]
+            + (["--features", features] if features else []),
             check=True, cwd=ROOT)
         return json.loads(out.read_text(encoding="utf-8"))
 

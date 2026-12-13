@@ -13,7 +13,8 @@ keywords = ["map", "vector-tiles", "openstreetmap", "lod2", "gis"]
 categories = ["science::geo", "command-line-utilities"]
 
 # cargo binstall birdokulo-map-prep: the release's ready-to-run programs (.github/workflows/binaries.yml) – macOS arm64, Windows
-# x64, Linux x64 and arm64 (static, musl); anywhere else it builds from source.
+# x64, Linux x64 and arm64 static (musl, without `raster`) and for glibc 2.35 or later (`-linux-gnu`, with `raster`;
+# binstall takes these on a glibc system); anywhere else it builds from source.
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ version }-{ target }{ archive-suffix }"
 bin-dir = "{ name }-{ version }-{ target }/{ bin }{ binary-ext }"

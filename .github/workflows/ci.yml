@@ -80,6 +80,55 @@ jobs:
     uses: ./.github/workflows/binaries.yml
     with:
       version: dev
+  # The glibc programs of birdokulo-map-prep (raster images built in, 0.2.3) as a user downloads them: on the oldest
+  # Ubuntu runners (glibc 2.35, the baseline of binaries.yml) with nothing but Mesa's software Vulkan driver (lavapipe)
+  # – no GPU, no Rust. The program prepares the synthetic town itself and serves it with --raster
+  # (scripts/raster-check.sh). OPEN until its first run.
+  raster-programs:
+    name: raster images, glibc program on lavapipe (${{ matrix.target }})
+    needs: programs
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs-${{ matrix.target }}
+          path: programs
+      - name: Mesa's software Vulkan driver, osmium
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends mesa-vulkan-drivers osmium-tool
+          dpkg-query -W mesa-vulkan-drivers libvulkan1 osmium-tool
+          ldd --version | head -n 1
+      - name: Unpack, prepare the synthetic town, serve raster images
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -eu
+          tar -xzf "programs/birdokulo-map-prep-dev-$TARGET.tar.gz"
+          prog="$PWD/birdokulo-map-prep-dev-$TARGET/birdokulo-map-prep"
+          osmium cat tests/fixtures/map/musterstadt.osm -o musterstadt.osm.pbf
+          "$prog" build --input musterstadt.osm.pbf --out out/tiles --buildings
+          sh scripts/raster-check.sh out/tiles out "$prog" 2>&1 | tee raster.log
+          grep -q 'raster images: drawn on llvmpipe' raster.log \
+            || { echo "::error::not drawn by Mesa's lavapipe"; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: raster-programs-${{ matrix.target }}
+          path: |
+            out/*.png
+            out/*.log
+            raster.log
+          retention-days: 7
+          if-no-files-found: warn
   # The systemd unit of docs/operation.md, run as written with the Linux program just built (musl, x64) and a small
   # index from the synthetic test data: start, health, a search, reload (SIGHUP), stop (scripts/test-systemd.sh).
   # OPEN until its first run.
