@@ -599,3 +599,63 @@ fn prominent_named_places_first() {
         assert!(store.search("Hauptbahnhof", 5).iter().all(|h| h.score < 0.85));
     }
 }
+
+/// As in the data of Germany (0.2.3): a stadium and the station named after it, main stations in several cities, an
+/// open space tagged as a recreation ground.
+fn with_sights_and_stations() -> Index {
+    let mut index = Index::new();
+    let mut add = |place: &str, lon: f64, lat: f64, name: &str, category: &str, importance: u8| {
+        let mut r = record("", "", place, "");
+        (r.lon, r.lat, r.name, r.category, r.importance) = (lon, lat, name.into(), category.into(), importance);
+        assert!(index.add(&r), "{r:?}");
+    };
+    // The S-Bahn station: Wikidata, Wikipedia, station category 3; the stadium: both and its area.
+    add("Berlin", 13.2428, 52.5113, "Olympiastadion", "railway=station", 70);
+    add("Berlin", 13.2408, 52.5148, "Olympiastadion Berlin", "leisure=stadium", 80);
+    add("München", 11.5464, 48.1730, "Olympiastadion München", "leisure=stadium", 70);
+    add("Berlin", 13.2446, 52.5163, "Hockey-Olympiastadion", "leisure=stadium", 45);
+    // A station of the underground called "Hauptbahnhof" and the main stations of three cities, category 1.
+    add("Frankfurt am Main", 8.6638, 50.1077, "Hauptbahnhof", "railway=station", 60);
+    add("Frankfurt am Main", 8.6630, 50.1070, "Frankfurt (Main) Hauptbahnhof", "railway=station", 90);
+    add("Berlin", 13.3697, 52.5249, "Berlin Hauptbahnhof", "railway=station", 90);
+    add("Leipzig", 12.3826, 51.3451, "Leipzig Hauptbahnhof", "railway=station", 90);
+    add("Berlin", 13.4000, 52.4750, "Tempelhofer Feld", "landuse=recreation_ground", 70);
+    add("Berlin", 13.4066, 52.4803, "Tempelhofer Feld Court", "leisure=pitch", 0);
+    // Berlin is the biggest of the places.
+    for (place, n) in [("Berlin", 9), ("Frankfurt am Main", 3), ("Leipzig", 2), ("München", 5)] {
+        for i in 1..=n {
+            let mut house = record("Hauptstraße", &i.to_string(), place, "");
+            (house.lon, house.lat) = (10.0 + f64::from(i) / 100.0, 50.0);
+            assert!(index.add(&house));
+        }
+    }
+    index
+}
+
+#[test]
+fn sights_before_stations_and_the_biggest_main_station() {
+    let index = with_sights_and_stations();
+    let frozen = crate::frozen::Frozen::open(index.to_bytes()).unwrap();
+    for store in [&index as &dyn Geocoder, &frozen] {
+        let names = |query: &str| -> Vec<String> {
+            store
+                .search(query, 10)
+                .into_iter()
+                .filter(|h| h.quality == Quality::Name)
+                .map(|h| h.name.unwrap_or_default())
+                .collect()
+        };
+        // The stadium, then the other stadium of that name, then the station named after it.
+        let olympia = names("Olympiastadion");
+        assert_eq!(olympia[..3], ["Olympiastadion Berlin", "Olympiastadion München", "Olympiastadion"], "{olympia:?}");
+        assert_eq!(names("Olympiastadion Berlin")[0], "Olympiastadion Berlin");
+        assert_eq!(names("Olympiastadion München")[0], "Olympiastadion München");
+        // "Hauptbahnhof" alone: the main station of the biggest place; with a place, the main station there.
+        let main = names("Hauptbahnhof");
+        assert_eq!(main[0], "Berlin Hauptbahnhof", "{main:?}");
+        assert_eq!(names("Hauptbahnhof Frankfurt")[0], "Frankfurt (Main) Hauptbahnhof");
+        assert_eq!(names("Hauptbahnhof Leipzig")[0], "Leipzig Hauptbahnhof");
+        // The open space by its name, before what is named after it.
+        assert_eq!(names("Tempelhofer Feld")[0], "Tempelhofer Feld");
+    }
+}

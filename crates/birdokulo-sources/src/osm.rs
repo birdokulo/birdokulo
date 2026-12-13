@@ -18,8 +18,9 @@
 //! member ways' rings or, where these do not close, the mean of their members' nodes. Each gets an **importance**
 //! (0 to 100) from what OpenStreetMap says of it: a Wikidata entry 40, a Wikipedia article 20, and its area – from a thousand square metres 5, a hectare 10, ten hectares 20, a square kilometre 30.
 //! Limits: a relation whose members lie partly outside the extract is placed by those inside; relations of relations
-//! (a site of sites) are placed by their direct members only; a relation tagged like its outer way gives two named
-//! places.
+//! (a site of sites) are placed by their direct members only. A relation tagged like one of its own ways (the same
+//! name and category) is one named place since 0.2.3, not two. A station's category of Deutsche Bahn
+//! (`railway:station_category`) adds to its importance since 0.2.3: 1 30, 2 20, 3 10.
 
 use std::{collections::HashMap, path::Path};
 
@@ -38,12 +39,14 @@ pub struct Counts {
     pub skipped: usize,
     /// Named places read (spec § 5.6); one with an address counts here and in `read`.
     pub named: usize,
+    /// Ways left out because a relation they belong to is the same named place (0.2.3).
+    pub duplicates: usize,
 }
 
 /// The tags that make a named object a named place, in the order that names its category where it has several
 /// (`tourism=museum` before `amenity=arts_centre`): every value, except those listed – things that are rarely looked
 /// for by name, or only by those who put them there.
-pub const CATEGORIES: [(&str, &[&str]); 11] = [
+pub const CATEGORIES: [(&str, &[&str]); 12] = [
     ("tourism", &["information", "picnic_site"]),
     ("historic", &["boundary_stone", "milestone", "wayside_cross", "wayside_shrine"]),
     (
@@ -79,14 +82,28 @@ pub const CATEGORIES: [(&str, &[&str]); 11] = [
     ("man_made", &[]),
     ("railway", &[]),
     ("aeroway", &[]),
+    ("landuse", &[]),
 ];
 
-/// The values of [`CATEGORIES`]' last three keys that count.
-const ONLY: [(&str, &[&str]); 3] = [
+/// The values of [`CATEGORIES`]' last four keys that count. `landuse=recreation_ground`: a large open space for the
+/// public that is not tagged as a park – the Tempelhofer Feld in Berlin (0.2.3).
+const ONLY: [(&str, &[&str]); 4] = [
     ("man_made", &["tower", "lighthouse", "windmill", "watermill", "water_tower", "observatory"]),
     ("railway", &["station", "halt"]),
     ("aeroway", &["aerodrome", "terminal"]),
+    ("landuse", &["recreation_ground"]),
 ];
+
+/// What a station's category of Deutsche Bahn (`railway:station_category`, 1 the biggest to 7) adds to its
+/// importance (spec § 5.6, 0.2.3): the size of a station, so that "Hauptbahnhof" alone is a big one.
+fn station_importance(category: &str) -> u8 {
+    match category {
+        "1" => 30,
+        "2" => 20,
+        "3" => 10,
+        _ => 0,
+    }
+}
 
 /// The category of a named object (`key=value`), if it is a named place.
 fn category<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> Option<String> {
@@ -137,6 +154,7 @@ fn address<'a>(tags: impl Iterator<Item = (&'a str, &'a str)> + Clone) -> Option
             "name" => a.name = v.trim().to_owned(),
             "wikidata" => a.importance += 40,
             "wikipedia" => a.importance += 20,
+            "railway:station_category" => a.importance += station_importance(v),
             _ => {}
         }
     }
@@ -158,6 +176,26 @@ fn address<'a>(tags: impl Iterator<Item = (&'a str, &'a str)> + Clone) -> Option
         return None;
     }
     Some(if a.street.is_empty() { Err(()) } else { Ok(a) })
+}
+
+/// Whether a way is the same named place as a relation it belongs to – the same name and category; if so, the relation
+/// takes the way's address where it has none, and the higher importance of their tags.
+fn absorb(relation: &mut Address, way: &mut Address) -> bool {
+    if relation.name != way.name || relation.category != way.category {
+        return false;
+    }
+    if relation.street.is_empty() && !way.street.is_empty() {
+        relation.street = std::mem::take(&mut way.street);
+        relation.housenumber = std::mem::take(&mut way.housenumber);
+        relation.postcode = std::mem::take(&mut way.postcode);
+    }
+    for (mine, theirs) in [(&mut relation.place, &mut way.place), (&mut relation.district, &mut way.district)] {
+        if mine.is_empty() {
+            *mine = std::mem::take(theirs);
+        }
+    }
+    relation.importance = relation.importance.max(way.importance);
+    true
 }
 
 fn record(a: Address, area: String, lat: f64, lon: f64) -> Record {
@@ -355,8 +393,8 @@ impl Nodes {
 /// those ways' nodes, then the addressed nodes; `emit` gets each address once the boundaries are known.
 pub fn read(path: &Path, mut emit: impl FnMut(Record)) -> Result<Counts, OsmError> {
     let mut counts = Counts::default();
-    // Addressed ways: the address and where its nodes end in `refs`.
-    let mut ways: Vec<(Address, usize)> = Vec::new();
+    // Addressed ways: the address, where its nodes end in `refs`, and its id.
+    let mut ways: Vec<(Address, usize, i64)> = Vec::new();
     let mut refs: Vec<i64> = Vec::new();
     // Boundaries: name, official key and member ways.
     let mut boundaries: Vec<(String, String, u8, Vec<i64>)> = Vec::new();
@@ -367,7 +405,7 @@ pub fn read(path: &Path, mut emit: impl FnMut(Record)) -> Result<Counts, OsmErro
         Element::Way(w) => match address(w.tags()) {
             Some(Ok(a)) => {
                 refs.extend(w.refs());
-                ways.push((a, refs.len()));
+                ways.push((a, refs.len(), w.id()));
             }
             Some(Err(())) => counts.skipped += 1,
             None => {}
@@ -497,10 +535,27 @@ pub fn read(path: &Path, mut emit: impl FnMut(Record)) -> Result<Counts, OsmErro
             None => {}
         }
     })?;
+    // A relation tagged like one of its own ways – a park mapped as a multipolygon whose outer way carries the same
+    // name and category – is one named place, not two: the way's address and importance go to the relation.
+    let mut named_members: HashMap<i64, usize> = HashMap::new();
+    for (r, (a, ways, _)) in relations.iter().enumerate() {
+        if !a.name.is_empty() {
+            for id in ways {
+                named_members.entry(*id).or_insert(r);
+            }
+        }
+    }
     let mut start = 0;
-    for (mut a, end) in ways {
+    for (mut a, end, id) in ways {
         let way = &refs[start..end];
         start = end;
+        if !a.name.is_empty()
+            && let Some(&r) = named_members.get(&id)
+            && absorb(&mut relations[r].0, &mut a)
+        {
+            counts.duplicates += 1;
+            continue;
+        }
         // A closed way names its first node twice.
         let closed = way.len() > 1 && way.first() == way.last();
         let nodes = if closed { &way[1..] } else { way };
@@ -582,6 +637,45 @@ mod tests {
         let house = address(tags(&[("addr:street", "A"), ("addr:housenumber", "1"), ("wikidata", "Q2")]));
         assert_eq!(house.unwrap().unwrap().importance, 0);
         assert_eq!([500.0, 5e3, 5e4, 5e5, 5e6].map(area_importance), [0, 5, 10, 20, 30]);
+    }
+
+    #[test]
+    fn open_spaces_and_station_categories() {
+        let tags = |list: &'static [(&'static str, &'static str)]| list.iter().copied();
+        let feld = address(tags(&[("name", "Tempelhofer Feld"), ("landuse", "recreation_ground"), ("wikidata", "Q1")]));
+        let feld = feld.unwrap().unwrap();
+        assert_eq!((feld.category.as_str(), feld.importance), ("landuse=recreation_ground", 40));
+        assert!(address(tags(&[("name", "Acker"), ("landuse", "farmland")])).is_none(), "only recreation grounds");
+        let station = |category: &str| {
+            let list =
+                [("name", "Berlin Hauptbahnhof"), ("railway", "station"), ("railway:station_category", category)];
+            address(list.iter().copied()).unwrap().unwrap().importance
+        };
+        assert_eq!(["1", "2", "3", "4", "x"].map(station), [30, 20, 10, 0, 0]);
+    }
+
+    #[test]
+    fn a_relation_and_its_own_way_are_one_named_place() {
+        let named =
+            |name: &str, category: &str| Address { name: name.into(), category: category.into(), ..Address::default() };
+        let mut relation = named("Tempelhofer Feld", "landuse=recreation_ground");
+        relation.importance = 40;
+        let mut way = named("Tempelhofer Feld", "landuse=recreation_ground");
+        (way.street, way.housenumber, way.postcode, way.importance) =
+            ("Tempelhofer Damm".into(), "1".into(), "12101".into(), 60);
+        assert!(absorb(&mut relation, &mut way));
+        assert_eq!(
+            (relation.street.as_str(), relation.housenumber.as_str(), relation.importance),
+            ("Tempelhofer Damm", "1", 60)
+        );
+        // Another name or another category: two named places.
+        assert!(!absorb(&mut relation, &mut named("Tempelhofer Feld Court", "landuse=recreation_ground")));
+        assert!(!absorb(&mut relation, &mut named("Tempelhofer Feld", "leisure=park")));
+        // The relation's own address stays.
+        let mut other = named("Tempelhofer Feld", "landuse=recreation_ground");
+        other.street = "Columbiadamm".into();
+        assert!(absorb(&mut relation, &mut other));
+        assert_eq!(relation.street, "Tempelhofer Damm");
     }
 
     #[test]
