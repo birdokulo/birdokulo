@@ -100,6 +100,8 @@ pub struct Gpu {
     /// Depth of the buildings as the light sees them, and the pass that draws it.
     shadow: wgpu::RenderPipeline,
     shadow_map: wgpu::TextureView,
+    /// The shadow map belongs to the [`crate::MapContext`] and is shared by its maps (not counted in `fixed_bytes`).
+    shadow_shared: bool,
     shadow_group: wgpu::BindGroup,
     globals: wgpu::Buffer,
     timer: Option<Timer>,
@@ -145,8 +147,34 @@ fn uniform_entry(binding: u32, dynamic: bool) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
+/// The shadow map: depth of the buildings as the light sees them, drawn anew at the start of every frame that has
+/// shadows, so maps drawn one after the other on one queue can share it ([`crate::MapContext`]).
+pub(crate) fn shadow_map(device: &wgpu::Device) -> wgpu::TextureView {
+    let side = SHADOW_SIZE.min(device.limits().max_texture_dimension_2d);
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("birdokulo-map shadow map"),
+            size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
 impl Gpu {
-    pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat, width: u32, height: u32) -> Gpu {
+    /// Pipelines, buffers and attachments for a map; the shadow map of a context, or (`None`) one of its own.
+    pub(crate) fn new(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        shared_shadow_map: Option<wgpu::TextureView>,
+    ) -> Gpu {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("birdokulo-map shaders"),
             source: wgpu::ShaderSource::Wgsl(include_str!("map.wgsl").into()),
@@ -238,19 +266,8 @@ impl Gpu {
                 },
             ],
         });
-        let side = SHADOW_SIZE.min(device.limits().max_texture_dimension_2d);
-        let shadow_map = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("birdokulo-map shadow map"),
-                size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let shadow_shared = shared_shadow_map.is_some();
+        let shadow_map = shared_shadow_map.unwrap_or_else(|| shadow_map(&device));
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("birdokulo-map shadow map"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -477,6 +494,7 @@ impl Gpu {
             text,
             shadow,
             shadow_map,
+            shadow_shared,
             shadow_group,
             globals,
             timer,
@@ -907,7 +925,8 @@ impl Gpu {
     pub fn fixed_bytes(&self) -> u64 {
         let (w, h) = (self.size.0 as u64, self.size.1 as u64);
         let texel = self.format.block_copy_size(None).unwrap_or(4) as u64;
-        let side = SHADOW_SIZE.min(self.device.limits().max_texture_dimension_2d) as u64;
+        let side =
+            if self.shadow_shared { 0 } else { SHADOW_SIZE.min(self.device.limits().max_texture_dimension_2d) as u64 };
         w * h * SAMPLE_COUNT as u64 * (texel + 4)
             + side * side * 4
             + (ATLAS_SIZE as u64).pow(2) * 4
