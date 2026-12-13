@@ -253,19 +253,47 @@ mod tests {
         }
         let reverse = birdokulo_core::Reverse { limit: 5, radius: 5000.0 };
         assert_eq!(disk.reverse(52.52, 13.4, &reverse), full.reverse(52.52, 13.4, &reverse));
-        // Renamed over while open, as docs/operation.md says to: the open file keeps the old data whole (Unix).
-        #[cfg(unix)]
-        {
-            let other = path.with_extension("new");
-            std::fs::write(&other, b"not an index").unwrap();
-            std::fs::rename(&other, &path).unwrap();
-            let hits = disk.search("Musterstraße 7-9", 5);
-            assert!(!hits.is_empty() && hits == full.search("Musterstraße 7-9", 5));
-            assert!(
-                load_with(&[&path], Memory::Disk).is_err(),
-                "now neither an index file nor the intermediate format"
-            );
-        }
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// A new index file renamed over one held open, as docs/operation.md says to change the data: the open one keeps
+    /// answering with the old data whole, and loading the path again gives the new – on Unix and on Windows (run there
+    /// by CI, job `windows`), where the file is opened so that it may be renamed over and `std::fs::rename` falls back to
+    /// POSIX semantics when the target is open.
+    #[test]
+    fn a_new_file_is_renamed_over_an_open_one() {
+        let (old, _) = read(&[FIXTURE]).unwrap();
+        let dir = std::env::temp_dir().join(format!("birdokulo-store-rename-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("data.birdokulo");
+        write(&old, &path).unwrap();
+        let (disk, _) = load_with(&[&path], Memory::Disk).unwrap();
+        let before = disk.search("Musterstraße 7-9", 5);
+        assert!(!before.is_empty());
+        // The new data: one more address, in a street of its own.
+        let mut new = old;
+        let record = birdokulo_core::Record {
+            source: "osm".into(),
+            street: "Neubaugasse".into(),
+            housenumber: "1".into(),
+            place: "Musterstadt".into(),
+            lon: 13.1,
+            lat: 52.1,
+            ..birdokulo_core::Record::default()
+        };
+        assert!(new.add(&record));
+        let part = dir.join("data.birdokulo.new");
+        write(&new, &part).unwrap();
+        std::fs::rename(&part, &path).expect("renamed over the file held open");
+        // The open file still answers with the old data, houses read from it included.
+        assert_eq!(disk.search("Musterstraße 7-9", 5), before);
+        assert!(disk.search("Neubaugasse 1, Musterstadt", 5).iter().all(|h| h.street != "Neubaugasse"));
+        // Loaded again – what a reload does –, the new.
+        let (reloaded, _) = load_with(&[&path], Memory::Disk).unwrap();
+        assert_eq!(reloaded.search("Neubaugasse 1, Musterstadt", 5)[0].street, "Neubaugasse");
+        let again = reloaded.search("Musterstraße 7-9", 5);
+        assert_eq!((again[0].label.as_str(), again[0].lat), (before[0].label.as_str(), before[0].lat));
+        drop((disk, reloaded));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
