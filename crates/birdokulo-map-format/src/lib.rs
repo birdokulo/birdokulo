@@ -14,6 +14,7 @@
 //! reach into a buffer around the tile; the client clips each tile to its square.
 
 pub mod archive;
+pub mod drape;
 
 use std::fmt;
 use std::ops::Range;
@@ -534,9 +535,20 @@ pub const SOURCE_INFO: [Source; 17] = [
     },
 ];
 
-/// A source by its id ([`OPENSTREETMAP`] or one of [`SOURCE_INFO`]).
+/// The sea from OpenStreetMap's coastline as processed by osmdata.openstreetmap.de (water polygons, `build
+/// --water`, 0.2.2): OpenStreetMap data, so the same licence and text; named in `meta.json` so that the file says
+/// where the sea came from. No tile flag: every tile names OpenStreetMap anyway.
+pub const OSM_WATER_POLYGONS: Source = Source {
+    bit: 0,
+    id: "osm-water-polygons",
+    licence: "ODbL-1.0",
+    url: "https://osmdata.openstreetmap.de/data/water-polygons.html",
+    text: "© OpenStreetMap contributors",
+};
+
+/// A source by its id ([`OPENSTREETMAP`], [`OSM_WATER_POLYGONS`] or one of [`SOURCE_INFO`]).
 pub fn source(id: &str) -> Option<&'static Source> {
-    std::iter::once(&OPENSTREETMAP).chain(SOURCE_INFO.iter()).find(|s| s.id == id)
+    [&OPENSTREETMAP, &OSM_WATER_POLYGONS].into_iter().chain(SOURCE_INFO.iter()).find(|s| s.id == id)
 }
 
 /// The terrain grid comes from the BKG's DGM200 (a client names it whenever it draws the tile).

@@ -14,7 +14,7 @@ use birdokulo_map_format::{Class, Icon};
 use rayon::prelude::*;
 
 use crate::geom::{P, point_in_ring, ring_area};
-use crate::osm::{assemble, merge_lines};
+use crate::osm::{Refs, assemble, merge_lines};
 
 /// The language of the names (`build --lang de`): `name:<lang>` where a feature has it, else `name`. Set once,
 /// before the passes; without it, `name`.
@@ -252,9 +252,9 @@ type Members = Vec<(i64, bool)>;
 #[derive(Debug, Default)]
 pub struct WayLabels {
     /// Named lines: (class, rank, min zoom), name, node ids.
-    lines: Vec<(LineSpec, Box<str>, Vec<i64>)>,
+    lines: Vec<(LineSpec, Box<str>, Refs)>,
     /// Named areas (closed ways): kind, name, node ids.
-    areas: Vec<(PointSpec, Box<str>, Vec<i64>)>,
+    areas: Vec<(PointSpec, Box<str>, Refs)>,
     /// Multipolygons with a label: kind, name, member ways (id, outer).
     pub multipolygons: Vec<(PointSpec, Box<str>, Members)>,
     /// House numbers on ways: two node ids about opposite on the outline, and the number (position not yet set;
@@ -270,13 +270,13 @@ impl WayLabels {
             self.numbers.push((refs[0], refs[refs.len() / 2], n));
         }
         if let Some((spec, text)) = ref_spec(tags) {
-            self.lines.push((spec, text.into(), refs.to_vec()));
+            self.lines.push((spec, text.into(), Refs::new(refs)));
         }
         let Some(name) = name(tags) else { return };
         if let Some(spec) = line_spec(tags) {
-            self.lines.push((spec, name.into(), refs.to_vec()));
+            self.lines.push((spec, name.into(), Refs::new(refs)));
         } else if closed && let Some(spec) = point_spec(tags) {
-            self.areas.push((spec, name.into(), refs.to_vec()));
+            self.areas.push((spec, name.into(), Refs::new(refs)));
         }
     }
 
@@ -304,8 +304,8 @@ impl WayLabels {
     pub fn node_ids(&self) -> impl Iterator<Item = i64> + '_ {
         self.lines
             .iter()
-            .flat_map(|(_, _, r)| r.iter().copied())
-            .chain(self.areas.iter().flat_map(|(_, _, r)| r.iter().copied()))
+            .flat_map(|(_, _, r)| r.iter())
+            .chain(self.areas.iter().flat_map(|(_, _, r)| r.iter()))
             .chain(self.numbers.iter().flat_map(|(a, b, _)| [*a, *b]))
     }
 
@@ -417,7 +417,7 @@ pub fn resolve(
     let areas: Vec<PointLabel> = ways
         .areas
         .par_iter()
-        .filter_map(|(spec, name, refs)| area_label(*spec, name, &[resolve(refs)?]))
+        .filter_map(|(spec, name, refs)| area_label(*spec, name, &[resolve(&refs.to_vec())?]))
         .chain(ways.multipolygons.par_iter().filter_map(|(spec, name, members)| {
             let outers: Vec<Vec<i64>> =
                 members.iter().filter(|(_, outer)| *outer).filter_map(|(id, _)| member(*id)).collect();
@@ -430,14 +430,14 @@ pub fn resolve(
         }))
         .collect();
     out.points.extend(areas);
-    let mut groups: HashMap<(LineSpec, Box<str>), Vec<Vec<i64>>> = HashMap::new();
+    let mut groups: HashMap<(LineSpec, Box<str>), Vec<Refs>> = HashMap::new();
     for (spec, name, refs) in ways.lines {
         groups.entry((spec, name)).or_default().push(refs);
     }
     out.lines = groups
         .into_par_iter()
         .flat_map_iter(|(((class, rank, min_zoom), name), ways)| {
-            merge_lines(ways)
+            merge_lines(ways.into_iter().map(|r| r.to_vec()).collect())
                 .into_iter()
                 .filter_map(|refs| resolve(&refs))
                 .map(|points| LineLabel { class, rank, min_zoom, points, name: name.clone() })

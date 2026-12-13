@@ -30,7 +30,10 @@ pub fn read(path: &Path, class: u8) -> Result<Vec<LineFeature>> {
     let min_zoom = birdokulo_map_format::line_min_zoom(class).unwrap_or(14);
     let mut lines = Vec::new();
     collect(&value, &mut lines, 0)?;
-    Ok(lines.into_iter().map(|points| LineFeature { class, min_zoom, max_zoom: u8::MAX, points }).collect())
+    Ok(lines
+        .into_iter()
+        .map(|points| LineFeature { class, min_zoom, max_zoom: u8::MAX, points: crate::geom::pack_all(&points) })
+        .collect())
 }
 
 fn collect(v: &Value, out: &mut Vec<Vec<P>>, depth: usize) -> Result<()> {

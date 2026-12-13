@@ -13,7 +13,7 @@ use birdokulo_map_format::{Class, PIPELINE, POWER_LINE, POWER_MINOR_LINE, line_m
 use osmpbf::{BlobDecode, BlobReader, Element, RelMemberType};
 use rayon::prelude::*;
 
-use crate::geom::{P, point_in_ring, ring_area};
+use crate::geom::{P, Packed, pack, point_in_ring, ring_area, unpack_all};
 use crate::labels::{self, Labels, NodeLabels, WayLabels};
 
 /// A line to draw.
@@ -25,7 +25,7 @@ pub struct LineFeature {
     pub min_zoom: u8,
     /// The highest (context extracts stop early).
     pub max_zoom: u8,
-    pub points: Vec<P>,
+    pub points: Vec<Packed>,
 }
 
 /// A polygon to fill: outer ring first, then its holes.
@@ -34,12 +34,15 @@ pub struct AreaFeature {
     pub class: Class,
     pub min_zoom: u8,
     pub max_zoom: u8,
-    pub rings: Vec<Vec<P>>,
+    pub rings: Vec<Vec<Packed>>,
+    /// Drawn however small its outer ring is at a zoom level: the sea from water polygons comes in cells of 1°,
+    /// which would vanish at low levels one by one.
+    pub keep_small: bool,
 }
 
 impl AreaFeature {
-    pub fn new(class: Class, rings: Vec<Vec<P>>) -> AreaFeature {
-        AreaFeature { class, min_zoom: class.min_zoom(), max_zoom: class.max_zoom(), rings }
+    pub fn new(class: Class, rings: Vec<Vec<Packed>>) -> AreaFeature {
+        AreaFeature { class, min_zoom: class.min_zoom(), max_zoom: class.max_zoom(), rings, keep_small: false }
     }
 }
 
@@ -225,8 +228,8 @@ type Members = Vec<(i64, bool)>;
 
 #[derive(Debug, Default)]
 struct Pass1 {
-    /// Tagged ways: id, class (a fill class when an area), is area, minimum zoom, node ids.
-    ways: Vec<(i64, u8, bool, u8, Vec<i64>)>,
+    /// Tagged ways: id, class (a fill class when an area), is area, minimum zoom, node ids (compact).
+    ways: Vec<(i64, u8, bool, u8, Refs)>,
     /// Multipolygon relations: id, class, (way id, is outer).
     multipolygons: Vec<(i64, Class, Members)>,
     /// Administrative boundaries: way id, class.
@@ -298,7 +301,7 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
                             && let Some(class) = area_class(&tags)
                         {
                             if keep(class as u8) {
-                                out.ways.push((way.id(), class as u8, true, class.min_zoom(), refs));
+                                out.ways.push((way.id(), class as u8, true, class.min_zoom(), Refs::new(&refs)));
                             }
                         } else if let Some(class) = line_class(&tags, opts.utilities)
                             && keep(class)
@@ -306,7 +309,7 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
                             let link = tags.get("highway").is_some_and(|h| h.ends_with("_link"));
                             let zoom = line_min_zoom(class).unwrap_or(14);
                             let min_zoom = if link { zoom.max(11) } else { zoom };
-                            out.ways.push((way.id(), class, false, min_zoom, refs));
+                            out.ways.push((way.id(), class, false, min_zoom, Refs::new(&refs)));
                         }
                     }
                     Element::Relation(rel) => {
@@ -412,12 +415,13 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
     let mut ids: Vec<i64> = pass1
         .ways
         .iter()
-        .flat_map(|(_, _, _, _, refs)| refs.iter().copied())
+        .flat_map(|(_, _, _, _, refs)| refs.iter())
         .chain(members.iter().flat_map(|(_, _, refs)| refs.iter().copied()))
         .chain(pass1.labels.node_ids())
         .collect();
     ids.par_sort_unstable();
     ids.dedup();
+    ids.shrink_to_fit();
     // Positions as fixed-point world coordinates (2³² across the world, about 1 cm), written in place from the
     // parallel blocks: no list of (index, position) pairs in between, half the memory of f64 pairs.
     let coords: Vec<AtomicU64> = (0..ids.len()).map(|_| AtomicU64::new(MISSING)).collect();
@@ -483,11 +487,10 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
     // Resolve geometry.
     let t = Instant::now();
     let mut data_ids = None;
-    let resolve = |refs: &[i64]| -> Option<Vec<P>> {
-        refs.iter()
-            .map(|id| ids.binary_search(id).ok().map(|i| coords[i]).filter(|c| *c != MISSING).map(unpack))
-            .collect()
+    let resolve_packed = |refs: &[i64]| -> Option<Vec<Packed>> {
+        refs.iter().map(|id| ids.binary_search(id).ok().map(|i| coords[i]).filter(|c| *c != MISSING)).collect()
     };
+    let resolve = |refs: &[i64]| -> Option<Vec<P>> { resolve_packed(refs).map(|p| unpack_all(&p)) };
     let max_zoom = |class_max: u8| context_zoom.map_or(class_max, |z| z.min(class_max));
     if opts.keep_ids {
         let mut kept = Ids {
@@ -502,19 +505,19 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
         data_ids = Some(kept);
     }
     let mut data = Data { places, ids: data_ids, ..Data::default() };
-    let mut lines: Vec<(u8, u8, Vec<i64>)> = Vec::new();
+    let mut lines: Vec<(u8, u8, Refs)> = Vec::new();
     // Taken, not cloned: the node lists of all ways are one of the largest blocks.
     for (id, class, is_area, min_zoom, refs) in std::mem::take(&mut pass1.ways) {
         if is_area {
             let class = Class::from_u8(class).expect("a fill class");
-            if let Some(points) = resolve(&refs) {
+            if let Some(points) = resolve_packed(&refs.to_vec()) {
                 let mut area = AreaFeature::new(class, vec![points]);
                 area.max_zoom = max_zoom(area.max_zoom);
                 data.areas.push(area);
             }
         } else {
             if class == Class::Coastline as u8
-                && let Some(points) = resolve(&refs)
+                && let Some(points) = resolve(&refs.to_vec())
             {
                 data.coast.push((id, points));
             }
@@ -537,22 +540,22 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
         if let Some((false, refs)) = member_refs.get(id)
             && (context.is_none() || context_class(*class as u8))
         {
-            lines.push((*class as u8, class.min_zoom(), (*refs).clone()));
+            lines.push((*class as u8, class.min_zoom(), Refs::new(refs)));
         }
     }
     // Join lines of the same class and minimum zoom that share an end node: fewer, longer lines simplify better
     // and need fewer vertices (OSM splits roads at every bridge, speed limit or lane change).
     let before = lines.len();
-    let mut groups: HashMap<(u8, u8), Vec<Vec<i64>>> = HashMap::new();
+    let mut groups: HashMap<(u8, u8), Vec<Refs>> = HashMap::new();
     for (class, min_zoom, refs) in lines {
         groups.entry((class, min_zoom)).or_default().push(refs);
     }
     let merged: Vec<LineFeature> = groups
         .into_par_iter()
         .flat_map_iter(|((class, min_zoom), ways)| {
-            merge_lines(ways)
+            merge_lines(ways.into_iter().map(|r| r.to_vec()).collect())
                 .into_iter()
-                .filter_map(|refs| resolve(&refs))
+                .filter_map(|refs| resolve_packed(&refs))
                 .map(move |points| LineFeature { class, min_zoom, max_zoom: max_zoom(u8::MAX), points })
                 .collect::<Vec<_>>()
         })
@@ -572,6 +575,7 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
             };
             let outers: Vec<Vec<P>> = assemble(ways(true)).iter().filter_map(|r| resolve(r)).collect();
             let inners: Vec<Vec<P>> = assemble(ways(false)).iter().filter_map(|r| resolve(r)).collect();
+            let pack_ring = |r: Vec<P>| -> Vec<Packed> { r.iter().map(|p| pack(*p)).collect() };
             let mut polygons: Vec<Vec<Vec<P>>> = outers.into_iter().map(|o| vec![o]).collect();
             // Smallest outers first, so a hole goes to the smallest outer that contains it.
             polygons.sort_by(|a, b| ring_area(&a[0]).abs().total_cmp(&ring_area(&b[0]).abs()));
@@ -582,8 +586,8 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
             }
             polygons
                 .into_iter()
-                .map(|rings| {
-                    let mut area = AreaFeature::new(*class, rings);
+                .map(|rings: Vec<Vec<P>>| {
+                    let mut area = AreaFeature::new(*class, rings.into_iter().map(pack_ring).collect());
                     area.max_zoom = max_zoom(area.max_zoom);
                     area
                 })
@@ -601,19 +605,57 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
     Ok(data)
 }
 
+/// Node ids of a way, compact: zig-zag varints of the differences between neighbours (consecutive nodes of a way
+/// mostly have close ids: about 3 bytes each instead of 8).
+#[derive(Debug, Default)]
+pub struct Refs(Box<[u8]>);
+
+impl Refs {
+    pub fn new(ids: &[i64]) -> Refs {
+        let mut out = Vec::with_capacity(ids.len() * 3);
+        let mut last = 0i64;
+        for id in ids {
+            let d = id.wrapping_sub(last);
+            let mut z = ((d << 1) ^ (d >> 63)) as u64;
+            while z >= 0x80 {
+                out.push((z as u8) | 0x80);
+                z >>= 7;
+            }
+            out.push(z as u8);
+            last = *id;
+        }
+        Refs(out.into_boxed_slice())
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = i64> + '_ {
+        let mut at = 0;
+        let mut last = 0i64;
+        std::iter::from_fn(move || {
+            if at >= self.0.len() {
+                return None;
+            }
+            let (mut z, mut shift) = (0u64, 0);
+            while at < self.0.len() {
+                let b = self.0[at];
+                at += 1;
+                z |= ((b & 0x7f) as u64) << shift;
+                shift += 7;
+                if b < 0x80 || shift >= 64 {
+                    break;
+                }
+            }
+            last = last.wrapping_add(((z >> 1) as i64) ^ -((z & 1) as i64));
+            Some(last)
+        })
+    }
+
+    pub fn to_vec(&self) -> Vec<i64> {
+        self.iter().collect()
+    }
+}
+
 /// A node position not (yet) found.
 const MISSING: u64 = u64::MAX;
-const FIXED: f64 = 4_294_967_296.0;
-
-/// World coordinates as two 32-bit fixed-point numbers (the largest value is left for [`MISSING`]).
-fn pack(p: P) -> u64 {
-    let f = |v: f64| (v * FIXED).clamp(0.0, FIXED - 2.0) as u64;
-    f(p[0]) << 32 | f(p[1])
-}
-
-fn unpack(c: u64) -> P {
-    [(c >> 32) as f64 / FIXED, (c & 0xffff_ffff) as f64 / FIXED]
-}
 
 /// Joins ways (node id lists) that share an end node into longer lines, greedily.
 pub(crate) fn merge_lines(mut ways: Vec<Vec<i64>>) -> Vec<Vec<i64>> {
@@ -734,9 +776,17 @@ mod tests {
     }
 
     #[test]
+    fn compact_refs() {
+        let ids = vec![1, 2, 3, 1_000_000_000_000, 5, -7, i64::MAX, i64::MIN, 0];
+        assert_eq!(Refs::new(&ids).to_vec(), ids);
+        assert!(Refs::new(&[]).to_vec().is_empty());
+        assert_eq!(Refs::new(&[100, 101, 102, 99]).0.len(), 2 + 3);
+    }
+
+    #[test]
     fn fixed_point_positions() {
         let (x, y) = lon_lat_to_world(13.4, 52.52);
-        let p = unpack(pack([x, y]));
+        let p = crate::geom::unpack(pack([x, y]));
         assert!((p[0] - x).abs() < 1e-9 && (p[1] - y).abs() < 1e-9);
         assert_ne!(pack([1.0, 1.0]), MISSING);
     }
