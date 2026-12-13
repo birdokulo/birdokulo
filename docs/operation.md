@@ -99,15 +99,23 @@ mv de.birdokulo.new /var/lib/birdokulo/de.birdokulo    # on the same file system
 systemctl reload birdokulo                             # with ExecReload=/bin/kill -HUP $MAINPID in the unit
 ```
 
-**Memory is doubled for a moment:** while the new file is read, the old one is still in memory, and queries that
-started on the old data hold it until they end. Measured 2026-12-12 with Germany (from the index without named places,
-1.0 GB, to the one with them, 1.17 GB): 1.0 GB resident before, 2.2 GB at the peak, 1.2 GB after; the reload took
-1.2 s, and 36 queries sent meanwhile were all answered. Leave that room under `MemoryMax` – the 3G below is just
-enough for Germany; raise it if the server has grown with many threads (§ *Memory*). Without it – a memory map of the index file would let the operating system share the
-pages instead – birdokulo would need `unsafe` code in `birdokulo-store`, which the workspace forbids: **OPEN**, a
-decision for the maintainer ([spec § 11](spec.md#11-open)).
+**Rename, never overwrite in place.** Since 0.2.2 the server keeps its index files open and reads a street's houses
+from them when a search needs them (`--memory disk`, the default; § *Memory*). A file moved over the old one is a new
+file: on Unix the server keeps reading the old one through the handle it holds – the old data stays whole until the
+reload swaps it, and its disk space is freed when the server lets go of it. A file written over in place (`cp new
+de.birdokulo`, a download into the same name) changes under the running server: answers would lose house numbers or
+get wrong ones until the reload – never a crash, every house is checked as it is read, but wrong answers. `birdokulo
+index` itself writes beside its target and renames. On Windows the server opens files so that they may be renamed and
+deleted while open, but whether moving a file over one held open works there is **OPEN** (not tried); with
+`--memory full` the file is read whole and closed, so it can be replaced freely.
 
-**With a pause**, where the memory does not allow twice the index:
+**Memory during a reload:** while the new file is read, the old data still answers, and queries that started on it
+hold it until they end – so both are held for a moment, but with `--memory disk` only what each keeps in memory, not
+the houses. Measured 2026-12-13 with Germany (1.17 GB file, the same file reloaded; [spec § 9](spec.md#9-operation)):
+353 MB resident before, 660 MB at the peak, 0.34–0.41 s; with `--memory full` 1,245 MB before and 2,440 MB at the
+peak, as in 0.2.1. No query sent meanwhile failed.
+
+**With a pause**, if you prefer – or with `--memory full` where the memory does not allow twice the index:
 
 1. stop the server;
 2. move the new file over the old one;
@@ -126,11 +134,22 @@ Behind a reverse proxy, requests in that half second get an error from the proxy
 
 ## Memory
 
-Germany (22.3 million addresses): 0.95 GB after the start – the index file is read whole –, under 1.7 GB with
-4 threads after some thousand queries ([spec § 9](spec.md#9-operation) explains why it grows). With the named places
-(0.2.1, 1.17 GB file): 1.2 GB after the start, between 1.6 and 1.9 GB over a million mixed queries on 4 threads, with
-no trend – measured at 10,000, 100,000 and every 100,000 up to 1,000,000 (2026-12-12). The minimum is a VM
-with 2 vCPU and 4 GB. Fewer threads hold less: each keeps its own cache of typing-error automata. Building index
+`--memory` says how index files are held (0.2.2):
+
+- **`disk`** (default): all of a file but its houses is read into memory – strings, streets, key maps and lists, named
+  places –, and a street's houses are read from the file when a search needs them, one read per street. The operating
+  system's page cache keeps what was read: shared with other processes, given back when memory is short, and not
+  counted as the server's own. Germany (1.17 GB file): **287 MB after the start**, 0.35–0.57 s to the first answer;
+  0.8–1.2 GB after some thousand queries. Answers within a few tenths of a millisecond of `full`
+  ([spec § 9](spec.md#9-operation), 2026-12-13).
+- **`full`**: each file is read into memory whole and closed, as up to 0.2.1. Germany: 1.18 GB after the start,
+  1.6–2.1 GB after some thousand queries; between 1.6 and 1.9 GB over a million mixed queries on 4 threads, with no
+  trend (2026-12-12). For a disk too slow for random reads (network storage; OPEN: measured only on an SSD), or where a
+  file must be replaceable in place.
+
+The server grows beyond what it holds of the files with its first queries, then stays: each thread keeps its own cache
+of typing-error automata, and the allocator keeps what a query that looks at many streets allocated
+([spec § 9](spec.md#9-operation)). Fewer threads hold less. The minimum is a VM with 2 vCPU and 4 GB. Building index
 files needs far more memory; they come built ([getting the data](data.md)).
 
 ## Logs
@@ -160,8 +179,9 @@ podman run -d --name birdokulo --read-only -p 127.0.0.1:8080:8080 \
   above) and put the reverse proxy in front ("For others" above).
 - **Health:** the image has no shell, so no `HEALTHCHECK`; let the orchestrator ask `GET /api/v1/health` (it answers
   once the data is loaded), e.g. a Kubernetes `readinessProbe` with `httpGet` on path `/api/v1/health`, port 8080.
-- **Memory** as above: the index is read whole (Germany: 0.95 GB after the start); set the limit to 3 GB as in the
-  systemd unit.
+- **Memory** as above (Germany: 0.29 GB after the start with the default `--memory disk`, 1.2 GB with `full`); a
+  limit of 3 GB as in the systemd unit leaves room. The page cache that holds the houses is not the container's own
+  memory, but under cgroup v2 it counts towards its limit and is reclaimed when the limit is reached.
 - **Several files:** `… ghcr.io/birdokulo/birdokulo:<version> serve --listen 0.0.0.0:8080 --data /data/be.birdokulo
   --data /data/osm-de.birdokulo`.
 - **New data:** replace the file on the host (beside it, then rename) and send the container SIGHUP (`podman kill

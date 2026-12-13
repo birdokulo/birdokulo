@@ -74,12 +74,17 @@ fn sighup_loads_the_data_again() {
     std::fs::rename(dir.join("new.birdokulo"), &served).unwrap();
     hangup(server.id());
     until(&address, "2026-12-02");
-    // A damaged file: the old data stays, and stderr says why.
-    std::fs::write(&served, b"not an index").unwrap();
+    // A damaged file, moved over the old one: the old data stays – its houses too, read from the file still open –
+    // and stderr says why.
+    std::fs::write(dir.join("damaged.birdokulo"), b"not an index").unwrap();
+    std::fs::rename(dir.join("damaged.birdokulo"), &served).unwrap();
     hangup(server.id());
     std::thread::sleep(Duration::from_millis(500));
     assert!(get(&address, "/api/v1/data").contains("2026-12-02"));
     assert!(get(&address, "/api/v1/search?q=Musterstadt").contains("Musterstadt"));
+    assert!(
+        get(&address, "/api/v1/search?q=Musterstra%C3%9Fe%207%2C%20Musterstadt").contains(r#""housenumbers":["7"]"#)
+    );
     server.kill().unwrap();
     let mut errors = String::new();
     server.stderr.take().unwrap().read_to_string(&mut errors).unwrap();

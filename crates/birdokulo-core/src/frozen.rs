@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The index file (spec § 7.2): an [`Index`] written once and read in place – no parsing, no building when a server
 //! starts. Keys are in finite-state transducers (`fst`), everything else in fixed-size records; all numbers little
-//! endian. [`Frozen`] reads any bytes – a file read into memory, or a memory map – and checks all of them once when
-//! it opens them, so that a search never reads outside them.
+//! endian. [`Frozen`] reads the file read into memory whole, or ([`Frozen::on_disk`]) all of it but the houses, which
+//! it reads from the file when a street's are needed – positional reads, no memory map, no `unsafe`. It checks what
+//! it holds once when it opens the file, and a house when it reads it, so that a search never reads outside them.
 //!
 //! Layout 3: the magic `BIRDO` 0 0 3, then a header of [`FIELDS`] u64 (offsets and counts of the sections), then the
 //! sections: strings (UTF-8, referenced as offset and length), streets ([`STREET`] bytes each), houses ([`HOUSE`]
@@ -85,6 +86,9 @@ pub enum FrozenError {
     /// A section or reference lies outside the file, or is not what it should be.
     #[error("the index file is damaged: {0}")]
     Damaged(&'static str),
+    /// The file could not be read ([`Frozen::on_disk`]).
+    #[error("the index file could not be read: {0}")]
+    Read(String),
 }
 
 struct Writer {
@@ -255,61 +259,161 @@ fn from_e7(data: &[u8], at: usize) -> f64 {
     f64::from(i32::from_le_bytes(bytes(data, at))) / 1e7
 }
 
-/// An index file, read in place.
+/// The size of a section's items in bytes: records, string references, list entries; 1 for bytes.
+fn item_size(field: usize) -> usize {
+    match field {
+        STREETS => STREET,
+        HOUSES => HOUSE,
+        LISTS | NAME_LISTS => 4,
+        POSTCODES | SOURCES | CATEGORIES => 8,
+        NAMES => NAME,
+        LOCALITIES => LOCALITY,
+        _ => 1,
+    }
+}
+
+/// Checks a key map: every key's list lies within the `lists` entries. Walking all of it also shows that a search
+/// through it never leaves its bytes.
+fn check_map(bytes: &[u8], lists: u64) -> Result<(), FrozenError> {
+    let map = Map::new(bytes).map_err(|_| FrozenError::Damaged("a key map"))?;
+    let mut stream = map.stream();
+    while let Some((_, value)) = stream.next() {
+        if (value >> 32) + (value & 0xffff_ffff) > lists {
+            return Err(FrozenError::Damaged("a key's list"));
+        }
+    }
+    Ok(())
+}
+
+/// Reads an index file at a position, without a cursor: how a [`Frozen`] opened with [`Frozen::on_disk`] reads the
+/// sections it leaves in the file. The store implements it with positional reads, which are safe to call from several
+/// threads at once – no memory map, no `unsafe` (spec § 7.2).
+pub trait ReadAt: Send + Sync {
+    /// Fills `out` with the bytes from `at` on; an error if the file has fewer.
+    fn read_exact_at(&self, out: &mut [u8], at: u64) -> std::io::Result<()>;
+}
+
+/// The sections [`Frozen::on_disk`] leaves in the file and reads when they are needed: the houses, 892 of the 1,174 MB
+/// of Germany (layout 3) – a search reads the houses of a few streets, each in one read. Everything else – strings,
+/// streets, key maps and lists, named places – stays in memory: the key maps are searched by automata, the named
+/// places looked at by the thousand in one query (spec § 9, 2026-12-13).
+const ON_DISK: [usize; 1] = [HOUSES];
+
+/// An index file, read in place: whole in memory ([`Frozen::open`]), or all but its houses, which are read from the
+/// file when a street's are needed ([`Frozen::on_disk`]).
 pub struct Frozen<B> {
+    /// The bytes in memory: the whole file, or the file without the sections in `gaps`.
     data: B,
     header: [u64; FIELDS],
+    /// The length of the file.
+    len: u64,
+    /// Where the sections not in `data` are read from; none when the file is in memory whole.
+    file: Option<Box<dyn ReadAt>>,
+    /// The sections left in the file, as offset and length in it, in file order.
+    gaps: Vec<(u64, u64)>,
 }
 
 impl<B> std::fmt::Debug for Frozen<B> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Frozen").field("streets", &self.header[STREETS + 1]).finish_non_exhaustive()
+        f.debug_struct("Frozen")
+            .field("streets", &self.header[STREETS + 1])
+            .field("on_disk", &self.gaps)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The header fields of an index file's first bytes.
+fn header(head: &[u8]) -> Result<[u64; FIELDS], FrozenError> {
+    if !is_magic(head) || head.len() < MAGIC.len() + FIELDS * 8 {
+        return Err(FrozenError::Magic);
+    }
+    let mut header = [0u64; FIELDS];
+    for (i, field) in header.iter_mut().enumerate() {
+        *field = u64::from_le_bytes(bytes(head, MAGIC.len() + i * 8));
+    }
+    Ok(header)
+}
+
+/// Where a section lies in the file: offset and length in bytes, if it lies after the header and within `len`.
+fn span(header: &[u64; FIELDS], field: usize, len: u64) -> Result<(u64, u64), FrozenError> {
+    let size = header[field + 1].checked_mul(item_size(field) as u64).ok_or(FrozenError::Damaged("size"))?;
+    match header[field].checked_add(size) {
+        Some(end) if header[field] >= (MAGIC.len() + FIELDS * 8) as u64 && end <= len => Ok((header[field], size)),
+        _ => Err(FrozenError::Damaged("a section lies outside the file")),
     }
 }
 
 impl<B: AsRef<[u8]>> Frozen<B> {
-    /// Opens an index file and checks every section, reference and list in it.
+    /// Opens an index file in memory and checks every section, reference and list in it.
     pub fn open(data: B) -> Result<Self, FrozenError> {
-        let bytes = data.as_ref();
-        if !is_magic(bytes) || bytes.len() < MAGIC.len() + FIELDS * 8 {
-            return Err(FrozenError::Magic);
-        }
-        let mut header = [0u64; FIELDS];
-        for (i, field) in header.iter_mut().enumerate() {
-            *field = u64::from_le_bytes(self::bytes(bytes, MAGIC.len() + i * 8));
-        }
-        let frozen = Frozen { data, header };
+        let header = header(data.as_ref())?;
+        let len = data.as_ref().len() as u64;
+        let frozen = Frozen { data, header, len, file: None, gaps: Vec::new() };
         frozen.check()?;
         Ok(frozen)
     }
+}
 
-    fn check(&self) -> Result<(), FrozenError> {
-        let data = self.data.as_ref();
-        let h = &self.header;
-        let header = (MAGIC.len() + FIELDS * 8) as u64;
-        let span = |field: usize, size: usize| -> Result<(), FrozenError> {
-            let end = h[field].checked_add(h[field + 1].checked_mul(size as u64).ok_or(FrozenError::Damaged("size"))?);
-            match end {
-                Some(end) if h[field] >= header && end <= data.len() as u64 => Ok(()),
-                _ => Err(FrozenError::Damaged("a section lies outside the file")),
-            }
-        };
-        span(STRINGS, 1)?;
-        span(STREETS, STREET)?;
-        span(HOUSES, HOUSE)?;
-        span(LISTS, 4)?;
-        for map in [KEYS, PLACES, POSTCODES_MAP] {
-            span(map, 1)?;
+impl Frozen<Vec<u8>> {
+    /// Opens an index file of `len` bytes on disk: reads all of it into memory but the houses ([`ON_DISK`]), which are
+    /// read from `file` when a street's are needed. It checks what it reads as [`Frozen::open`] does; a house is
+    /// checked when it is read, and one that is damaged – or a file that changed under it – reads as no house or an
+    /// empty text, never outside the file. So the file must not be changed in place while it is open: a new one is
+    /// renamed over it (docs/operation.md).
+    pub fn on_disk(file: Box<dyn ReadAt>, len: u64) -> Result<Self, FrozenError> {
+        let read = |e: std::io::Error| FrozenError::Read(e.to_string());
+        let mut head = vec![0u8; MAGIC.len() + FIELDS * 8];
+        if len < head.len() as u64 {
+            return Err(FrozenError::Magic);
         }
-        span(POSTCODES, 8)?;
-        span(SOURCES, 8)?;
-        span(META, 1)?;
-        span(NAMES, NAME)?;
-        span(NAME_LISTS, 4)?;
-        span(CATEGORIES, 8)?;
-        span(LOCALITIES, LOCALITY)?;
-        for map in [CELLS, NAME_KEYS] {
-            span(map, 1)?;
+        file.read_exact_at(&mut head, 0).map_err(read)?;
+        let header = header(&head)?;
+        let mut gaps = ON_DISK.iter().map(|&field| span(&header, field, len)).collect::<Result<Vec<_>, _>>()?;
+        gaps.sort_unstable();
+        if gaps.windows(2).any(|w| w[0].0 + w[0].1 > w[1].0) {
+            return Err(FrozenError::Damaged("sections overlap"));
+        }
+        let kept = len - gaps.iter().map(|(_, n)| n).sum::<u64>();
+        let mut data = vec![0u8; usize::try_from(kept).map_err(|_| FrozenError::Damaged("size"))?];
+        let (mut from, mut to) = (0u64, 0usize);
+        for (at, n) in gaps.iter().copied().chain([(len, 0)]) {
+            let part = (at - from) as usize;
+            file.read_exact_at(&mut data[to..to + part], from).map_err(read)?;
+            to += part;
+            from = at + n;
+        }
+        let frozen = Frozen { data, header, len, file: Some(file), gaps };
+        frozen.check()?;
+        Ok(frozen)
+    }
+}
+
+impl<B: AsRef<[u8]>> Frozen<B> {
+    fn check(&self) -> Result<(), FrozenError> {
+        let h = &self.header;
+        for field in [
+            STRINGS,
+            STREETS,
+            HOUSES,
+            LISTS,
+            KEYS,
+            PLACES,
+            POSTCODES_MAP,
+            POSTCODES,
+            SOURCES,
+            META,
+            NAMES,
+            NAME_LISTS,
+            CATEGORIES,
+            LOCALITIES,
+            CELLS,
+            NAME_KEYS,
+        ] {
+            let (at, n) = span(h, field, self.len)?;
+            // A section in memory must not reach into one left in the file.
+            if !self.left_in_file(field) && self.gaps.iter().any(|&(g, m)| at < g + m && at + n > g) {
+                return Err(FrozenError::Damaged("sections overlap"));
+            }
         }
         if std::str::from_utf8(self.section(META)).is_err() {
             return Err(FrozenError::Damaged("what the file says about its data"));
@@ -317,52 +421,69 @@ impl<B: AsRef<[u8]>> Frozen<B> {
         if h[SOURCES + 1] > 32 {
             return Err(FrozenError::Damaged("more than 32 sources"));
         }
-        let text = |at: usize| -> Result<(), FrozenError> {
-            let (start, len) = (u32_at(data, at) as u64, u32_at(data, at + 4) as u64);
-            let strings = self.section(STRINGS);
-            let slice = strings.get(start as usize..(start + len) as usize);
-            match slice.map(std::str::from_utf8) {
+        // The key maps are walked key by key, each on a thread of its own beside the records: for Germany the names'
+        // map alone takes 0.6 s, all of it one after another 1 s (2026-12-13).
+        let (lists, name_lists) = (h[LISTS + 1], h[NAME_LISTS + 1]);
+        let maps = [(KEYS, lists), (PLACES, lists), (POSTCODES_MAP, lists), (CELLS, lists), (NAME_KEYS, name_lists)]
+            .map(|(map, lists)| (self.section(map), lists));
+        std::thread::scope(|scope| {
+            let maps = maps.map(|(bytes, lists)| scope.spawn(move || check_map(bytes, lists)));
+            let records = self.check_records();
+            for map in maps {
+                map.join().unwrap_or(Err(FrozenError::Damaged("a key map")))?;
+            }
+            records
+        })
+    }
+
+    /// Checks the records, string references and lists, all but the houses left in the file.
+    fn check_records(&self) -> Result<(), FrozenError> {
+        let h = &self.header;
+        let strings = self.section(STRINGS);
+        let text = |record: &[u8], at: usize| -> Result<(), FrozenError> {
+            let (start, len) = (u32_at(record, at) as usize, u32_at(record, at + 4) as usize);
+            match strings.get(start..start + len).map(std::str::from_utf8) {
                 Some(Ok(_)) => Ok(()),
                 _ => Err(FrozenError::Damaged("a string")),
             }
         };
         let (streets, houses) = (h[STREETS + 1] as usize, h[HOUSES + 1] as usize);
-        let texts = STREET_TEXTS;
-        for i in 0..streets {
-            let at = h[STREETS] as usize + i * STREET;
-            for field in 0..texts {
-                text(at + field * 8)?;
+        for street in self.section(STREETS).as_chunks::<STREET>().0.iter() {
+            for field in 0..STREET_TEXTS {
+                text(street, field * 8)?;
             }
-            let (first, count) = (u32_at(data, at + texts * 8) as usize, u32_at(data, at + texts * 8 + 4) as usize);
+            let numbers = STREET_TEXTS * 8;
+            let (first, count) = (u32_at(street, numbers) as usize, u32_at(street, numbers + 4) as usize);
             if first + count > houses {
                 return Err(FrozenError::Damaged("a street's houses"));
             }
         }
-        for i in 0..houses {
-            let at = h[HOUSES] as usize + i * HOUSE;
-            text(at + 4)?;
-            if u64::from(u32_at(data, at + 12)) >= h[POSTCODES + 1] {
-                return Err(FrozenError::Damaged("a house's postcode"));
+        // Houses left in the file are checked when they are read.
+        if !self.left_in_file(HOUSES) {
+            for house in self.section(HOUSES).as_chunks::<HOUSE>().0.iter() {
+                text(house, 4)?;
+                if u64::from(u32_at(house, 12)) >= h[POSTCODES + 1] {
+                    return Err(FrozenError::Damaged("a house's postcode"));
+                }
             }
         }
         for table in [POSTCODES, SOURCES, CATEGORIES] {
-            for i in 0..h[table + 1] as usize {
-                text(h[table] as usize + i * 8)?;
+            for reference in self.section(table).as_chunks::<8>().0.iter() {
+                text(reference, 0)?;
             }
         }
         let localities = h[LOCALITIES + 1] as usize;
-        for i in 0..localities {
+        for locality in self.section(LOCALITIES).as_chunks::<LOCALITY>().0.iter() {
             for field in 0..6 {
-                text(h[LOCALITIES] as usize + i * LOCALITY + field * 8)?;
+                text(locality, field * 8)?;
             }
         }
         let names = h[NAMES + 1] as usize;
-        for i in 0..names {
-            let at = h[NAMES] as usize + i * NAME;
+        for named in self.section(NAMES).as_chunks::<NAME>().0.iter() {
             for field in 0..3 {
-                text(at + field * 8)?;
+                text(named, field * 8)?;
             }
-            let (category, postcode, locality) = (u32_at(data, at + 24), u32_at(data, at + 28), u32_at(data, at + 32));
+            let (category, postcode, locality) = (u32_at(named, 24), u32_at(named, 28), u32_at(named, 32));
             if u64::from(category) >= h[CATEGORIES + 1]
                 || u64::from(postcode) >= h[POSTCODES + 1]
                 || locality as usize >= localities
@@ -370,44 +491,48 @@ impl<B: AsRef<[u8]>> Frozen<B> {
                 return Err(FrozenError::Damaged("a named place"));
             }
         }
-        let name_lists = h[NAME_LISTS + 1];
-        for i in 0..name_lists as usize {
-            if u32_at(data, h[NAME_LISTS] as usize + i * 4) as usize >= names {
-                return Err(FrozenError::Damaged("a list of named places"));
-            }
+        if self.section(NAME_LISTS).as_chunks::<4>().0.iter().any(|id| u32_at(id, 0) as usize >= names) {
+            return Err(FrozenError::Damaged("a list of named places"));
         }
-        let lists = h[LISTS + 1];
-        for i in 0..lists as usize {
-            if u32_at(data, h[LISTS] as usize + i * 4) as usize >= streets {
-                return Err(FrozenError::Damaged("a list"));
-            }
-        }
-        for (map, lists) in
-            [(KEYS, lists), (PLACES, lists), (POSTCODES_MAP, lists), (CELLS, lists), (NAME_KEYS, name_lists)]
-        {
-            let map = Map::new(self.section(map)).map_err(|_| FrozenError::Damaged("a key map"))?;
-            let mut stream = map.stream();
-            while let Some((_, value)) = stream.next() {
-                if (value >> 32) + (value & 0xffff_ffff) > lists {
-                    return Err(FrozenError::Damaged("a key's list"));
-                }
-            }
+        if self.section(LISTS).as_chunks::<4>().0.iter().any(|id| u32_at(id, 0) as usize >= streets) {
+            return Err(FrozenError::Damaged("a list"));
         }
         Ok(())
     }
 
+    /// Whether a section is left in the file, read when needed.
+    fn left_in_file(&self, field: usize) -> bool {
+        self.file.is_some() && ON_DISK.contains(&field)
+    }
+
+    /// A section in memory; checked when the file was opened.
     fn section(&self, field: usize) -> &[u8] {
-        let (at, count) = (self.header[field] as usize, self.header[field + 1] as usize);
-        let size = match field {
-            STREETS => STREET,
-            HOUSES => HOUSE,
-            LISTS | NAME_LISTS => 4,
-            POSTCODES | SOURCES | CATEGORIES => 8,
-            NAMES => NAME,
-            LOCALITIES => LOCALITY,
-            _ => 1,
-        };
-        &self.data.as_ref()[at..at + count * size]
+        debug_assert!(!self.left_in_file(field), "a section left in the file");
+        let at = self.header[field];
+        // Its place in memory: its offset in the file less the sections before it that are left in the file.
+        let start = (at - self.gaps.iter().filter(|(g, n)| g + n <= at).map(|(_, n)| n).sum::<u64>()) as usize;
+        &self.data.as_ref()[start..start + self.header[field + 1] as usize * item_size(field)]
+    }
+
+    /// Item `i` of a section in memory.
+    fn item(&self, field: usize, i: usize) -> &[u8] {
+        let size = item_size(field);
+        &self.section(field)[i * size..(i + 1) * size]
+    }
+
+    /// Items `first..first + count` of a section, from memory or read from the file; none if that read fails.
+    fn items(&self, field: usize, first: usize, count: usize) -> std::borrow::Cow<'_, [u8]> {
+        let size = item_size(field);
+        match &self.file {
+            Some(file) if self.left_in_file(field) => {
+                let mut out = vec![0u8; count * size];
+                if file.read_exact_at(&mut out, self.header[field] + (first * size) as u64).is_err() {
+                    out.clear();
+                }
+                std::borrow::Cow::Owned(out)
+            }
+            _ => std::borrow::Cow::Borrowed(&self.section(field)[first * size..(first + count) * size]),
+        }
     }
 
     fn map(&self, field: usize) -> Map<&[u8]> {
@@ -425,10 +550,20 @@ impl<B: AsRef<[u8]>> Frozen<B> {
         (start..start + len).map(|i| u32_at(lists, i * 4) as usize).collect()
     }
 
-    fn text(&self, at: usize) -> &str {
-        let data = self.data.as_ref();
-        let (start, len) = (u32_at(data, at) as usize, u32_at(data, at + 4) as usize);
-        std::str::from_utf8(&self.section(STRINGS)[start..start + len]).unwrap_or_default()
+    /// The string a record references at `at`; empty if the reference is wrong, which only a record read from the
+    /// file after it was opened can be.
+    fn text(&self, record: &[u8], at: usize) -> &str {
+        let (start, len) = (u32_at(record, at) as usize, u32_at(record, at + 4) as usize);
+        let strings = self.section(STRINGS);
+        strings.get(start..start + len).and_then(|b| std::str::from_utf8(b).ok()).unwrap_or_default()
+    }
+
+    /// The string of entry `i` of a table of string references; empty if there is none.
+    fn table(&self, field: usize, i: usize) -> &str {
+        if i as u64 >= self.header[field + 1] {
+            return "";
+        }
+        self.text(self.item(field, i), 0)
     }
 
     /// The keys of a map within `max` typing errors of `wanted`, with their values and errors: a Levenshtein
@@ -464,10 +599,6 @@ impl<B: AsRef<[u8]>> Frozen<B> {
         found
     }
 
-    fn street_at(&self, id: usize) -> usize {
-        self.header[STREETS] as usize + id * STREET
-    }
-
     /// The values of the first `keys` keys of a map that start with `prefix`, in key order.
     fn with_prefix(&self, field: usize, prefix: &str, keys: usize) -> Vec<u64> {
         let map = self.map(field);
@@ -485,6 +616,11 @@ impl<B: AsRef<[u8]>> Frozen<B> {
     /// The layout of the file: [`LAYOUT`], the only one opened.
     pub fn layout(&self) -> u8 {
         LAYOUT
+    }
+
+    /// Whether its houses are read from the file when needed ([`Frozen::on_disk`]) rather than held in memory.
+    pub fn reads_on_demand(&self) -> bool {
+        self.file.is_some()
     }
 }
 
@@ -517,39 +653,53 @@ impl<B: AsRef<[u8]>> Store for Frozen<B> {
     }
 
     fn street_name(&self, id: usize) -> (&str, &str) {
-        let at = self.street_at(id);
-        (self.text(at), self.text(at + 8))
+        let street = self.item(STREETS, id);
+        (self.text(street, 0), self.text(street, 8))
     }
 
     fn street(&self, id: usize) -> StreetView<'_> {
-        let at = self.street_at(id);
-        let data = self.data.as_ref();
-        let numbers = at + STREET_TEXTS * 8;
-        let (first, count) = (u32_at(data, numbers) as usize, u32_at(data, numbers + 4) as usize);
-        let houses = (first..first + count)
-            .map(|i| {
-                let h = self.header[HOUSES] as usize + i * HOUSE;
-                let number = HouseNumber { number: u32_at(data, h), suffix: self.text(h + 4).to_owned() };
+        let street = self.item(STREETS, id);
+        let numbers = STREET_TEXTS * 8;
+        let (first, count) = (u32_at(street, numbers) as usize, u32_at(street, numbers + 4) as usize);
+        let houses = self
+            .items(HOUSES, first, count)
+            .as_chunks::<HOUSE>()
+            .0
+            .iter()
+            .map(|h| {
+                let number = HouseNumber { number: u32_at(h, 0), suffix: self.text(h, 4).to_owned() };
+                // A postcode outside the table – only from a file changed after it was opened – is none.
+                let postcode = Some(u32_at(h, 12)).filter(|&p| u64::from(p) < self.header[POSTCODES + 1]);
                 let house = House {
-                    postcode: u32_at(data, h + 12),
-                    lon: f64_at(data, h + 16),
-                    lat: f64_at(data, h + 24),
-                    sources: u32_at(data, h + 32),
-                    official: u32_at(data, h + 36) != 0,
+                    postcode: postcode.unwrap_or(0),
+                    lon: f64_at(h, 16),
+                    lat: f64_at(h, 24),
+                    sources: u32_at(h, 32),
+                    official: u32_at(h, 36) != 0,
                 };
                 (number, house)
             })
             .collect();
-        let area = self.text(at + 32);
-        StreetView { name: self.text(at), place: self.text(at + 16), district: self.text(at + 24), area, houses }
+        StreetView { houses, ..self.street_head(id) }
+    }
+
+    fn street_head(&self, id: usize) -> StreetView<'_> {
+        let street = self.item(STREETS, id);
+        StreetView {
+            name: self.text(street, 0),
+            place: self.text(street, 16),
+            district: self.text(street, 24),
+            area: self.text(street, 32),
+            houses: Vec::new(),
+        }
     }
 
     fn place_size(&self, id: usize) -> usize {
-        u32_at(self.data.as_ref(), self.street_at(id) + STREET_TEXTS * 8 + 8) as usize
+        u32_at(self.item(STREETS, id), STREET_TEXTS * 8 + 8) as usize
     }
 
     fn postcode(&self, id: u32) -> &str {
-        self.text(self.header[POSTCODES] as usize + id as usize * 8)
+        self.table(POSTCODES, id as usize)
     }
 
     fn has_postcodes(&self) -> bool {
@@ -557,8 +707,7 @@ impl<B: AsRef<[u8]>> Store for Frozen<B> {
     }
 
     fn sources(&self, bits: u32) -> Vec<String> {
-        let at = self.header[SOURCES] as usize;
-        source_names((0..self.header[SOURCES + 1] as usize).map(|i| self.text(at + i * 8)), bits)
+        source_names((0..self.header[SOURCES + 1] as usize).map(|i| self.table(SOURCES, i)), bits)
     }
 
     fn street_count(&self) -> usize {
@@ -595,26 +744,25 @@ impl<B: AsRef<[u8]>> Store for Frozen<B> {
     }
 
     fn named(&self, id: usize) -> NamedView<'_> {
-        let data = self.data.as_ref();
-        let at = self.header[NAMES] as usize + id * NAME;
-        let (category, postcode, locality) = (u32_at(data, at + 24), u32_at(data, at + 28), u32_at(data, at + 32));
-        let place = self.header[LOCALITIES] as usize + locality as usize * LOCALITY;
+        let at = self.item(NAMES, id);
+        let (category, postcode, locality) = (u32_at(at, 24), u32_at(at, 28), u32_at(at, 32));
+        let place = self.item(LOCALITIES, locality as usize);
         NamedView {
-            name: self.text(at),
-            street: self.text(at + 8),
-            housenumber: self.text(at + 16),
-            category: self.text(self.header[CATEGORIES] as usize + category as usize * 8),
+            name: self.text(at, 0),
+            street: self.text(at, 8),
+            housenumber: self.text(at, 16),
+            category: self.table(CATEGORIES, category as usize),
             postcode: self.postcode(postcode),
-            place: self.text(place),
-            place_key: self.text(place + 8),
-            short_key: self.text(place + 16),
-            district: self.text(place + 24),
-            district_key: self.text(place + 32),
-            area: self.text(place + 40),
-            place_size: u32_at(data, place + 48) as usize,
-            lon: from_e7(data, at + 36),
-            lat: from_e7(data, at + 40),
-            sources: u32_at(data, at + 44),
+            place: self.text(place, 0),
+            place_key: self.text(place, 8),
+            short_key: self.text(place, 16),
+            district: self.text(place, 24),
+            district_key: self.text(place, 32),
+            area: self.text(place, 40),
+            place_size: u32_at(place, 48) as usize,
+            lon: from_e7(at, 36),
+            lat: from_e7(at, 40),
+            sources: u32_at(at, 44),
         }
     }
 
@@ -739,6 +887,109 @@ mod tests {
         let options = Reverse { limit: 5, radius: 5000.0 };
         for (lat, lon) in [(52.5208, 13.4095), (48.77, 9.185), (52.1, 13.1)] {
             assert_eq!(frozen.reverse(lat, lon, &options), index.reverse(lat, lon, &options));
+        }
+    }
+
+    /// A file in memory, read as the store reads one on disk.
+    struct InMemory(Vec<u8>);
+
+    impl ReadAt for InMemory {
+        fn read_exact_at(&self, out: &mut [u8], at: u64) -> std::io::Result<()> {
+            let at = usize::try_from(at).map_err(std::io::Error::other)?;
+            match self.0.get(at..at + out.len()) {
+                Some(bytes) => {
+                    out.copy_from_slice(bytes);
+                    Ok(())
+                }
+                None => Err(std::io::ErrorKind::UnexpectedEof.into()),
+            }
+        }
+    }
+
+    fn on_disk(bytes: &[u8]) -> Result<Frozen<Vec<u8>>, FrozenError> {
+        Frozen::on_disk(Box::new(InMemory(bytes.to_vec())), bytes.len() as u64)
+    }
+
+    #[test]
+    fn on_disk_answers_as_in_memory() {
+        for index in [index(), crate::index::tests::with_names()] {
+            let bytes = index.to_bytes();
+            let (memory, disk) = (Frozen::open(&bytes[..]).unwrap(), on_disk(&bytes).unwrap());
+            assert!(disk.reads_on_demand() && !memory.reads_on_demand());
+            assert_eq!(disk.data.len(), bytes.len() - disk.header[HOUSES + 1] as usize * HOUSE, "the houses stay out");
+            assert_eq!(
+                (Geocoder::size(&disk), disk.names(), disk.meta()),
+                (memory.size(), memory.names(), memory.meta())
+            );
+            assert_eq!(disk.coverage(), memory.coverage());
+            for id in 0..memory.street_count() {
+                assert_eq!(format!("{:?}", disk.street(id)), format!("{:?}", memory.street(id)));
+            }
+            let options = Options { complete: true, ..Options::limit(10) };
+            for query in [
+                "Musterstraße 7-9 Musterstadt",
+                "Bismarkstrasse 1 Musterstadt",
+                "Seegefelder Weg 11 Seefeld",
+                "Musterstrasse Musterstadt",
+                "12345 Musterstadt Musterstraße 3",
+                "Karl Marx Allee 14",
+                "Fernsehturm Stuttgart",
+                "Apotheke Musterstadt",
+                "Fernsehtrum",
+                "Must",
+                "Musterstraße 1, Muster",
+            ] {
+                assert_eq!(disk.search(query, 10), memory.search(query, 10), "{query}");
+                let query = Query::Text(query);
+                assert_eq!(disk.find(&query, &options), memory.find(&query, &options));
+            }
+            let options = Reverse { limit: 5, radius: 5000.0 };
+            for (lat, lon) in [(52.5208, 13.4095), (48.77, 9.185), (52.1, 13.1), (52.5, 13.3)] {
+                assert_eq!(disk.reverse(lat, lon, &options), memory.reverse(lat, lon, &options));
+            }
+        }
+    }
+
+    #[test]
+    fn on_disk_refuses_damage_and_survives_a_changed_file() {
+        let bytes = index().to_bytes();
+        assert_eq!(on_disk(&bytes[..10]).err(), Some(FrozenError::Magic));
+        assert!(matches!(on_disk(&bytes[..bytes.len() - 1]), Err(FrozenError::Damaged(_))));
+        let mut wrong = bytes.clone();
+        wrong[7] = 2;
+        assert_eq!(on_disk(&wrong).err(), Some(FrozenError::Magic));
+        // A file shorter than its header says, read through a reader that has the bytes: refused while reading.
+        let short = Frozen::on_disk(Box::new(InMemory(bytes[..bytes.len() / 2].to_vec())), bytes.len() as u64);
+        assert!(matches!(short, Err(FrozenError::Read(_))));
+        // The houses damaged after the file was opened: no panic, no wrong text – a house without suffix or postcode.
+        let houses = u64::from_le_bytes(self::bytes(&bytes, MAGIC.len() + HOUSES * 8)) as usize;
+        let count = u64::from_le_bytes(self::bytes(&bytes, MAGIC.len() + (HOUSES + 1) * 8)) as usize;
+        let mut wrong = bytes.clone();
+        for house in wrong[houses..houses + count * HOUSE].as_chunks_mut::<HOUSE>().0 {
+            house[4..12].copy_from_slice(&[0xff; 8]);
+            house[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+        }
+        let disk = Frozen::on_disk(Box::new(InMemory(wrong)), bytes.len() as u64).unwrap();
+        let street = disk.street(0);
+        assert!(!street.houses.is_empty() && street.houses.iter().all(|(n, h)| n.suffix.is_empty() && h.postcode == 0));
+        // Gone after it was opened: no houses, and no panic.
+        let gone = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let disk = Frozen::on_disk(Box::new(Vanishing(bytes.clone(), gone.clone())), bytes.len() as u64).unwrap();
+        assert!(!disk.street(0).houses.is_empty());
+        gone.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(disk.street(0).houses.is_empty());
+        assert!(disk.search("Musterstraße 7-9 Musterstadt", 5).iter().all(|hit| hit.housenumbers.is_empty()));
+    }
+
+    /// A file that is there until it is gone.
+    struct Vanishing(Vec<u8>, std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+    impl ReadAt for Vanishing {
+        fn read_exact_at(&self, out: &mut [u8], at: u64) -> std::io::Result<()> {
+            if self.1.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(std::io::ErrorKind::NotFound.into());
+            }
+            InMemory(self.0.clone()).read_exact_at(out, at)
         }
     }
 

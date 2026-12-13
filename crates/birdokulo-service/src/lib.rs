@@ -15,7 +15,7 @@ pub use birdokulo_core::{
     Bbox, Coverage, Hit, HouseRange, Meta, Options, Quality, Query, Reverse, StateCoverage, Structured,
     reverse::RADIUS_MAX,
 };
-pub use birdokulo_store::File;
+pub use birdokulo_store::{File, Memory};
 
 /// The most results one search gives.
 pub const LIMIT_MAX: usize = 50;
@@ -158,8 +158,8 @@ struct Current {
 }
 
 impl Current {
-    fn load(paths: &[PathBuf]) -> Result<Self, AppError> {
-        let (index, loaded) = birdokulo_store::load(paths)?;
+    fn load(paths: &[PathBuf], memory: Memory) -> Result<Self, AppError> {
+        let (index, loaded) = birdokulo_store::load_with(paths, memory)?;
         Ok(Current { index, loaded, coverage: OnceLock::new() })
     }
 }
@@ -170,6 +170,8 @@ pub struct Workspace {
     current: RwLock<Arc<Current>>,
     /// The files it was loaded from, to load again.
     paths: Vec<PathBuf>,
+    /// How its index files are held.
+    memory: Memory,
     /// One reload at a time.
     reloading: Mutex<()>,
 }
@@ -184,7 +186,8 @@ impl std::fmt::Debug for Workspace {
 impl Default for Workspace {
     fn default() -> Self {
         let current = Current { index: Box::new(Index::new()), loaded: Loaded::default(), coverage: OnceLock::new() };
-        Workspace { current: RwLock::new(Arc::new(current)), paths: Vec::new(), reloading: Mutex::new(()) }
+        let current = RwLock::new(Arc::new(current));
+        Workspace { current, paths: Vec::new(), memory: Memory::default(), reloading: Mutex::new(()) }
     }
 }
 
@@ -194,11 +197,17 @@ impl Workspace {
         Self::default()
     }
 
-    /// A workspace with the addresses of these files: index files and files in the intermediate format (spec § 7.2).
+    /// A workspace with the addresses of these files: index files and files in the intermediate format (spec § 7.2);
+    /// index files held as [`Memory::Disk`].
     pub fn load(paths: &[impl AsRef<Path>]) -> Result<Self, AppError> {
+        Self::load_with(paths, Memory::default())
+    }
+
+    /// A workspace as [`Workspace::load`] makes one, its index files held as told – also when they are loaded again.
+    pub fn load_with(paths: &[impl AsRef<Path>], memory: Memory) -> Result<Self, AppError> {
         let paths: Vec<PathBuf> = paths.iter().map(|p| p.as_ref().to_owned()).collect();
-        let current = Current::load(&paths)?;
-        Ok(Workspace { current: RwLock::new(Arc::new(current)), paths, reloading: Mutex::new(()) })
+        let current = Current::load(&paths, memory)?;
+        Ok(Workspace { current: RwLock::new(Arc::new(current)), paths, memory, reloading: Mutex::new(()) })
     }
 
     /// The data now served; a query holds it until it is done, even if a reload swaps it meanwhile.
@@ -208,11 +217,12 @@ impl Workspace {
     }
 
     /// Loads the same files again – new data under the same names – while the old data serves, then swaps them at
-    /// once (docs/operation.md, "Changing the data"). Memory holds both while the new is read. If loading fails,
-    /// the old data stays and the error says why. Returns what is served now.
+    /// once (docs/operation.md, "Changing the data"). Memory holds both while the new is read – with
+    /// [`Memory::Disk`] only what each keeps of its file, without the houses. If loading fails, the old data stays and
+    /// the error says why. Returns what is served now.
     pub fn reload(&self) -> Result<DataInfo, AppError> {
         let _one = self.reloading.lock().unwrap_or_else(|e| e.into_inner());
-        let new = Arc::new(Current::load(&self.paths)?);
+        let new = Arc::new(Current::load(&self.paths, self.memory)?);
         let old = std::mem::replace(&mut *self.current.write().unwrap_or_else(|e| e.into_inner()), new);
         // The old data goes when the last query that started on it is done.
         drop(old);

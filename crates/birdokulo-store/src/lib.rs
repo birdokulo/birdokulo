@@ -3,8 +3,10 @@
 //! one per source, searched as layers – and files in the intermediate format, read together into one more layer in
 //! memory. Only `birdokulo-service` uses it.
 //!
-//! The index file is read into memory whole – the workspace forbids `unsafe`, which a memory map needs. A map would
-//! keep only the pages searched in memory; [`Frozen`] takes either (OPEN: allowing `unsafe` here for that).
+//! An index file is held in one of two ways ([`Memory`]): by default all of it but its houses is read into memory and
+//! a street's houses are read from the file when a search needs them – positional reads (`pread` on Unix), which the
+//! operating system's page cache serves, shared and evictable; or the file is read into memory whole. No memory map:
+//! the workspace forbids `unsafe`, which one needs.
 
 use std::{
     io::{BufRead, Read},
@@ -13,7 +15,7 @@ use std::{
 
 use birdokulo_core::{
     Frozen, FrozenError, Geocoder, Index, Layer, Layers,
-    frozen::is_magic,
+    frozen::{LAYOUT, ReadAt, is_magic},
     intermediate::{self, FormatError},
 };
 
@@ -71,6 +73,63 @@ fn is_index(path: &Path) -> Result<bool, StoreError> {
     Ok(n == head.len() && is_magic(&head))
 }
 
+/// How an index file is held (docs/operation.md, "Memory").
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Memory {
+    /// All but the houses in memory; a street's houses read from the file when needed. The file stays open, so it
+    /// must be replaced by renaming a new one over it, never changed in place.
+    #[default]
+    Disk,
+    /// The whole file in memory, read once; the file is closed after.
+    Full,
+}
+
+/// An open index file, read at positions: `pread` on Unix, `ReadFile` with an offset on Windows – safe, and callable
+/// from several threads at once.
+#[cfg(any(unix, windows))]
+#[derive(Debug)]
+struct OpenFile(std::fs::File);
+
+#[cfg(any(unix, windows))]
+impl ReadAt for OpenFile {
+    #[cfg(unix)]
+    fn read_exact_at(&self, out: &mut [u8], at: u64) -> std::io::Result<()> {
+        std::os::unix::fs::FileExt::read_exact_at(&self.0, out, at)
+    }
+
+    #[cfg(windows)]
+    fn read_exact_at(&self, mut out: &mut [u8], mut at: u64) -> std::io::Result<()> {
+        // `seek_read` may read less than asked; it moves the cursor, which nothing else here uses.
+        while !out.is_empty() {
+            match std::os::windows::fs::FileExt::seek_read(&self.0, out, at) {
+                Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+                Ok(n) => {
+                    out = &mut std::mem::take(&mut out)[n..];
+                    at += n as u64;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Opens an index file as told.
+fn open(path: &Path, memory: Memory) -> Result<Layer, StoreError> {
+    let io = |e| StoreError::Io(path.to_owned(), e);
+    let index = |e| StoreError::Index(path.to_owned(), e);
+    match memory {
+        #[cfg(any(unix, windows))]
+        Memory::Disk => {
+            let file = std::fs::File::open(path).map_err(io)?;
+            let len = file.metadata().map_err(io)?.len();
+            Ok(Box::new(Frozen::on_disk(Box::new(OpenFile(file)), len).map_err(index)?))
+        }
+        _ => Ok(Box::new(Frozen::open(std::fs::read(path).map_err(io)?).map_err(index)?)),
+    }
+}
+
 /// Reads files in the intermediate format into an index; official sources and OpenStreetMap may come in any order.
 pub fn read(paths: &[impl AsRef<Path>]) -> Result<(Index, Loaded), StoreError> {
     let mut index = Index::new();
@@ -99,20 +158,25 @@ pub fn read(paths: &[impl AsRef<Path>]) -> Result<(Index, Loaded), StoreError> {
     Ok((index, loaded))
 }
 
-/// Loads the data: index files, each a layer, and files in the intermediate format, together one more layer.
+/// Loads the data: index files, each a layer, and files in the intermediate format, together one more layer. Index files
+/// are held as [`Memory::Disk`].
 pub fn load(paths: &[impl AsRef<Path>]) -> Result<(Data, Loaded), StoreError> {
+    load_with(paths, Memory::default())
+}
+
+/// Loads the data as [`load`] does, the index files held as told.
+pub fn load_with(paths: &[impl AsRef<Path>], memory: Memory) -> Result<(Data, Loaded), StoreError> {
     let mut layers: Vec<Layer> = Vec::new();
     let mut loaded = Loaded::default();
     let mut texts = Vec::new();
     for path in paths {
         let path = path.as_ref();
         if is_index(path)? {
-            let bytes = std::fs::read(path).map_err(|e| StoreError::Io(path.to_owned(), e))?;
-            let frozen = Frozen::open(bytes).map_err(|e| StoreError::Index(path.to_owned(), e))?;
+            let frozen = open(path, memory)?;
             loaded.records += frozen.size().1;
             let names = frozen.names();
-            loaded.files.push(File { name: name(path), layout: Some(frozen.layout()), size: frozen.size(), names });
-            layers.push(Box::new(frozen));
+            loaded.files.push(File { name: name(path), layout: Some(LAYOUT), size: frozen.size(), names });
+            layers.push(frozen);
         } else {
             texts.push(path);
         }
@@ -168,6 +232,40 @@ mod tests {
         let (layers, loaded) = load(&both).unwrap();
         assert_eq!(loaded.records, frozen.size().1 + 67, "addresses in the file, records read from the text");
         assert_eq!(layers.search("Musterstraße 7-9", 5), index.search("Musterstraße 7-9", 5));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn on_disk_and_in_memory_answer_alike() {
+        let (index, _) = read(&[FIXTURE]).unwrap();
+        let path = std::env::temp_dir().join(format!("birdokulo-store-memory-{}.birdokulo", std::process::id()));
+        write(&index, &path).unwrap();
+        let (disk, disk_loaded) = load_with(&[&path], Memory::Disk).unwrap();
+        let (full, full_loaded) = load_with(&[&path], Memory::Full).unwrap();
+        assert_eq!(disk_loaded, full_loaded);
+        assert_eq!((disk.size(), disk.meta(), disk.coverage()), (full.size(), full.meta(), full.coverage()));
+        let options = birdokulo_core::Options { complete: true, ..birdokulo_core::Options::limit(10) };
+        for query in ["Musterstraße 7-9", "Musterstr 3 Musterstadt", "Bismarkstrasse 1", "Seegef", "12345"] {
+            let query = birdokulo_core::Query::Text(query);
+            let hits = disk.find(&query, &options);
+            assert_eq!(hits, full.find(&query, &options));
+            assert_eq!(hits, index.find(&query, &options));
+        }
+        let reverse = birdokulo_core::Reverse { limit: 5, radius: 5000.0 };
+        assert_eq!(disk.reverse(52.52, 13.4, &reverse), full.reverse(52.52, 13.4, &reverse));
+        // Renamed over while open, as docs/operation.md says to: the open file keeps the old data whole (Unix).
+        #[cfg(unix)]
+        {
+            let other = path.with_extension("new");
+            std::fs::write(&other, b"not an index").unwrap();
+            std::fs::rename(&other, &path).unwrap();
+            let hits = disk.search("Musterstraße 7-9", 5);
+            assert!(!hits.is_empty() && hits == full.search("Musterstraße 7-9", 5));
+            assert!(
+                load_with(&[&path], Memory::Disk).is_err(),
+                "now neither an index file nor the intermediate format"
+            );
+        }
         let _ = std::fs::remove_file(&path);
     }
 }
