@@ -249,6 +249,10 @@ external Pointer<Uint8> _mapScreenshotPng(Pointer<Void> a0, Pointer<Size> a1);
 @Native<Int32 Function(Pointer<Void>, Int32)>(symbol: 'birdokulo_map_set_label_occlusion')
 external int _mapSetLabelOcclusion(Pointer<Void> a0, int a1);
 
+// C ABI 1.3 (birdokulo 0.2.2).
+@Native<Pointer<Uint8> Function(Pointer<Void>, Pointer<Uint32>, Pointer<Uint32>)>(symbol: 'birdokulo_map_present_read')
+external Pointer<Uint8> _mapPresentRead(Pointer<Void> a0, Pointer<Uint32> a1, Pointer<Uint32> a2);
+
 
 String _cString(Pointer<Uint8> p) {
   if (p.address == 0) return '';
@@ -327,7 +331,7 @@ class MapEngine {
 
   /// The C ABI version this binding is written for; [create] refuses a library of another major version or an
   /// older minor one.
-  static const abiMajor = 1, abiMinor = 2;
+  static const abiMajor = 1, abiMinor = 3;
 
   /// The library's C ABI version as (major, minor).
   static (int, int) get abiVersion {
@@ -397,6 +401,21 @@ class MapEngine {
   /// Draws a frame into the surface and presents it: 0 drawn, 1 the surface was busy or outdated (draw again), -1
   /// the map cannot draw ([error]) or has no surface.
   int present() => _mapPresent(_map);
+
+  /// Like [present], and the frame read back from the surface: RGBA, `width` × `height` physical pixels (ABI 1.3) –
+  /// to check that it reached the surface. Null if the map cannot draw ([error]), the surface was busy (draw again)
+  /// or cannot be read back.
+  ({Uint8List rgba, int width, int height})? presentRead() {
+    final size = TileArchive._malloc(8).cast<Uint32>();
+    try {
+      final p = _mapPresentRead(_map, size, size + 1);
+      if (p.address == 0) return null;
+      final (w, h) = (size[0], size[1]);
+      return (rgba: Uint8List.fromList(p.asTypedList(w * h * 4)), width: w, height: h);
+    } finally {
+      TileArchive._freeMem(size.cast());
+    }
+  }
 
   /// Turns by `bearing` and tilts by `pitch` degrees around a point (logical pixels): the ground under it stays.
   void rotateTiltAround(double bearing, double pitch, double x, double y) =>

@@ -12,10 +12,11 @@ use web_sys::HtmlCanvasElement;
 use crate::{WebMap, js_error};
 
 /// The C ABI's version this module matches: `major << 16 | minor`, equal to `birdokulo_map_abi_version()` of the
-/// native library of the same release, so a host binding the module directly can check it.
+/// native library of the same release, so a host binding the module directly can check it. 1.3 (0.2.2) added
+/// `birdokulo_map_present_read` for native surfaces; on the web a canvas is read back with `capture` as before.
 #[wasm_bindgen]
 pub fn abi_version() -> u32 {
-    (1 << 16) | 2
+    (1 << 16) | 3
 }
 
 /// One WebGPU device for several maps on a page. WebGL 2 has no such thing – each canvas has a context of its own –

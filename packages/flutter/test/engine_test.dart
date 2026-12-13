@@ -68,6 +68,8 @@ void main() {
     final png = engine.screenshotPng()!;
     expect(png.sublist(1, 4), 'PNG'.codeUnits);
     expect(engine.setLabelOcclusion(false), isFalse);
+    // ABI 1.3: an offscreen map has no surface to read back.
+    expect(engine.presentRead(), isNull);
     engine.dispose();
   });
 }
