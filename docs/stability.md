@@ -33,8 +33,8 @@ interface's keys – may change in any release.
   be empty is always there, `null` where empty.
 - **File formats – only the current one:** a release reads the files it writes and refuses others with a message
   that names the version it reads; data is built again for it. 0.2.0: index layout 2; 0.2.1: index layout 3 (reverse
-  geocoding and named places); tile format 8.
-- **C ABI:** `birdokulo_map_abi_version()` gives major and minor (0.2.0: 1.1, 0.2.1: 1.2). The major rises with every
+  geocoding and named places); tile format 8 (0.2.2: unchanged; `meta.json` gains `"layer"`).
+- **C ABI:** `birdokulo_map_abi_version()` gives major and minor (0.2.0: 1.1, 0.2.1: 1.2, 0.2.2: 1.3). The major rises with every
   change that breaks a host built against an older header; adding a function raises the minor. A host checks it once
   at start – the Flutter package refuses a library with another major or an older minor.
 - **WASM module:** a public interface of its own since 0.2.1, for hosts that load it without the TypeScript SDK. Its
