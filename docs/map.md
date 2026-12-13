@@ -455,7 +455,7 @@ GPU.
 
 | Platform | Program | Run | Platform check besides the read-back |
 |---|---|---|---|
-| macOS | `macos/host.m` (Objective-C, AppKit): `--kind nsview` or `metal-layer` | `macos/run.sh <archive>` – passed locally on 2026-12-13 (M1 Max, both kinds) | – (a screen capture needs the user's permission) |
+| macOS | `macos/host.m` (Objective-C, AppKit): `--kind nsview` or `metal-layer` | `macos/run.sh <archive>` – passed locally on 2026-12-13 (M1 Max, both kinds; also `host <de-2d.bmap> 13.405 52.52 15`, the 7.6 GB base map of Germany read by byte ranges) | – (a screen capture needs the user's permission) |
 | iOS | `ios/main.m` (UIKit app without an Xcode project; scene life cycle) | `ios/run-simulator.sh <archive>` – boots a simulator headless, installs, launches per kind; passed locally on 2026-12-13 (iOS 27.2 simulator, both kinds) | `simctl io screenshot`, checked by `check-image.py` |
 | Linux | `linux/host.c`: `--kind xlib`, `xcb` or `wayland` (xdg-shell) | `linux/run.sh <archive> <out> [kinds]` – starts Xvfb and a headless weston if there is no display | X11: the window's content from the X server (`XGetImage`, `xcb_get_image`) |
 | Windows | `windows/host.c` (HWND), `windows/composition.cpp` (DirectComposition; C++ for `dcomp.h`) | `windows/run.cmd <archive> <out>` (MSVC; after `cargo build --release -p birdokulo-map-ffi`) | `PrintWindow`, logged for information only (a flip-model swap chain may not show in it without a desktop compositor) |

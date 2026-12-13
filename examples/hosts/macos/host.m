@@ -31,7 +31,8 @@ int main(int argc, char **argv) {
         }
         if (archive_path == NULL || (rest != 0 && rest != 3) ||
             (strcmp(kind_name, "nsview") != 0 && strcmp(kind_name, "metal-layer") != 0)) {
-            fprintf(stderr, "usage: host [--kind nsview|metal-layer] [--out frame.ppm] <archive.bmap> [lon lat zoom]\n");
+            fprintf(stderr, "usage: host [--kind nsview|metal-layer] [--out frame.ppm] <archive.bmap> "
+                            "[lon lat zoom]\n");
             return 2;
         }
         if (rest == 3) {

@@ -163,7 +163,7 @@ static void ping(void *data, struct xdg_wm_base *wm_base, uint32_t serial) {
     (void)data;
     xdg_wm_base_pong(wm_base, serial);
 }
-static const struct xdg_wm_base_listener wm_base_listener = {ping};
+static const struct xdg_wm_base_listener wm_base_listener = {.ping = ping};
 
 static void global(void *data, struct wl_registry *registry, uint32_t name, const char *interface, uint32_t version) {
     wayland *w = data;
@@ -180,14 +180,14 @@ static void global_remove(void *data, struct wl_registry *registry, uint32_t nam
     (void)registry;
     (void)name;
 }
-static const struct wl_registry_listener registry_listener = {global, global_remove};
+static const struct wl_registry_listener registry_listener = {.global = global, .global_remove = global_remove};
 
 static void surface_configure(void *data, struct xdg_surface *surface, uint32_t serial) {
     wayland *w = data;
     xdg_surface_ack_configure(surface, serial);
     w->configured = 1;
 }
-static const struct xdg_surface_listener surface_listener = {surface_configure};
+static const struct xdg_surface_listener surface_listener = {.configure = surface_configure};
 
 static void toplevel_configure(void *data, struct xdg_toplevel *toplevel, int32_t width, int32_t height,
                                struct wl_array *states) {
@@ -201,7 +201,11 @@ static void toplevel_close(void *data, struct xdg_toplevel *toplevel) {
     (void)data;
     (void)toplevel;
 }
-static const struct xdg_toplevel_listener toplevel_listener = {toplevel_configure, toplevel_close};
+// Designated: newer protocol versions add members (configure_bounds, wm_capabilities) the toplevel is not bound for.
+static const struct xdg_toplevel_listener toplevel_listener = {
+    .configure = toplevel_configure,
+    .close = toplevel_close,
+};
 
 // Answers the compositor's pings between frames (the engine's swap chain has an event queue of its own).
 static void dispatch(void *ctx) {
@@ -216,7 +220,8 @@ static int run_wayland(host_archive *archive, host_view view) {
         host_logf("FAIL: no Wayland display");
         return 1;
     }
-    wayland w = {0};
+    wayland w;
+    memset(&w, 0, sizeof w);
     struct wl_registry *registry = wl_display_get_registry(display);
     wl_registry_add_listener(registry, &registry_listener, &w);
     wl_display_roundtrip(display);

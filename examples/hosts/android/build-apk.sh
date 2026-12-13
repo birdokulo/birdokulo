@@ -36,7 +36,7 @@ stage="$out/stage"
 rm -rf "$stage"
 mkdir -p "$stage/lib/$abi" "$stage/assets"
 cp "target/$triple/release/libbirdokulo_map_ffi.so" "$stage/lib/$abi/"
-"$bin/$clang" -std=c99 -Wall -Wextra -Werror -O2 -fPIC -shared \
+"$bin/$clang" -std=gnu99 -Wall -Wextra -Werror -O2 -fPIC -shared \
   -I crates/birdokulo-map-ffi/include -I examples/hosts/common \
   examples/hosts/android/main.c examples/hosts/common/host.c \
   -L "$stage/lib/$abi" -lbirdokulo_map_ffi -landroid -llog \
