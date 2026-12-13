@@ -16,6 +16,7 @@
 pub mod addons;
 pub mod v12;
 pub mod v13;
+pub mod v14;
 
 use std::cell::RefCell;
 use std::ffi::{CString, c_char};
@@ -28,8 +29,9 @@ mod layers;
 
 /// The ABI's major version: a host built for another major version must not use this library.
 pub const ABI_MAJOR: u32 = 1;
-/// The ABI's minor version: functions added since the first release (0.1: 1.0; 0.2: 1.1; 0.2.1: 1.2; 0.2.2: 1.3).
-pub const ABI_MINOR: u32 = 3;
+/// The ABI's minor version: functions added since the first release (0.1: 1.0; 0.2: 1.1; 0.2.1: 1.2; 0.2.2: 1.3;
+/// 0.2.3: 1.4).
+pub const ABI_MINOR: u32 = 4;
 
 thread_local! {
     /// Why the last `birdokulo_map_new` on this thread returned null: code and text.
@@ -958,7 +960,7 @@ mod tests {
 
     #[test]
     fn abi_and_null_maps() {
-        assert_eq!(birdokulo_map_abi_version(), 0x0001_0003);
+        assert_eq!(birdokulo_map_abi_version(), 0x0001_0004);
         let null = std::ptr::null_mut();
         let mut out = [0.0; 2];
         // SAFETY: null maps and null pointers are allowed and ignored.

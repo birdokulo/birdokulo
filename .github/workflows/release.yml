@@ -16,6 +16,9 @@
 #     build provenance attestation of every asset (actions/attest-build-provenance: Sigstore, no stored key),
 #   – the container image ghcr.io/birdokulo/birdokulo:<version> (amd64, arm64; packaging/Containerfile) with its
 #     attestation, its digest appended to the release notes,
+#   – the raster image server ghcr.io/birdokulo/birdokulo-map-prep:<version> (0.2.3; amd64, arm64;
+#     packaging/Containerfile.raster: the glibc program with Mesa's lavapipe) with its attestation, its digest appended
+#     to the release notes,
 #   – the Flutter package on pub.dev (automated publishing, environment `pub-dev`).
 # No test or lint runs here; only what a package ships built is built again: the web app (birdokulo-http packs it) and
 # the SDK with its WASM core. The container's attestation failed in 0.2.1 (Docker's credentials were missing; fixed
@@ -251,7 +254,7 @@ jobs:
             "--also=Noto Sans, the label font the engine embeds – © 2022 The Noto Project Authors, OFL-1.1=LICENSES/OFL-1.1.txt" \
             crates/birdokulo-map-ffi crates/birdokulo-map-wasm
           python3 scripts/third-party-licenses.py --out=out/THIRD_PARTY_LICENSES-programs.txt \
-            --title="the programs birdokulo and birdokulo-map-prep" crates/birdokulo crates/birdokulo-map-prep
+            --title="the programs birdokulo and birdokulo-map-prep" crates/birdokulo crates/birdokulo-map-prep:raster
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: licences
@@ -420,6 +423,127 @@ jobs:
           if ! grep -qF "$DIGEST" notes.md; then
             tick='`'
             printf '\n### Container image\n\n%s%s:%s@%s%s (linux/amd64, linux/arm64)\n' \
+              "$tick" "$IMAGE" "$VERSION" "$DIGEST" "$tick" >> notes.md
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+          fi
+
+  # The raster image server's container image (packaging/Containerfile.raster) from the glibc programs of job programs:
+  # each platform built on a runner of its own (Debian's packages are installed in the build, so no emulation), checked
+  # – it prepares nothing itself; the synthetic town, prepared here by the same program, is served with --raster on
+  # lavapipe – and pushed as <version>-amd64 / <version>-arm64; job raster-manifest joins them. OPEN until the first
+  # release run.
+  raster-image:
+    name: Raster image server (${{ matrix.arch }})
+    needs: [gate, programs, licences, draft]
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { arch: amd64, target: x86_64-unknown-linux-gnu, runner: ubuntu-latest }
+          - { arch: arm64, target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs-${{ matrix.target }}
+          path: programs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: licences
+          path: licences
+      - name: Build context – the program, the licences
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -eu
+          mkdir -p "context/linux/$ARCH"
+          tar -xzf "programs/birdokulo-map-prep-$VERSION-$TARGET.tar.gz" -C context
+          mv "context/birdokulo-map-prep-$VERSION-$TARGET/birdokulo-map-prep" "context/linux/$ARCH/"
+          rm -r "context/birdokulo-map-prep-$VERSION-$TARGET"
+          cp LICENSES/AGPL-3.0-or-later.txt context/LICENSE
+          cp licences/THIRD_PARTY_LICENSES-programs.txt context/THIRD_PARTY_LICENSES.txt
+          find context -type f | sort
+      - name: Build, check, push
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          image="ghcr.io/$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')/birdokulo-map-prep"
+          podman build --platform "linux/$ARCH" -t raster --build-arg "VERSION=$VERSION" \
+            -f packaging/Containerfile.raster context
+          podman image inspect raster --format '{{.Size}}'
+          # The synthetic town, prepared by the image's program, then served with --raster as the image runs it
+          # (unprivileged, read-only root): it must find lavapipe and answer a raster tile.
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends osmium-tool
+          mkdir -p data && chmod 0777 data
+          osmium cat tests/fixtures/map/musterstadt.osm -o data/musterstadt.osm.pbf
+          podman run --rm -v "$PWD/data:/data" raster build --input /data/musterstadt.osm.pbf --out /data/tiles --buildings
+          podman run -d --name raster --read-only -p 127.0.0.1:18130:8080 -v "$PWD/data:/data:ro" raster \
+            serve --host 0.0.0.0 --port 8080 --dir /data/tiles --raster
+          for _ in $(seq 1 60); do curl -fs http://127.0.0.1:18130/meta.json >/dev/null && break; sleep 1; done
+          podman logs raster 2>&1 | tee serve.log
+          grep -q 'raster images: drawn on llvmpipe' serve.log || { echo "::error::not drawn by lavapipe"; exit 1; }
+          curl -fsS -o tile.png http://127.0.0.1:18130/raster/15/17576/10808.png
+          [ "$(wc -c < tile.png)" -gt 2000 ] || { echo "::error::the raster tile is almost empty"; exit 1; }
+          podman rm -f raster
+          echo "$GH_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          podman push raster "docker://$image:$VERSION-$ARCH"
+
+  # Both platforms of the raster image server as one manifest, ghcr.io/<owner>/birdokulo-map-prep:<version>, attested,
+  # its digest appended to the release notes (after job container, so that the two never edit the notes at once).
+  raster-manifest:
+    name: Raster image server – manifest
+    needs: [gate, raster-image, container]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Join, push
+        id: push
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          image="ghcr.io/$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')/birdokulo-map-prep"
+          echo "$GH_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # The attestation step pushes to the registry with Docker's credentials, not Podman's.
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          podman manifest create raster
+          for arch in amd64 arm64; do podman manifest add raster "docker://$image:$VERSION-$arch"; done
+          podman manifest push --all --digestfile digest raster "docker://$image:$VERSION"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "digest=$(cat digest)" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.push.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - name: The image's digest in the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ steps.push.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq .body > notes.md
+          if ! grep -qF "$DIGEST" notes.md; then
+            tick='`'
+            printf '\n### Raster image server\n\n%s%s:%s@%s%s (linux/amd64, linux/arm64; serve --raster without a GPU)\n' \
               "$tick" "$IMAGE" "$VERSION" "$DIGEST" "$tick" >> notes.md
             gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
           fi

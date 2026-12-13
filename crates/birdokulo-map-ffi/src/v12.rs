@@ -16,8 +16,14 @@ use crate::{BirdokuloMap, LAST_ERROR, c_string, get};
 /// A GPU device several maps share (`birdokulo_map_context_new`).
 #[derive(Debug)]
 pub struct BirdokuloContext {
-    context: MapContext,
+    pub(crate) context: MapContext,
     adapter: CString,
+}
+
+/// Hands a context to the host.
+pub(crate) fn context(context: MapContext) -> *mut BirdokuloContext {
+    let adapter = c_string(&context.adapter_name());
+    Box::into_raw(Box::new(BirdokuloContext { context, adapter }))
 }
 
 /// A surface the host owns, and how it is configured.
@@ -74,10 +80,9 @@ fn wrap(map: Map, target: Offscreen, adapter: String, surface: Option<SurfaceTar
 #[unsafe(no_mangle)]
 pub extern "C" fn birdokulo_map_context_new() -> *mut BirdokuloContext {
     match MapContext::new() {
-        Ok(context) => {
+        Ok(c) => {
             succeed();
-            let adapter = c_string(&context.adapter_name());
-            Box::into_raw(Box::new(BirdokuloContext { context, adapter }))
+            context(c)
         }
         Err(e) => {
             fail(&e);

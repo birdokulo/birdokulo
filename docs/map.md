@@ -279,10 +279,10 @@ function (CI checks that it compiles as C99 and matches the library's symbols). 
 and byte buffers; strings the library returns stay valid until the next call of the same function on the same map;
 the library owns its buffers (tile bytes, points), so a host needs no allocator. One map is used from one thread.
 
-**ABI version:** `birdokulo_map_abi_version()` returns `major << 16 | minor` – today **1.3** (`BIRDOKULO_MAP_ABI_MAJOR`,
+**ABI version:** `birdokulo_map_abi_version()` returns `major << 16 | minor` – today **1.4** (`BIRDOKULO_MAP_ABI_MAJOR`,
 `_MINOR` in the header). A minor version only adds functions; a major version changes or removes one. Check it
 before the first call: the same major and at least the minor the host was written for. The ABI version is separate
-from the release version (0.2.0 ships ABI 1.1, 0.2.1 ABI 1.2, 0.2.2 ABI 1.3). The header declares its functions
+from the release version (0.2.0 ships ABI 1.1, 0.2.1 ABI 1.2, 0.2.2 ABI 1.3, 0.2.3 ABI 1.4). The header declares its functions
 `extern "C"` for C++ hosts (since 0.2.2; before, a C++ host had to wrap the `#include` itself).
 
 **Errors are values:** `birdokulo_map_new` returns NULL when the GPU cannot draw; `birdokulo_map_error(NULL)` then
@@ -298,6 +298,9 @@ New in ABI 1.1 (0.2): `birdokulo_map_abi_version`, `_error`, `_error_text`, `_vi
 
 New in ABI 1.3 (0.2.2): `birdokulo_map_addon_add`, `_addon_remove`, `_addon_requests`, `_addon_loaded`,
 `_addon_missing` – 3D add-ons over a base map (see "Split maps: base and 3D add-on").
+
+New in ABI 1.4 (0.2.3, raster): `birdokulo_map_adapter_type`, `_context_adapter_type`, `_context_new_software` –
+drawing without a GPU (see "When the GPU cannot draw"). WASM: `WebMap.adapterType()`; Flutter: `MapEngine.adapterType`.
 
 ## Using the WASM module directly
 
@@ -583,9 +586,33 @@ Rust `MapError` (`code()`, `kind()`, `is_permanent()`), C ABI codes (above), was
 and `onError` for a lost device); Flutter `MapError` (`MapEngine.create` throws it; `MapView.onError` for both,
 instead of a status line – tile errors go to `onTileError`).
 
-**Fallback:** a permanent error means this device will not draw the map. Show what fits the app: a static image of
-the area (rendered elsewhere, for instance with `examples/snapshot.rs`), a list of the places, or a link to another
-map. The engine has no raster mode of its own (OPEN, see below).
+**Fallback:** a permanent error means this device will not draw the map. Show what fits the app: raster tiles or a
+static image drawn by the server (`serve --raster`, "Raster images" below), a list of the places, or a link to
+another map.
+
+**Software rasterisers (0.2.3, C ABI 1.4):** a machine without a usable GPU may still have a software rasteriser –
+Mesa's lavapipe (Vulkan) or llvmpipe (GL) on Linux, WARP on Windows, SwiftShader or llvmpipe behind WebGL 2 in a
+browser without GPU access. The map draws there, correctly but slowly (a full frame takes tens of milliseconds or
+more; OPEN: measured per device). The engine does not decide for the host; it says what it draws on and lets the host
+ask for software:
+
+- `birdokulo_map_adapter_type(map)` and `birdokulo_map_context_adapter_type(context)`: 0 other or unknown,
+  1 integrated GPU, 2 discrete GPU, 3 virtual GPU, **4 CPU** (a software rasteriser); WASM `WebMap.adapterType()`,
+  Flutter `MapEngine.adapterType`. A host that sees 4 may switch to server-drawn raster tiles (a raster layer of
+  `/raster/{z}/{x}/{y}.png`, "Host layers") or keep the vector map with fewer frames.
+- `birdokulo_map_context_new_software()`: a context on wgpu's fallback adapter (`force_fallback_adapter`) even where a
+  GPU is there – for a host that prefers software to a GPU it distrusts (a blocklisted driver) or for tests. Maps are
+  made in it with `birdokulo_map_new_in` or `_new_for_surface` (the surface must be one the fallback adapter can
+  present to). NULL with code 1 where there is no fallback adapter – on Apple platforms always ("metal had no
+  fallback adapters").
+- Without a GPU adapter wgpu still picks a software rasteriser on its own where it is the only device (lavapipe on a
+  Linux machine without a GPU), as before: `adapter_type` then says 4.
+
+Not in the engine: an automatic switch to raster tiles or to the fallback adapter (the host knows whether a slow map
+or a server's tiles suit it), and a software context on the web (a browser chooses its adapter itself). Checked on
+macOS (Metal: no fallback adapter, the test is skipped); the fallback path on Linux and Windows is proven only by CI
+(`cargo test` of `birdokulo-map-ffi` on the Linux runner, which has no GPU; OPEN until the first run whether it finds
+lavapipe there – the runner of `ci.yml` installs no Mesa, so the test may skip).
 
 ## Attribution and meta.json
 
@@ -1161,9 +1188,28 @@ target/release/birdokulo-map-prep serve --archive de.bmap --raster
 - `/static?lon=&lat=&zoom=&w=&h=&ratio=&theme=` – one image of a view (logical pixels; at most 2048 physical pixels
   a side; ratio 1–4).
 - `theme=cigno|korvo|amtlich` on both; the set of the engine's own format is drawn (`/v8/raster/…` too).
-- One drawing thread; tiles are drawn with a margin of 64 pixels and cut, so roads and areas meet exactly. Labels
-  are placed per tile, so a label at a tile's edge can be cut or appear in one tile only (OPEN: metatiles, several
-  tiles drawn at once). Images are cached in memory (`--raster-cache-mb`, default 256), keyed by the set's tag.
+- One drawing thread. **Metatiles (0.2.3):** a tile is drawn together with its neighbours – 2 × 2 tiles in one image
+  with a margin of 64 pixels around it – and the image is cut into its four tiles, which are all cached. Labels are
+  placed once for the metatile, so a label across an edge inside it is whole and the same in both tiles; at a
+  metatile's edge the margin keeps labels from being cut off by the image, and each metatile places its own labels
+  (the same, unless another label competes for the place on one side only). A metatile shrinks to one tile where it
+  would exceed the adapter's largest texture (a 512-pixel `@2x` tile on an adapter with WebGL 2's 2048) and at z0.
+  Images are cached in memory (`--raster-cache-mb`, default 256), keyed by the set's tag. A tile asked for while its
+  metatile is being drawn waits for it and is then taken from the cache.
+- **Cost of metatiles:** one image of 640 × 640 pixels (with margin) instead of one of 384 × 384 per tile – 2.8 × the
+  pixels for the first tile, 0.7 × per tile once all four are used (a map client asks for the neighbours anyway), and
+  four PNGs encoded instead of one. Memory: the offscreen target is 640 × 640 × 4 bytes (1.6 MB; `@2x` 6.5 MB).
+  Measured 2026-12-13 (M1 Max, Metal, the 0.2.2 base set of Germany, 8 × 8 z15 tiles of Berlin asked for row by row,
+  0.2.2 and 0.2.3 one after the other; the machine shared with other jobs, load average 130–560, so the numbers are
+  rough): 256 px – 0.2.2 drew 64 tiles, median 11.1 ms, 1 052 ms in all; 0.2.3 drew 16 metatiles, median 46.7 ms,
+  936 ms in all (the other 48 tiles from the cache). `@2x` – 30.6 ms × 64 = 2 100 ms against 117.5 ms × 16 =
+  2 074 ms. So the same work for a whole area, but the first tile of a metatile waits about four times as long.
+- **Test (0.2.3):** `neighbours_share_their_edge` (`raster.rs`) draws the synthetic town's z16 tiles 35152 and 35153
+  (one metatile) and 35154 (the next) on a real adapter: the 32-pixel strips on both sides of the shared edge equal
+  one image of both tiles, whichever tile is drawn first; across the metatile edge (Hauptstraße's label crosses it)
+  it prints the share of pixels in the 64-pixel overlap that differ – 0.00 % on Metal (M1 Max, 2026-12-13). It runs
+  in CI on lavapipe (job *headless drawing (lavapipe)* in `map.yml`, `BIRDOKULO_RASTER_TILES`); without the tile set
+  or an adapter it is skipped. `scripts/raster-check.sh` checks that the neighbour of a tile comes from the cache.
 - **Without a GPU** the server takes wgpu's fallback adapter (`force_fallback_adapter`): a software rasteriser such
   as lavapipe (Vulkan) or llvmpipe (GL) on Linux, WARP on Windows; `--raster-software` forces it. On a Linux server
   without a GPU install Mesa's Vulkan drivers (Debian/Ubuntu: `mesa-vulkan-drivers`): lavapipe is then the only
@@ -1176,12 +1222,17 @@ target/release/birdokulo-map-prep serve --archive de.bmap --raster
   more than 2 000 bytes). Locally (macOS, Metal) the script passes for the first run and fails, as expected, for
   the second; **whether lavapipe passes is proven only by the first CI run (OPEN until then)**, as are render
   times on a CPU.
-- **Release programs (0.2.2):** `birdokulo-map-prep` is built with the feature on macOS (arm64) and Windows (x64),
-  where the GPU drivers are part of the system (`binaries.yml`). The Linux programs stay without it: they are static
-  musl builds, and wgpu loads the Vulkan or GL driver at run time with `dlopen` – a static musl program cannot load
-  the system's shared (glibc) driver libraries, so the feature could not draw there. On Linux build it from source
-  (`cargo build --release -p birdokulo-map-prep --features raster`, glibc). Whether the macOS and Windows builds
-  with the feature pass is proven by the first CI run (OPEN).
+- **Release programs:** `birdokulo-map-prep` is built with the feature on macOS (arm64) and Windows (x64), where the
+  GPU drivers are part of the system (`binaries.yml`, 0.2.2). The static musl programs for Linux stay without it:
+  wgpu loads the Vulkan or GL driver at run time with `dlopen`, which a static musl program cannot do. **Since 0.2.3**
+  Linux has glibc programs with the feature as well (`…-x86_64-unknown-linux-gnu`, `…-aarch64-unknown-linux-gnu`),
+  built on Ubuntu 22.04: glibc 2.35 or later, no shared library beyond glibc's (both checked in `binaries.yml`);
+  `cargo binstall` takes them on glibc systems. CI downloads them and serves raster images on lavapipe with nothing
+  else installed (job `raster-programs` in `ci.yml`, `scripts/raster-check.sh` with the program as its third
+  argument), and the release builds a container image of them with Mesa
+  (`ghcr.io/birdokulo/birdokulo-map-prep:<version>`, `packaging/Containerfile.raster`). Running them on a VM without
+  a GPU – packages per distribution, a systemd unit, the image: [Operation](operation.md), "Raster images without a
+  GPU". All of it is proven only by CI (OPEN until the first run; no Linux here).
 - Render time per image, `Server-Timing` header (M1 Max, Metal, Germany set with LoD2 and terrain, machine shared
   with other jobs, load average 36–53; tile reading and PNG encoding included, 64 distinct tiles each): 256 px z9
   median 9.9 ms (p90 14.5), z13 12.3 ms (p90 16.3), z15 11.9 ms (p90 37.5); `@2x` z15 29.1 ms (p90 45.0), z16
@@ -1941,8 +1992,10 @@ triangles in 73 ms.
   sized by population, more line classes (S-Bahn, Kreis and Gemeinde boundaries), outlines of water areas.
 - **Flutter:** zero-copy texture; Windows/Linux builds of the example (the native libraries are built in CI, the
   example is not run there).
-- **Raster fallback:** none in the engine (see "When the GPU cannot draw"); whether to offer prepared raster tiles
-  for devices without a usable GPU is OPEN.
+- **Raster fallback:** the server draws raster tiles (`serve --raster`, metatiles since 0.2.3); the engine reports
+  a software adapter and offers a software context (C ABI 1.4) but switches to raster tiles only when the host does.
+  OPEN: the TypeScript SDK's `adapterType` (the WASM module has it), render times on a CPU, labels placed across
+  metatile edges by one rule (today each metatile places its own).
 - **Memory of the preparation** (0.2.2: base 8.8 GB peak footprint, see "Split maps for Germany"; before: 19.2 GB peak RSS for Germany with all LoD2 and terrain, 35 min; 6.8 GB with OSM buildings
   only – fits a 16 GB runner, not an 8 GB one) and incremental updates (OSM diffs).
 - **Dependency age:** one exception to the 14-day rule: `pin-project-lite` 0.2.19 (2026-12-02, via

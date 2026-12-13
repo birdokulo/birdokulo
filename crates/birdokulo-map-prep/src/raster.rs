@@ -9,9 +9,14 @@
 //!
 //! Both take `theme=` (a built-in theme; default the engine's). One thread draws, offscreen as
 //! `examples/snapshot.rs` does, on the GPU's adapter or – where there is none – on wgpu's fallback adapter (a
-//! software rasteriser such as lavapipe or llvmpipe on Linux, WARP on Windows). A tile is drawn with a margin of
-//! 64 pixels on each side and cut out, so that labels near its edge are placed as with its neighbours (mostly: each
-//! tile places its labels on its own). Images are kept in memory up to a budget, keyed by the set's tag.
+//! software rasteriser such as lavapipe or llvmpipe on Linux, WARP on Windows).
+//!
+//! Tiles are drawn as **metatiles**: up to [`META`] × [`META`] neighbouring tiles in one image, with a margin of
+//! [`MARGIN`] pixels around it, cut into tiles that are all cached at once. Labels are placed once for the whole
+//! metatile, so a label that crosses an edge inside it is whole and the same on both sides; at a metatile's edge the
+//! margin keeps labels from being cut off by the image, but each metatile places its own (mostly the same). A metatile
+//! is smaller where the adapter's largest texture or the zoom level (fewer tiles) would not hold it. Images are kept
+//! in memory up to a budget, keyed by the set's tag.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Sender, channel};
@@ -26,13 +31,18 @@ use birdokulo_map::{Map, Theme, wgpu};
 
 use crate::serve::{Loaded, Request, Response, Server};
 
-/// Logical pixels drawn around a tile and cut away.
+/// Logical pixels drawn around a tile or metatile and cut away.
 const MARGIN: u32 = 64;
-/// The largest image side in physical pixels.
+/// The largest side of a `static` image in physical pixels.
 const MAX_SIDE: u32 = 2048;
+/// Tiles per side of a metatile (at most).
+const META: u32 = 2;
 
-/// A view to draw: centre, zoom, size in logical pixels, pixel ratio, theme, and the part to keep (physical pixels:
-/// left, top, width, height).
+/// A part of the drawn image (physical pixels: left, top, width, height).
+type Crop = (u32, u32, u32, u32);
+
+/// A view to draw: centre, zoom, size in logical pixels, pixel ratio, theme, and the images cut from it – each a name
+/// (part of its cache key) and a part; `want` is the one asked for.
 #[derive(Debug, Clone)]
 struct View {
     lon: f64,
@@ -42,13 +52,15 @@ struct View {
     height: u32,
     ratio: u32,
     theme: Option<String>,
-    crop: Option<(u32, u32, u32, u32)>,
+    images: Vec<(String, Crop)>,
+    want: usize,
 }
 
 struct Job {
     loaded: Arc<Loaded>,
     view: View,
-    reply: Sender<Result<(Vec<u8>, f64), String>>,
+    keys: Vec<String>,
+    reply: Sender<Result<(Arc<Vec<u8>>, f64), String>>,
 }
 
 /// Images kept, by key, with the order of use; dropped oldest first beyond the budget.
@@ -84,12 +96,13 @@ impl Cache {
     }
 }
 
-/// The drawing thread and the cache.
+/// The drawing thread and the cache it fills.
 #[derive(Debug)]
 pub struct Raster {
     jobs: Mutex<Sender<Job>>,
-    cache: Mutex<Cache>,
-    budget: usize,
+    cache: Arc<Mutex<Cache>>,
+    /// The largest texture side the device allows, in physical pixels: bounds a metatile.
+    max_texture: u32,
 }
 
 /// A device on the GPU's adapter, else (or with `software`) on wgpu's fallback adapter.
@@ -121,38 +134,59 @@ fn device(software: bool) -> Result<(wgpu::Device, wgpu::Queue, String)> {
     anyhow::bail!("no adapter to draw raster images: {}", errors.join("; "))
 }
 
+fn lock(cache: &Mutex<Cache>) -> std::sync::MutexGuard<'_, Cache> {
+    cache.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl Raster {
     /// Starts the drawing thread; fails when no adapter can draw.
     pub fn start(budget: usize, software: bool) -> Result<Raster> {
         let (device, queue, adapter) = device(software)?;
         eprintln!("raster images: drawn on {adapter}");
+        let max_texture = device.limits().max_texture_dimension_2d;
+        let cache = Arc::new(Mutex::new(Cache::default()));
+        let shared = cache.clone();
         let (tx, rx) = channel::<Job>();
         thread::Builder::new().name("raster".into()).spawn(move || {
             // One map per tile set and pixel ratio (glyphs are rasterised for a ratio).
             let mut maps: HashMap<(String, u32), Map> = HashMap::new();
             let mut target: Option<Offscreen> = None;
             for job in rx {
+                // Drawn meanwhile as part of a metatile asked for just before.
+                if let Some(png) = lock(&shared).get(&job.keys[job.view.want]) {
+                    let _ = job.reply.send(Ok((png, 0.0)));
+                    continue;
+                }
                 let started = Instant::now();
-                let result = draw(&device, &queue, &mut maps, &mut target, &job.loaded, &job.view)
-                    .map(|png| (png, started.elapsed().as_secs_f64() * 1000.0));
+                let result = draw(&device, &queue, &mut maps, &mut target, &job.loaded, &job.view).map(|pngs| {
+                    let ms = started.elapsed().as_secs_f64() * 1000.0;
+                    let mut cache = lock(&shared);
+                    let mut wanted = None;
+                    for (i, (key, png)) in job.keys.into_iter().zip(pngs).enumerate() {
+                        let png = Arc::new(png);
+                        if i == job.view.want {
+                            wanted = Some(png.clone());
+                        }
+                        cache.put(key, png, budget);
+                    }
+                    (wanted.expect("one image per key"), ms)
+                });
                 let _ = job.reply.send(result);
             }
         })?;
-        Ok(Raster { jobs: Mutex::new(tx), cache: Mutex::new(Cache::default()), budget })
+        Ok(Raster { jobs: Mutex::new(tx), cache, max_texture })
     }
 
-    /// Draws a view of `loaded` (or takes it from the cache): PNG bytes and milliseconds (0 from the cache).
-    fn image(&self, loaded: &Arc<Loaded>, view: View, key: String) -> Result<(Arc<Vec<u8>>, f64), String> {
-        if let Some(png) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+    /// Draws a view of `loaded` (or takes the image asked for from the cache): PNG bytes and milliseconds (0 from the
+    /// cache). `keys` name the view's images, in order.
+    fn image(&self, loaded: &Arc<Loaded>, view: View, keys: Vec<String>) -> Result<(Arc<Vec<u8>>, f64), String> {
+        if let Some(png) = lock(&self.cache).get(&keys[view.want]) {
             return Ok((png, 0.0));
         }
         let (reply, answer) = channel();
-        let job = Job { loaded: loaded.clone(), view, reply };
+        let job = Job { loaded: loaded.clone(), view, keys, reply };
         self.jobs.lock().unwrap_or_else(|e| e.into_inner()).send(job).map_err(|_| "the drawing thread stopped")?;
-        let (png, ms) = answer.recv().map_err(|_| "the drawing thread stopped".to_string())??;
-        let png = Arc::new(png);
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).put(key, png.clone(), self.budget);
-        Ok((png, ms))
+        answer.recv().map_err(|_| "the drawing thread stopped".to_string())?
     }
 
     /// Answers `raster/…` and `static` for the set of format `format`.
@@ -170,7 +204,7 @@ impl Raster {
         {
             return Response::text("400 Bad Request", "theme: cigno, korvo or amtlich");
         }
-        let view = if path == "static" { static_view(&query) } else { tile_view(path) };
+        let view = if path == "static" { static_view(&query) } else { tile_view(path, self.max_texture) };
         let Some(mut view) = view else {
             return Response::text(
                 "400 Bad Request",
@@ -179,19 +213,13 @@ impl Raster {
             );
         };
         view.theme = theme;
-        let key = format!(
-            "{}/{}/{:.6}/{:.6}/{:.3}/{}x{}@{}",
-            loaded.tag,
-            view.theme.as_deref().unwrap_or(""),
-            view.lon,
-            view.lat,
-            view.zoom,
-            view.width,
-            view.height,
-            view.ratio
-        );
-        let etag = format!("\"{}-r{:016x}\"", loaded.tag, fnv(&key));
-        match self.image(&loaded, view, key) {
+        let keys: Vec<String> = view
+            .images
+            .iter()
+            .map(|(name, _)| format!("{}/{}/{name}@{}", loaded.tag, view.theme.as_deref().unwrap_or(""), view.ratio))
+            .collect();
+        let etag = format!("\"{}-r{:016x}\"", loaded.tag, fnv(&keys[view.want]));
+        match self.image(&loaded, view, keys) {
             Ok((png, ms)) => {
                 let cache = format!("public, max-age={}", server.max_age);
                 let mut r = Response::cached(req, "image/png", png.to_vec(), etag, &cache);
@@ -207,9 +235,19 @@ fn fnv(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
-/// `raster/{z}/{x}/{y}.png`, `…@2x.png`, `raster/512/{z}/{x}/{y}.png`: the tile's centre and zoom, drawn with a
-/// margin that is cut away.
-fn tile_view(path: &str) -> Option<View> {
+/// Tiles per side of the metatile of a `size`-pixel tile at level `z` and pixel ratio `ratio`: [`META`], fewer where
+/// the level has fewer tiles or the image with its margin would be larger than `max_texture` physical pixels.
+fn meta_side(z: u32, size: u32, ratio: u32, max_texture: u32) -> u32 {
+    let mut n = META.min(1 << z.min(31));
+    while n > 1 && (n * size + 2 * MARGIN) * ratio > max_texture {
+        n /= 2;
+    }
+    n
+}
+
+/// `raster/{z}/{x}/{y}.png`, `…@2x.png`, `raster/512/{z}/{x}/{y}.png`: the metatile the tile belongs to – its
+/// centre and zoom, drawn with a margin that is cut away – and every tile in it.
+fn tile_view(path: &str, max_texture: u32) -> Option<View> {
     let rest = path.strip_prefix("raster/")?;
     let (size, rest) = match rest.strip_prefix("512/") {
         Some(r) => (512, r),
@@ -225,21 +263,23 @@ fn tile_view(path: &str) -> Option<View> {
         return None;
     }
     let id = TileId::new(z as u8, x, y);
+    let meta = meta_side(z, size, ratio, max_texture);
+    let (mx, my) = (id.x / meta * meta, id.y / meta * meta);
     let scale = f64::from(1u32 << z);
-    let (lon, lat) = world_to_lon_lat((f64::from(id.x) + 0.5) / scale, (f64::from(id.y) + 0.5) / scale);
+    let half = f64::from(meta) / 2.0;
+    let (lon, lat) = world_to_lon_lat((f64::from(mx) + half) / scale, (f64::from(my) + half) / scale);
     // A 512-pixel tile shows the area of the 256-pixel one at twice the scale.
     let zoom = f64::from(z) + if size == 512 { 1.0 } else { 0.0 };
-    let side = size + 2 * MARGIN;
-    Some(View {
-        lon,
-        lat,
-        zoom,
-        width: side,
-        height: side,
-        ratio,
-        theme: None,
-        crop: Some((MARGIN * ratio, MARGIN * ratio, size * ratio, size * ratio)),
-    })
+    let side = meta * size + 2 * MARGIN;
+    let mut images = Vec::with_capacity((meta * meta) as usize);
+    for j in 0..meta {
+        for i in 0..meta {
+            let name = format!("{size}/{z}/{}/{}", mx + i, my + j);
+            images.push((name, ((MARGIN + i * size) * ratio, (MARGIN + j * size) * ratio, size * ratio, size * ratio)));
+        }
+    }
+    let want = ((id.y - my) * meta + (id.x - mx)) as usize;
+    Some(View { lon, lat, zoom, width: side, height: side, ratio, theme: None, images, want })
 }
 
 /// `static?lon=&lat=&zoom=&w=&h=&ratio=`.
@@ -254,10 +294,12 @@ fn static_view(q: &HashMap<&str, &str>) -> Option<View> {
         && (1..=4).contains(&ratio)
         && (1..=MAX_SIDE).contains(&(width * ratio))
         && (1..=MAX_SIDE).contains(&(height * ratio));
-    ok.then_some(View { lon, lat, zoom, width, height, ratio, theme: None, crop: None })
+    let name = format!("static/{lon:.6}/{lat:.6}/{zoom:.3}/{width}x{height}");
+    let all = (0, 0, width * ratio, height * ratio);
+    ok.then_some(View { lon, lat, zoom, width, height, ratio, theme: None, images: vec![(name, all)], want: 0 })
 }
 
-/// Draws a view: loads the tiles it needs from the set, renders offscreen, cuts and encodes a PNG.
+/// Draws a view: loads the tiles it needs from the set, renders offscreen, cuts and encodes a PNG per image.
 fn draw(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -265,7 +307,7 @@ fn draw(
     target: &mut Option<Offscreen>,
     loaded: &Loaded,
     view: &View,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<Vec<u8>>, String> {
     let (pw, ph) = (view.width * view.ratio, view.height * view.ratio);
     // Maps of a replaced set are dropped.
     maps.retain(|(tag, _), _| *tag == loaded.tag);
@@ -304,13 +346,20 @@ fn draw(
     }
     let target = target.as_mut().expect("set");
     target.render(map).map_err(|e| e.to_string())?;
-    let (cx, cy, cw, ch) = view.crop.unwrap_or((0, 0, pw, ph));
+    view.images
+        .iter()
+        .map(|(_, crop)| encode_png(&cut(&target.pixels, pw, *crop), crop.2, crop.3).map_err(|e| e.to_string()))
+        .collect()
+}
+
+/// The part `crop` of an RGBA image `width` pixels wide.
+fn cut(rgba: &[u8], width: u32, (cx, cy, cw, ch): Crop) -> Vec<u8> {
     let mut pixels = Vec::with_capacity((cw * ch * 4) as usize);
     for row in cy..cy + ch {
-        let start = ((row * pw + cx) * 4) as usize;
-        pixels.extend_from_slice(&target.pixels[start..start + (cw * 4) as usize]);
+        let start = ((row * width + cx) * 4) as usize;
+        pixels.extend_from_slice(&rgba[start..start + (cw * 4) as usize]);
     }
-    encode_png(&pixels, cw, ch).map_err(|e| e.to_string())
+    pixels
 }
 
 /// `"maxzoom": <n>` in `meta.json`.
@@ -338,17 +387,119 @@ mod tests {
 
     #[test]
     fn views() {
-        let v = tile_view("raster/1/1/0@2x.png").unwrap();
-        assert!((v.lon - 90.0).abs() < 1e-9 && v.lat > 0.0 && v.zoom == 1.0);
-        assert_eq!((v.width, v.ratio, v.crop), (384, 2, Some((128, 128, 512, 512))));
-        assert_eq!(tile_view("raster/512/3/1/2.png").map(|v| (v.zoom, v.width)), Some((4.0, 640)));
-        assert!(tile_view("raster/3/8/0.png").is_none() && tile_view("raster/3/1.png").is_none());
+        // z1: a metatile of 2 × 2 tiles, the tile asked for at the top right; centred on the world's centre.
+        let v = tile_view("raster/1/1/0@2x.png", 16384).unwrap();
+        assert!(v.lon.abs() < 1e-9 && v.lat.abs() < 1e-9 && v.zoom == 1.0);
+        assert_eq!((v.width, v.ratio, v.want), (640, 2, 1));
+        assert_eq!(v.images[1], ("256/1/1/0".to_string(), (640, 128, 512, 512)));
+        assert_eq!(tile_view("raster/512/3/1/2.png", 16384).map(|v| (v.zoom, v.width)), Some((4.0, 1152)));
+        assert!(tile_view("raster/3/8/0.png", 16384).is_none() && tile_view("raster/3/1.png", 16384).is_none());
         let q: HashMap<&str, &str> =
             [("lon", "13.4"), ("lat", "52.5"), ("zoom", "12"), ("w", "800"), ("h", "600")].into();
-        assert_eq!(static_view(&q).map(|v| (v.width, v.ratio)), Some((800, 1)));
+        assert_eq!(static_view(&q).map(|v| (v.width, v.ratio, v.images[0].1)), Some((800, 1, (0, 0, 800, 600))));
         let q: HashMap<&str, &str> = [("lon", "13.4"), ("lat", "52.5"), ("zoom", "12"), ("w", "3000")].into();
         assert!(static_view(&q).is_none());
         assert_eq!(meta_max_zoom("{\"maxzoom\": 14,"), Some(14));
+    }
+
+    #[test]
+    fn metatiles() {
+        // Level 0 has one tile; a 512-pixel tile at ratio 2 with its neighbour would be 2304 pixels wide – too large
+        // for an adapter with WebGL 2's 2048.
+        assert_eq!(meta_side(0, 256, 1, 2048), 1);
+        assert_eq!(meta_side(15, 256, 2, 2048), 2);
+        assert_eq!(meta_side(15, 512, 2, 2048), 1);
+        assert_eq!(meta_side(15, 512, 2, 8192), 2);
+        // Neighbours in one metatile are cut side by side from one image; every tile of it is named once.
+        let a = tile_view("raster/15/17576/10808.png", 8192).unwrap();
+        let b = tile_view("raster/15/17577/10808.png", 8192).unwrap();
+        assert_eq!((a.lon, a.lat, a.images.clone()), (b.lon, b.lat, b.images.clone()));
+        let (ca, cb) = (a.images[a.want].1, b.images[b.want].1);
+        assert_eq!((ca.0 + ca.2, ca.1), (cb.0, cb.1));
+        let names: Vec<&str> = a.images.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["256/15/17576/10808", "256/15/17577/10808", "256/15/17576/10809", "256/15/17577/10809"]);
+        // The next metatile to the right.
+        let c = tile_view("raster/15/17578/10808.png", 8192).unwrap();
+        assert!(c.lon > a.lon && (c.lat - a.lat).abs() < 1e-12 && c.want == 0);
+    }
+
+    fn decode(png: &[u8]) -> (u32, Vec<u8>) {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).unwrap();
+        buf.truncate(info.buffer_size());
+        (info.width, buf)
+    }
+
+    /// Columns `from..to` of an RGBA image `width` pixels wide.
+    fn columns(rgba: &[u8], width: u32, from: u32, to: u32) -> Vec<u8> {
+        let rows = rgba.len() as u32 / 4 / width;
+        cut(rgba, width, (from, 0, to - from, rows))
+    }
+
+    /// Neighbouring raster tiles drawn on a real adapter from the synthetic town (scripts/render-fixtures.sh; the
+    /// tile set's directory in `BIRDOKULO_RASTER_TILES` – set by the lavapipe job in CI, skipped without it or
+    /// without an adapter): the strip along the edge two tiles of one metatile share is the same as in one image of
+    /// both, whichever tile is asked for first; at a metatile's edge, the strip a metatile draws beyond its edge is
+    /// compared with the neighbouring tile and the share of pixels that differ is printed (labels are placed per
+    /// metatile there).
+    #[test]
+    fn neighbours_share_their_edge() {
+        let Ok(dir) = std::env::var("BIRDOKULO_RASTER_TILES") else {
+            eprintln!("skipped: BIRDOKULO_RASTER_TILES not set (a tile set of scripts/render-fixtures.sh)");
+            return;
+        };
+        let (device, queue, adapter) = match super::device(false) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("skipped: {e}");
+                return;
+            }
+        };
+        eprintln!("adapter: {adapter}");
+        let loaded = crate::serve::Set::open(std::path::Path::new(&dir), None).unwrap().get();
+        let max = device.limits().max_texture_dimension_2d;
+        // A fresh map and target for every image: nothing carried over from an earlier draw.
+        let draw_view = |v: &View| {
+            draw(&device, &queue, &mut HashMap::new(), &mut None, &loaded, v).unwrap().into_iter().map(|p| decode(&p))
+        };
+        let path = |x: u32| format!("raster/16/{x}/21617.png");
+        let tile = |x: u32| {
+            let v = tile_view(&path(x), max).unwrap();
+            draw_view(&v).nth(v.want).unwrap()
+        };
+        // The town centre at z16 (the lake, Hauptstraße): tiles 35152 and 35153 share a metatile (its lower row),
+        // 35154 begins the next one – Hauptstraße's label crosses that edge.
+        let (b, a) = (tile(35153), tile(35152));
+        assert_eq!((a.0, b.0), (256, 256));
+        let k = 32;
+        let seam = [columns(&a.1, 256, 256 - k, 256), columns(&b.1, 256, 0, k)];
+        // Both tiles as one image.
+        let mut whole = tile_view(&path(35152), max).unwrap();
+        let (left, top, _, _) = whole.images[whole.want].1;
+        whole.images = vec![("whole".into(), (left, top, 512, 256))];
+        whole.want = 0;
+        let (w, pair) = draw_view(&whole).next().unwrap();
+        assert_eq!(seam, [columns(&pair, w, 256 - k, 256), columns(&pair, w, 256, 256 + k)]);
+        // Across a metatile's edge: what the metatile of 35152/35153 draws in its margin beyond 35153, and 35154.
+        let mut beyond = tile_view(&path(35153), max).unwrap();
+        let (left, top, _, _) = beyond.images[beyond.want].1;
+        beyond.images = vec![("beyond".into(), (left + 256, top, MARGIN, 256))];
+        beyond.want = 0;
+        let (_, margin) = draw_view(&beyond).next().unwrap();
+        let c = tile(35154);
+        let next = columns(&c.1, 256, 0, MARGIN);
+        let colours: std::collections::HashSet<&[u8]> = next.chunks(4).collect();
+        assert!(colours.len() > 8, "the strip beyond the metatile is blank");
+        let differ = margin
+            .chunks(4)
+            .zip(next.chunks(4))
+            .filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 8))
+            .count();
+        let share = differ as f64 / (margin.len() / 4) as f64;
+        eprintln!("pixels that differ across a metatile edge (64 px strip): {:.2} %", share * 100.0);
+        // Roads and areas meet; only labels may differ.
+        assert!(share < 0.25, "{share}");
     }
 
     #[test]

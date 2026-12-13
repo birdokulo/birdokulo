@@ -26,6 +26,9 @@ external void _mapFree(Pointer<Void> a0);
 @Native<Pointer<Uint8> Function(Pointer<Void>)>(symbol: 'birdokulo_map_adapter')
 external Pointer<Uint8> _mapAdapter(Pointer<Void> a0);
 
+@Native<Int32 Function(Pointer<Void>)>(symbol: 'birdokulo_map_adapter_type')
+external int _mapAdapterType(Pointer<Void> a0);
+
 @Native<Pointer<Uint8> Function()>(symbol: 'birdokulo_map_attribution')
 external Pointer<Uint8> _mapAttribution();
 
@@ -347,7 +350,7 @@ class MapEngine {
 
   /// The C ABI version this binding is written for; [create] refuses a library of another major version or an
   /// older minor one.
-  static const abiMajor = 1, abiMinor = 3;
+  static const abiMajor = 1, abiMinor = 4;
 
   /// The library's C ABI version as (major, minor).
   static (int, int) get abiVersion {
@@ -579,6 +582,10 @@ class MapEngine {
 
   static String get attribution => _cString(_mapAttribution());
   String get adapter => _cString(_mapAdapter(_map));
+
+  /// The adapter's kind (C ABI 1.4): 0 other or unknown, 1 integrated GPU, 2 discrete GPU, 3 virtual GPU, 4 CPU – a
+  /// software rasteriser that draws, but slowly (an app may prefer server-drawn raster tiles there).
+  int get adapterType => _mapAdapterType(_map);
 
   void dispose() {
     _mapFree(_map);

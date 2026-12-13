@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The raster image server (ghcr.io/birdokulo/birdokulo-map-prep:<version>, built and pushed by release.yml, 0.2.3):
+# `birdokulo-map-prep serve --raster` for hosts without a GPU. Unlike the geocoder's image (Containerfile) it cannot be
+# empty: wgpu loads the Vulkan driver at run time, so it is the release's glibc program on Debian with Mesa's software
+# Vulkan driver (lavapipe, package mesa-vulkan-drivers, with the Vulkan loader libvulkan1) – about 200 MB, most of it
+# LLVM (OPEN: the size, until the first run). The base is pinned by digest (debian:trixie-slim, 2026-12-13): updating
+# it, for Debian's security fixes, is a change of this line. One platform per build: release.yml builds amd64 and arm64
+# on runners of their own (the package installation runs, so no emulation) and joins them in one manifest. The build
+# context holds the program as <platform>/birdokulo-map-prep (e.g. linux/amd64/…) and LICENSE, THIRD_PARTY_LICENSES.txt.
+# It runs as an unprivileged user, writes nothing (Mesa's shader cache is off; a read-only root file system works)
+# and serves the tile set in /data. Usage: docs/operation.md, "Raster images without a GPU".
+FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+ARG TARGETPLATFORM
+ARG VERSION=dev
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends mesa-vulkan-drivers \
+ && rm -rf /var/lib/apt/lists/*
+COPY ${TARGETPLATFORM}/birdokulo-map-prep /usr/local/bin/birdokulo-map-prep
+COPY LICENSE THIRD_PARTY_LICENSES.txt /usr/share/doc/birdokulo-map-prep/
+ENV MESA_SHADER_CACHE_DISABLE=true
+LABEL org.opencontainers.image.title="birdokulo-map-prep" \
+      org.opencontainers.image.description="birdokulo map tiles and raster images drawn without a GPU (Mesa lavapipe)" \
+      org.opencontainers.image.source="https://github.com/birdokulo/birdokulo" \
+      org.opencontainers.image.documentation="https://birdokulo.github.io/birdokulo/operation.html" \
+      org.opencontainers.image.licenses="AGPL-3.0-or-later" \
+      org.opencontainers.image.version="${VERSION}"
+USER 65532:65532
+EXPOSE 8080
+VOLUME ["/data"]
+ENTRYPOINT ["/usr/local/bin/birdokulo-map-prep"]
+CMD ["serve", "--host", "0.0.0.0", "--port", "8080", "--archive", "/data/de.bmap", "--raster"]

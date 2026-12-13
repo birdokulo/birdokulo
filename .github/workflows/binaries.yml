@@ -5,10 +5,13 @@
 # ci.yml (every platform builds before a release, version `dev`) and release.yml (which attaches them). Platforms as
 # falkOSS builds them: macOS arm64, Windows x64, Linux x64 and arm64.
 #
-# `birdokulo-map-prep serve --raster` (feature `raster`, 0.2.2) is built in on macOS and Windows only: it draws with
-# wgpu, which loads the GPU driver (Vulkan, GL) at run time with dlopen – a static musl program cannot load shared
-# libraries (docs/map.md, "Raster images"), so the Linux programs leave it out; on Linux build it from source with
-# `--features raster`.
+# `birdokulo-map-prep serve --raster` (feature `raster`, 0.2.2) draws with wgpu, which loads the GPU driver (Vulkan,
+# GL) at run time with dlopen. It is built in on macOS and Windows, where the drivers are part of the system. A static
+# musl program cannot load shared libraries, so the musl programs leave it out; since 0.2.3 `birdokulo-map-prep` is
+# also built for glibc (`<target>` x86_64- and aarch64-unknown-linux-gnu) with the feature – on Ubuntu 22.04, the
+# oldest runner image there is, so it needs glibc 2.35 or later (checked below; docs/operation.md, "Raster images
+# without a GPU"). cargo binstall takes the glibc build on a glibc system and the musl one on Alpine and the like.
+# `birdokulo` itself stays musl-only.
 name: Programs
 
 on:
@@ -34,20 +37,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: aarch64-apple-darwin, runner: macos-latest, ext: "", features: "birdokulo-map-prep/raster" }
-          - { target: x86_64-pc-windows-msvc, runner: windows-latest, ext: .exe, features: "birdokulo-map-prep/raster" }
-          - { target: x86_64-unknown-linux-musl, runner: ubuntu-latest, ext: "", features: "" }
-          - { target: aarch64-unknown-linux-musl, runner: ubuntu-24.04-arm, ext: "", features: "" }
+          # geocoder: whether `birdokulo` is built too; glibc: the newest glibc symbol version the program may need.
+          - { target: aarch64-apple-darwin, runner: macos-latest, ext: "", features: "birdokulo-map-prep/raster", geocoder: true, glibc: "" }
+          - { target: x86_64-pc-windows-msvc, runner: windows-latest, ext: .exe, features: "birdokulo-map-prep/raster", geocoder: true, glibc: "" }
+          - { target: x86_64-unknown-linux-musl, runner: ubuntu-latest, ext: "", features: "", geocoder: true, glibc: "" }
+          - { target: aarch64-unknown-linux-musl, runner: ubuntu-24.04-arm, ext: "", features: "", geocoder: true, glibc: "" }
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04, ext: "", features: "birdokulo-map-prep/raster", geocoder: false, glibc: "2.35" }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-22.04-arm, ext: "", features: "birdokulo-map-prep/raster", geocoder: false, glibc: "2.35" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # birdokulo-http embeds the web app's build (crates/birdokulo-http/web/).
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        if: matrix.geocoder
         with:
           package_json_file: web/package.json
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.geocoder
         with:
           node-version: 26
       - name: Web app – build
+        if: matrix.geocoder
         working-directory: web
         shell: bash
         run: |
@@ -66,9 +75,31 @@ jobs:
         shell: bash
         env:
           FEATURES: ${{ matrix.features }}
+          GEOCODER: ${{ matrix.geocoder }}
         run: |
-          cargo build --release --locked -p birdokulo -p birdokulo-map-prep --target ${{ matrix.target }} \
-            ${FEATURES:+--features "$FEATURES"}
+          packages="-p birdokulo-map-prep"
+          if [ "$GEOCODER" = true ]; then packages="-p birdokulo $packages"; fi
+          # shellcheck disable=SC2086 # the packages are separate words
+          cargo build --release --locked $packages --target ${{ matrix.target }} ${FEATURES:+--features "$FEATURES"}
+      # The glibc programs: only the C library and its parts as shared libraries (the GPU driver is loaded at run
+      # time), and no glibc symbol newer than the baseline of the matrix.
+      - name: Shared libraries and glibc version
+        if: matrix.glibc != ''
+        env:
+          TARGET: ${{ matrix.target }}
+          GLIBC: ${{ matrix.glibc }}
+        run: |
+          set -euo pipefail
+          bin="target/$TARGET/release/birdokulo-map-prep"
+          readelf -d "$bin" | grep NEEDED | tee needed.txt
+          if grep -vE '\[(libc|libm|libgcc_s|libpthread|libdl|librt|ld-linux-(x86-64|aarch64))\.so[.0-9]*\]' needed.txt; then
+            echo "::error::$bin needs a shared library beyond glibc's"; exit 1
+          fi
+          newest=$(objdump -T "$bin" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/GLIBC_//' | sort -uV | tail -n 1)
+          echo "newest glibc symbol: $newest (baseline $GLIBC)"
+          if [ "$(printf '%s\n%s\n' "$newest" "$GLIBC" | sort -V | tail -n 1)" != "$GLIBC" ]; then
+            echo "::error::$bin needs glibc $newest, newer than the baseline $GLIBC"; exit 1
+          fi
       # Each archive: one folder named like the archive, with the programs, the README and the licence.
       - name: Archives
         shell: bash
@@ -77,6 +108,7 @@ jobs:
           TARGET: ${{ matrix.target }}
           EXT: ${{ matrix.ext }}
           FEATURES: ${{ matrix.features }}
+          GEOCODER: ${{ matrix.geocoder }}
         run: |
           set -euo pipefail
           bin="target/$TARGET/release"
@@ -97,7 +129,7 @@ jobs:
             "$dir/$1$EXT" --version
             if [ -n "$FEATURES" ] && [ "$1" = birdokulo-map-prep ]; then "$dir/$1$EXT" serve --help | grep -q -- --raster; fi
           }
-          pack birdokulo birdokulo birdo
+          if [ "$GEOCODER" = true ]; then pack birdokulo birdokulo birdo; fi
           pack birdokulo-map-prep birdokulo-map-prep
           ls -l out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

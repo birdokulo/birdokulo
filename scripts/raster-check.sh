@@ -4,19 +4,27 @@
 # Vulkan on the CPU, without a GPU: the server must start, name its adapter, and answer a PNG tile and a static image of
 # the synthetic town (tests/fixtures/map/musterstadt.osm, prepared by scripts/render-fixtures.sh). Then the same
 # forced onto wgpu's fallback adapter (`--raster-software`).
-#   scripts/raster-check.sh <tiles dir> <out dir>
+#   scripts/raster-check.sh <tiles dir> <out dir> [program]
+# Without a program it builds `birdokulo-map-prep` with cargo; with one (a release program, e.g. the glibc build of
+# binaries.yml) it checks that program as it is.
 set -eu
 root="$(cd "$(dirname "$0")/.." && pwd)"
-tiles="$1"
-out="$2"
-mkdir -p "$out"
+tiles="$(cd "$1" && pwd)"
+mkdir -p "$2"
+out="$(cd "$2" && pwd)"
+prog="${3:-}"
+if [ -n "$prog" ]; then prog="$(cd "$(dirname "$prog")" && pwd)/$(basename "$prog")"; fi
 cd "$root"
-cargo build --release --locked -p birdokulo-map-prep --features raster
+if [ -z "$prog" ]; then
+  cargo build --release --locked -p birdokulo-map-prep --features raster
+  prog=target/release/birdokulo-map-prep
+fi
+"$prog" --version
 
 check() { # name, extra serve arguments…
   name="$1"; shift
   port=18120
-  target/release/birdokulo-map-prep serve --dir "$tiles" --raster --port "$port" "$@" > "$out/serve-$name.log" 2>&1 &
+  "$prog" serve --dir "$tiles" --raster --port "$port" "$@" > "$out/serve-$name.log" 2>&1 &
   pid=$!
   trap 'kill "$pid" 2>/dev/null || true' EXIT
   i=0
@@ -42,6 +50,11 @@ check() { # name, extra serve arguments…
     [ "$size" -gt 2000 ] || { echo "::error::$f is almost empty"; exit 1; }
   done
   grep -i '^server-timing' "$out/headers-$name.txt" || true
+  # Its right neighbour shares the metatile (2 × 2 tiles drawn as one image): it comes from the cache.
+  curl -fsS -D "$out/headers-$name-neighbour.txt" -o "$out/raster-$name-neighbour.png" \
+    "http://127.0.0.1:$port/raster/15/17577/10808.png"
+  grep -qi '^server-timing: render;dur=0.0' "$out/headers-$name-neighbour.txt" \
+    || { echo "::error::the neighbour in the metatile was drawn again"; cat "$out/headers-$name-neighbour.txt"; exit 1; }
   kill "$pid"
   wait "$pid" 2>/dev/null || true
   trap - EXIT
