@@ -14,6 +14,7 @@
 #![allow(unsafe_code)] // The C ABI needs raw pointers; every use is checked and commented.
 
 pub mod addons;
+pub mod iosurface;
 pub mod v12;
 pub mod v13;
 pub mod v14;
@@ -77,6 +78,8 @@ pub struct BirdokuloMap {
     layers: layers::Buffers,
     /// The host's surface the map draws into (`birdokulo_map_new_for_surface`), instead of `target`.
     surface: Option<v12::SurfaceTarget>,
+    /// The host's IOSurfaces the map draws into (`birdokulo_map_new_for_iosurfaces`, ABI 1.4), instead of `target`.
+    iosurfaces: Option<iosurface::IoSurfaceTarget>,
     /// The last screenshot (`birdokulo_map_screenshot_png`).
     png: Vec<u8>,
 }
@@ -126,6 +129,7 @@ pub extern "C" fn birdokulo_map_new(width: u32, height: u32, pixel_ratio: f64, m
         points: Vec::new(),
         layers: layers::Buffers::default(),
         surface: None,
+        iosurfaces: None,
         png: Vec::new(),
     }))
 }
@@ -211,7 +215,7 @@ pub unsafe extern "C" fn birdokulo_map_resize(map: *mut BirdokuloMap, width: u32
     let Some(m) = (unsafe { get(map) }) else { return };
     if let Some(s) = m.surface.as_mut() {
         s.resize(m.map.device(), width, height);
-    } else if m.target.size() != (width.max(1), height.max(1)) {
+    } else if m.iosurfaces.is_none() && m.target.size() != (width.max(1), height.max(1)) {
         m.target = Offscreen::new(m.map.device(), width, height);
     }
     m.map.resize(width, height, pixel_ratio);
@@ -635,7 +639,7 @@ pub unsafe extern "C" fn birdokulo_map_needs_redraw(map: *mut BirdokuloMap) -> i
 pub unsafe extern "C" fn birdokulo_map_render(map: *mut BirdokuloMap) -> *const u8 {
     // SAFETY: see `get`.
     let Some(m) = (unsafe { get(map) }) else { return std::ptr::null() };
-    if m.surface.is_some() {
+    if m.surface.is_some() || m.iosurfaces.is_some() {
         return std::ptr::null();
     }
     match m.target.render(&mut m.map) {
@@ -657,7 +661,11 @@ pub unsafe extern "C" fn birdokulo_map_stat(map: *mut BirdokuloMap, what: u32) -
     let Some(m) = (unsafe { get(map) }) else { return f64::NAN };
     let s = m.map.stats();
     match what {
-        0 => m.surface.as_ref().map_or(m.target.frame_ms, |s| s.frame_ms),
+        0 => match (&m.surface, &m.iosurfaces) {
+            (Some(s), _) => s.frame_ms,
+            (_, Some(t)) => t.frame_ms,
+            _ => m.target.frame_ms,
+        },
         1 => s.cpu_ms,
         2 => s.tiles as f64,
         3 => s.draw_calls as f64,

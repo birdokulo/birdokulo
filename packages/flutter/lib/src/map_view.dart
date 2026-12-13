@@ -17,6 +17,9 @@ import 'package:flutter/services.dart';
 
 import 'engine.dart';
 
+/// The plugin that makes IOSurfaces and shows them as Flutter textures (darwin/, iOS and macOS).
+const _textureChannel = MethodChannel('birdokulo_sdk/texture');
+
 /// The map: draws with the engine on demand, fetches tiles, handles drag, scroll, pinch and double tap.
 ///
 /// When the GPU cannot draw the map, [onError] gets a [MapError] (at the start: no adapter, limits, device – show
@@ -49,6 +52,10 @@ class MapView extends StatefulWidget {
   final (double, double)? zoomRange;
   /// Let the map glide on after a one-finger drag is released (the engine's fling). Off by default.
   final bool inertia;
+  /// On iOS and macOS, draw into IOSurfaces shown as a Flutter [Texture] – no copy through the CPU (docs/map.md,
+  /// "Flutter without a copy"). On by default; where the plugin is missing or the surfaces cannot be made, and
+  /// elsewhere, the map draws into RGBA copied into an image.
+  final bool zeroCopy;
 
   const MapView(
       {super.key,
@@ -64,7 +71,8 @@ class MapView extends StatefulWidget {
       this.onViewChange,
       this.twoD = false,
       this.zoomRange,
-      this.inertia = false});
+      this.inertia = false,
+      this.zeroCopy = true});
 
   @override
   State<MapView> createState() => MapViewState();
@@ -77,6 +85,13 @@ class MapViewState extends State<MapView> {
   /// The add-ons' archives by the engine's add-on id.
   final Map<int, TileArchive> _addons = {};
   ui.Image? _image;
+  /// The Flutter texture the engine's IOSurfaces are shown as (iOS, macOS), null on the RGBA path.
+  int? _texture;
+  /// The texture's engine is being made or given new surfaces: no frames meanwhile; the size asked for last.
+  bool _creating = false;
+  /// A frame has been drawn into the texture (until then the background shows).
+  bool _textureShown = false;
+  (Size, double)? _wanted;
   bool _drawing = false;
   bool _again = false;
   Size _size = Size.zero;
@@ -151,6 +166,8 @@ class MapViewState extends State<MapView> {
     }
     _engine?.dispose();
     _image?.dispose();
+    final texture = _texture;
+    if (texture != null) unawaited(_textureChannel.invokeMethod<void>('dispose', {'id': texture}).catchError((_) {}));
     super.dispose();
   }
 
@@ -221,29 +238,110 @@ class MapViewState extends State<MapView> {
     final w = (size.width * ratio).round(), h = (size.height * ratio).round();
     if (w <= 0 || h <= 0) return;
     if (_failed) return;
+    if (_creating) {
+      _wanted = (size, ratio);
+      return;
+    }
     if (_engine == null) {
+      if (widget.zeroCopy && (Platform.isIOS || Platform.isMacOS)) {
+        unawaited(_createOnTexture(size, ratio, w, h));
+        return;
+      }
       try {
         _engine = MapEngine.create(w, h, ratio);
       } on MapError catch (e) {
         _fail(e);
         return;
       }
-      final engine = _engine!;
-      _status = engine.adapter;
-      final range = widget.zoomRange;
-      if (range != null) engine.setZoomRange(range.$1, range.$2);
-      if (widget.twoD) {
-        _twoD = engine.set2d(true);
-        _footprints = _twoD;
-      }
-      unawaited(_loadMeta());
-      widget.onEngine?.call();
+      _engineMade();
     } else if (_engine!.width != w || _engine!.height != h || _ratio != ratio) {
+      if (_texture != null) {
+        unawaited(_resizeTexture(size, ratio, w, h));
+        return;
+      }
       _engine!.resize(w, h, ratio);
     }
     _size = size;
     _ratio = ratio;
     _schedule();
+  }
+
+  /// Settings for a new engine.
+  void _engineMade() {
+    final engine = _engine!;
+    _status = engine.adapter;
+    final range = widget.zoomRange;
+    if (range != null) engine.setZoomRange(range.$1, range.$2);
+    if (widget.twoD) {
+      _twoD = engine.set2d(true);
+      _footprints = _twoD;
+    }
+    unawaited(_loadMeta());
+    widget.onEngine?.call();
+  }
+
+  /// The engine on IOSurfaces from the plugin, shown as a texture; the RGBA path if the plugin cannot make them.
+  Future<void> _createOnTexture(Size size, double ratio, int w, int h) async {
+    _creating = true;
+    int? id;
+    try {
+      final made = await _textureChannel.invokeMapMethod<String, Object?>('create', {'width': w, 'height': h});
+      id = made!['id']! as int;
+      final surfaces = (made['surfaces']! as List).cast<int>();
+      if (!mounted) throw StateError('disposed');
+      _engine = MapEngine.createForIOSurfaces(surfaces, w, h, ratio);
+      _texture = id;
+    } on MapError catch (e) {
+      // The GPU will not draw: the RGBA path would not either.
+      if (id != null) unawaited(_textureChannel.invokeMethod<void>('dispose', {'id': id}).catchError((_) {}));
+      _creating = false;
+      _fail(e);
+      return;
+    } catch (_) {
+      // No plugin (tests, other embedders) or no IOSurfaces: draw into RGBA.
+      if (id != null) unawaited(_textureChannel.invokeMethod<void>('dispose', {'id': id}).catchError((_) {}));
+      _creating = false;
+      if (!mounted) return;
+      try {
+        _engine = MapEngine.create(w, h, ratio);
+      } on MapError catch (e) {
+        _fail(e);
+        return;
+      }
+    }
+    _creating = false;
+    _engineMade();
+    _size = size;
+    _ratio = ratio;
+    if (mounted) setState(() {});
+    _again = false;
+    _schedule();
+    _ensureWanted();
+  }
+
+  /// New IOSurfaces for a new size.
+  Future<void> _resizeTexture(Size size, double ratio, int w, int h) async {
+    _creating = true;
+    try {
+      final made = await _textureChannel
+          .invokeMapMethod<String, Object?>('resize', {'id': _texture, 'width': w, 'height': h});
+      final surfaces = (made!['surfaces']! as List).cast<int>();
+      _engine?.setIOSurfaces(surfaces, w, h, ratio);
+    } catch (_) {
+      // Keep the old surfaces: the map stays at its old size, scaled.
+    }
+    _creating = false;
+    _size = size;
+    _ratio = ratio;
+    _schedule();
+    _ensureWanted();
+  }
+
+  /// A size asked for while the engine was being made or given surfaces.
+  void _ensureWanted() {
+    final wanted = _wanted;
+    _wanted = null;
+    if (wanted != null && mounted) _ensureEngine(wanted.$1, wanted.$2);
   }
 
   /// The map cannot draw: tell the host once, and draw no more.
@@ -256,7 +354,7 @@ class MapViewState extends State<MapView> {
 
   void _schedule() {
     if (_failed) return;
-    if (_drawing) {
+    if (_drawing || _creating) {
       _again = true;
       return;
     }
@@ -276,22 +374,32 @@ class MapViewState extends State<MapView> {
     }
     _drawing = true;
     final watch = Stopwatch()..start();
-    final pixels = engine.render();
+    final texture = _texture;
+    // On a texture: the IOSurface drawn into (the GPU is done with it), shown from Flutter's next frame on.
+    final shown = texture == null ? -1 : engine.presentIOSurface();
+    final pixels = texture == null ? engine.render() : null;
     final error = engine.error;
     if (error != null && error.kind != MapErrorKind.frame) {
       _drawing = false;
       _fail(error);
       return;
     }
-    if (pixels != null) {
-      final buffer = await ui.ImmutableBuffer.fromUint8List(pixels);
-      final descriptor = ui.ImageDescriptor.raw(buffer,
-          width: engine.width, height: engine.height, pixelFormat: ui.PixelFormat.rgba8888);
-      final codec = await descriptor.instantiateCodec();
-      final frame = await codec.getNextFrame();
-      codec.dispose();
-      descriptor.dispose();
-      buffer.dispose();
+    if (shown >= 0) {
+      unawaited(_textureChannel.invokeMethod<void>('frame', {'id': texture, 'index': shown}));
+    }
+    if (pixels != null || shown >= 0) {
+      ui.Image? image;
+      if (pixels != null) {
+        final buffer = await ui.ImmutableBuffer.fromUint8List(pixels);
+        final descriptor = ui.ImageDescriptor.raw(buffer,
+            width: engine.width, height: engine.height, pixelFormat: ui.PixelFormat.rgba8888);
+        final codec = await descriptor.instantiateCodec();
+        final frame = await codec.getNextFrame();
+        codec.dispose();
+        descriptor.dispose();
+        buffer.dispose();
+        image = frame.image;
+      }
       final old = _image;
       _frameTimes.add(watch.elapsedMicroseconds / 1000);
       if (_frameTimes.length > 60) _frameTimes.removeAt(0);
@@ -299,9 +407,10 @@ class MapViewState extends State<MapView> {
       final sorted = [..._frameTimes]..sort();
       if (mounted) {
         setState(() {
-          _image = frame.image;
+          if (image != null) _image = image;
+          if (shown >= 0) _textureShown = true;
           _status = 'engine ${s.frameMs.toStringAsFixed(1)} ms (CPU ${s.cpuMs.toStringAsFixed(1)}'
-              '${s.gpuMs.isNaN ? '' : ', GPU ${s.gpuMs.toStringAsFixed(1)}'}) · to image '
+              '${s.gpuMs.isNaN ? '' : ', GPU ${s.gpuMs.toStringAsFixed(1)}'}) · ${texture == null ? 'to image' : 'to texture'} '
               '${sorted[sorted.length ~/ 2].toStringAsFixed(1)} ms · ${s.tiles} tiles · ${s.drawCalls} draws · '
               '${(s.triangles / 1000).toStringAsFixed(0)}k triangles · ${s.labels} labels · '
               'z ${engine.view.zoom.toStringAsFixed(1)} · pitch ${engine.orientation.pitch.toStringAsFixed(0)}° · '
@@ -321,7 +430,7 @@ class MapViewState extends State<MapView> {
           _viewChanges.add(revision);
         }
       }
-      old?.dispose();
+      if (image != null) old?.dispose();
     }
     _drawing = false;
     if (_again || engine.needsRedraw || engine.loading) {
@@ -540,9 +649,11 @@ class MapViewState extends State<MapView> {
           onDoubleTap: () {},
           child: Stack(children: [
             Positioned.fill(
-              child: _image == null
-                  ? const ColoredBox(color: Color(0xfff3f1ec))
-                  : RawImage(image: _image, fit: BoxFit.fill, filterQuality: FilterQuality.none),
+              child: _texture != null && _textureShown
+                  ? Texture(textureId: _texture!, filterQuality: FilterQuality.none)
+                  : _image == null
+                      ? const ColoredBox(color: Color(0xfff3f1ec))
+                      : RawImage(image: _image, fit: BoxFit.fill, filterQuality: FilterQuality.none),
             ),
             // Below the status bar and beside the camera on phones (the view's safe area).
             if (!_twoD) Positioned(

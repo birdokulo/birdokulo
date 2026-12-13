@@ -272,6 +272,17 @@ external int _mapSetLabelOcclusion(Pointer<Void> a0, int a1);
 @Native<Pointer<Uint8> Function(Pointer<Void>, Pointer<Uint32>, Pointer<Uint32>)>(symbol: 'birdokulo_map_present_read')
 external Pointer<Uint8> _mapPresentRead(Pointer<Void> a0, Pointer<Uint32> a1, Pointer<Uint32> a2);
 
+// ABI 1.4: IOSurfaces (iOS, macOS).
+@Native<Pointer<Void> Function(Pointer<Void>, Pointer<Pointer<Void>>, Uint32, Double, Uint8)>(
+    symbol: 'birdokulo_map_new_for_iosurfaces')
+external Pointer<Void> _mapNewForIOSurfaces(Pointer<Void> a0, Pointer<Pointer<Void>> a1, int a2, double a3, int a4);
+
+@Native<Int32 Function(Pointer<Void>, Pointer<Pointer<Void>>, Uint32, Double)>(symbol: 'birdokulo_map_set_iosurfaces')
+external int _mapSetIOSurfaces(Pointer<Void> a0, Pointer<Pointer<Void>> a1, int a2, double a3);
+
+@Native<Int32 Function(Pointer<Void>)>(symbol: 'birdokulo_map_present_iosurface')
+external int _mapPresentIOSurface(Pointer<Void> a0);
+
 
 String _cString(Pointer<Uint8> p) {
   if (p.address == 0) return '';
@@ -391,8 +402,8 @@ class MapEngine {
 
   /// A map that draws straight into a surface the host owns – `kind` and `handle` (and `display` where the
   /// platform needs one) as in the C ABI (`birdokulo_map_new_for_surface`, docs/map.md "Drawing into a surface"):
-  /// 1 CAMetalLayer, 2 NSView, 3 UIView, 4 ANativeWindow, 5 HWND, 6 Wayland, 7 Xlib, 8 XCB, 9 SwapChainPanel,
-  /// 10 IDCompositionVisual. Draw with [present]; [render] returns null for such a map.
+  /// 1 CAMetalLayer, 2 NSView, 3 UIView, 4 ANativeWindow, 5 HWND, 6 Wayland, 7 Xlib, 8 XCB, 9 ISwapChainPanelNative
+  /// (of a SwapChainPanel), 10 IDCompositionVisual. Draw with [present]; [render] returns null for such a map.
   static MapEngine createForSurface(
     int kind,
     Pointer<Void> handle,
@@ -435,6 +446,49 @@ class MapEngine {
       TileArchive._freeMem(size.cast());
     }
   }
+
+  /// The surfaces' addresses as a native array for the C ABI; freed by the caller.
+  static Pointer<Pointer<Void>> _surfaceArray(List<int> surfaces) {
+    final list = TileArchive._malloc(8 * surfaces.length).cast<Pointer<Void>>();
+    for (var i = 0; i < surfaces.length; i++) {
+      list[i] = Pointer.fromAddress(surfaces[i]);
+    }
+    return list;
+  }
+
+  /// A map that draws into IOSurfaces the host owns (iOS, macOS; ABI 1.4, docs/map.md "Drawing into IOSurfaces"):
+  /// `surfaces` are the addresses of 1 to 8 `IOSurfaceRef`s of `width` × `height` physical pixels in 8-bit BGRA.
+  /// Draw with [presentIOSurface]; [render] returns null for such a map. Throws a [MapError] if it cannot be made.
+  static MapEngine createForIOSurfaces(List<int> surfaces, int width, int height, double pixelRatio,
+      {MapContext? context, int maxZoom = 14}) {
+    _checkAbi();
+    final list = _surfaceArray(surfaces);
+    try {
+      final p = _mapNewForIOSurfaces(
+          context?._context ?? Pointer.fromAddress(0), list, surfaces.length, pixelRatio, maxZoom);
+      return _made(p, width, height);
+    } finally {
+      TileArchive._freeMem(list.cast());
+    }
+  }
+
+  /// New IOSurfaces for a map from [createForIOSurfaces] – for a new size; false if refused (the map keeps its old
+  /// ones).
+  bool setIOSurfaces(List<int> surfaces, int width, int height, double pixelRatio) {
+    final list = _surfaceArray(surfaces);
+    try {
+      if (_mapSetIOSurfaces(_map, list, surfaces.length, pixelRatio) != 0) return false;
+      this.width = width;
+      this.height = height;
+      return true;
+    } finally {
+      TileArchive._freeMem(list.cast());
+    }
+  }
+
+  /// Draws into the next IOSurface in turn and waits until the GPU is done: the index of the surface to show now,
+  /// -1 if nothing was drawn ([error] says why when the map cannot draw).
+  int presentIOSurface() => _mapPresentIOSurface(_map);
 
   /// Turns by `bearing` and tilts by `pitch` degrees around a point (logical pixels): the ground under it stays.
   void rotateTiltAround(double bearing, double pitch, double x, double y) =>

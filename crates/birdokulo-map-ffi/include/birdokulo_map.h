@@ -155,7 +155,7 @@ BirdokuloMap *birdokulo_map_new_in(const BirdokuloContext *context, uint32_t wid
 // Drawing into a surface the host owns (no RGBA copy). kind and handle (display where named, else NULL):
 //  1 CAMetalLayer*  2 NSView*  3 UIView*  4 ANativeWindow*  5 HWND (display: HINSTANCE or NULL)
 //  6 wl_surface* (display: wl_display*)  7 Xlib Window id (display: Display*)  8 XCB window id (display:
-//  xcb_connection_t*)  9 SwapChainPanel  10 IDCompositionVisual*. Window ids are passed cast to a pointer.
+//  xcb_connection_t*)  9 ISwapChainPanelNative* (of a XAML SwapChainPanel)  10 IDCompositionVisual*. Window ids are passed cast to a pointer.
 // context may be NULL (a device of its own for this surface). The handles must outlive the map. Such a map draws
 // with birdokulo_map_present; birdokulo_map_render returns NULL for it; birdokulo_map_resize reconfigures it.
 BirdokuloMap *birdokulo_map_new_for_surface(const BirdokuloContext *context, uint32_t kind, void *handle, void *display,
@@ -205,6 +205,18 @@ int32_t birdokulo_map_context_adapter_type(const BirdokuloContext *context);
 // A context on wgpu's fallback adapter (lavapipe/llvmpipe on Linux, WARP on Windows; none on Apple), even where a
 // GPU is there; maps are made in it as in any context. NULL: birdokulo_map_error(NULL) says why.
 BirdokuloContext *birdokulo_map_context_new_software(void);
+
+// 1.4 (birdokulo 0.2.3) – IOSurfaces (iOS, macOS; docs/map.md, "Drawing into IOSurfaces"). Elsewhere these fail with
+// error 3. `surfaces` are `count` (1–8) IOSurfaceRefs of one size in 8-bit BGRA (kCVPixelFormatType_32BGRA), e.g.
+// from IOSurface-backed, Metal-compatible CVPixelBuffers; the map takes their size (physical pixels) and keeps its
+// own references (the host may release its). NULL / -1: birdokulo_map_error(NULL) and _error_text(NULL) say why.
+BirdokuloMap *birdokulo_map_new_for_iosurfaces(const BirdokuloContext *context, void *const *surfaces, uint32_t count, double pixel_ratio, uint8_t max_zoom);
+// New surfaces (a new size): 0 done, -1 not (the map keeps its old ones)
+int32_t birdokulo_map_set_iosurfaces(BirdokuloMap *map, void *const *surfaces, uint32_t count, double pixel_ratio);
+// Draws into the next surface in turn and waits until the GPU is done: its index (show it now), -1 nothing drawn
+// (birdokulo_map_error(map) != 0: the map cannot draw; else birdokulo_map_error(NULL) 3, e.g. resized without new
+// surfaces). The other surfaces are not touched, so a compositor may still read the one shown before.
+int32_t birdokulo_map_present_iosurface(BirdokuloMap *map);
 
 #ifdef __cplusplus
 }
