@@ -196,6 +196,11 @@ int host_run(BirdokuloMap *map, host_archive *a, host_view view) {
         rgba = birdokulo_map_present_read(map, &width, &height);
         if (rgba == NULL && (birdokulo_map_error(map) != 0 || birdokulo_map_error(NULL) != 0)) break;
     }
+    if (rgba == NULL && birdokulo_map_error(map) == 0 && birdokulo_map_error(NULL) == 3 &&
+        birdokulo_map_stat(map, 2) >= 1) {
+        host_logf("presented, but the surface cannot be read back on this backend: %s", birdokulo_map_error_text(NULL));
+        return HOST_UNREADABLE;
+    }
     if (rgba == NULL) {
         if (birdokulo_map_error(map) != 0) {
             host_logf("FAIL: present_read: error %u: %s", birdokulo_map_error(map), birdokulo_map_error_text(map));

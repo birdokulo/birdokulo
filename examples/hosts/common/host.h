@@ -53,7 +53,9 @@ int host_feed(BirdokuloMap *map, host_archive *archive);
 
 // The whole check on a surface map: checks the ABI, sets the archive's meta.json and the view, draws until the tiles
 // are in, reads the frame back from the surface, writes it (view.out) and checks that it is not blank. 0 passed,
-// 1 failed (the reason is logged).
+// 1 failed (the reason is logged), HOST_UNREADABLE the frames were presented with tiles drawn, but this backend cannot
+// read a surface back (wgpu's OpenGL backend) – the host checks the window another way where it can.
+#define HOST_UNREADABLE 2
 int host_run(BirdokuloMap *map, host_archive *archive, host_view view);
 
 // 0 if the RGBA frame shows a map: enough pixels away from the background colour (0xRRGGBBAA) and enough distinct

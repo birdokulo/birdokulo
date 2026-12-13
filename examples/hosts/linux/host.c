@@ -85,7 +85,7 @@ static int run_xlib(host_archive *archive, host_view view) {
                   birdokulo_map_error_text(NULL));
     } else {
         failed = host_run(map, archive, view);
-        if (!failed) {
+        if (failed == 0 || failed == HOST_UNREADABLE) { // the X server's copy of the window is checked either way
             XSync(display, False);
             XImage *image = XGetImage(display, window, 0, 0, WIDTH, HEIGHT, AllPlanes, ZPixmap);
             if (image == NULL || image->bits_per_pixel != 32) {
@@ -132,7 +132,7 @@ static int run_xcb(host_archive *archive, host_view view) {
                   birdokulo_map_error_text(NULL));
     } else {
         failed = host_run(map, archive, view);
-        if (!failed) {
+        if (failed == 0 || failed == HOST_UNREADABLE) { // the X server's copy of the window is checked either way
             xcb_get_image_reply_t *image = xcb_get_image_reply(
                 c, xcb_get_image(c, XCB_IMAGE_FORMAT_Z_PIXMAP, window, 0, 0, WIDTH, HEIGHT, UINT32_MAX), NULL);
             int len = image == NULL ? 0 : xcb_get_image_data_length(image);
@@ -247,6 +247,10 @@ static int run_wayland(host_archive *archive, host_view view) {
         view.between_frames = dispatch;
         view.ctx = display;
         failed = host_run(map, archive, view);
+        if (failed == HOST_UNREADABLE) {
+            host_logf("SKIP: Wayland gives no copy of the window to check");
+            failed = 77;
+        }
         birdokulo_map_free(map);
     }
     xdg_toplevel_destroy(toplevel);

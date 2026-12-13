@@ -421,8 +421,8 @@ Window ids are passed cast to a pointer.
 | 3 | iOS | `UIView *` | NULL | iOS simulator: run locally, with its screenshot; in CI, pending its first run; no device yet (OPEN) |
 | 4 | Android | `ANativeWindow *` (`ANativeWindow_fromSurface`) | NULL | APK built in CI; run on an emulator in CI (not counted until it has passed once); OPEN |
 | 5 | Windows | `HWND` | `HINSTANCE` or NULL | run in CI (Direct3D 12, WARP); OPEN until its first run |
-| 6 | Linux | `wl_surface *` | `wl_display *` (required) | run in CI (weston headless; Vulkan by lavapipe, GL by llvmpipe); OPEN until its first run |
-| 7 | Linux | Xlib `Window` | `Display *` | run in CI (Xvfb; Vulkan by lavapipe, GL by llvmpipe), the window read back from the X server too; OPEN until its first run |
+| 6 | Linux | `wl_surface *` | `wl_display *` (required) | run in CI (weston headless; Vulkan by lavapipe, GL by llvmpipe). With GL the frame draws but cannot be read back – wgpu's OpenGL backend cannot copy from a surface (`present_read` gives error 3), and Wayland has no copy of the window: skipped, not checked |
+| 7 | Linux | Xlib `Window` | `Display *` | run in CI (Xvfb; Vulkan by lavapipe, GL by llvmpipe), the window read back from the X server too – with GL only from there (`present_read` cannot copy from a GL surface) |
 | 8 | Linux | XCB window id | `xcb_connection_t *` | run in CI (Xvfb, lavapipe), the window read back from the X server too; OPEN until its first run |
 | 9 | Windows (WinUI) | `SwapChainPanel` (DX12) | NULL | library built in CI only: a host needs a WinUI or UWP app around the panel (OPEN) |
 | 10 | Windows | `IDCompositionVisual *` (DX12) | NULL | built in CI; run where the session has DirectComposition (a hosted runner may not: then skipped with a warning); OPEN |

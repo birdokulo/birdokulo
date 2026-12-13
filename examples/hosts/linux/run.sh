@@ -78,6 +78,10 @@ esac
 status=0
 for kind in $kinds; do
   echo "== Linux, $kind${WGPU_BACKEND:+ (WGPU_BACKEND=$WGPU_BACKEND)}"
-  "$out/host" --kind "$kind" --out "$out/$kind.ppm" "$archive" || status=1
+  rc=0
+  "$out/host" --kind "$kind" --out "$out/$kind.ppm" "$archive" || rc=$?
+  # 77: presented, but nothing to read the frame back from (OpenGL on Wayland) – skipped, not failed.
+  if [ "$rc" = 77 ]; then echo "::warning::$kind${WGPU_BACKEND:+ ($WGPU_BACKEND)}: frame not checked, skipped"
+  elif [ "$rc" != 0 ]; then status=1; fi
 done
 exit $status
