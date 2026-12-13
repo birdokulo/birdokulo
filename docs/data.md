@@ -80,8 +80,8 @@ their own files):
 
 - `exact` – OpenStreetMap has an object with that house number: a node, or a building whose coordinate is the mean
   of its outline. Nothing official confirms it; `sources` is `["osm"]`. The coordinate is where a mapper put it –
-  usually on or in the building, not the official house coordinate (how far apart the two are where both exist:
-  **OPEN**, not measured yet).
+  usually on or in the building, not the official house coordinate. How far apart the two are where both exist:
+  median 4.0 m, 95 % within 10.4 m (below).
 - `interpolated` – the number is not in OpenStreetMap; the coordinate lies between its neighbours on the same side.
   Where houses are missing, this comes more often than with official data.
 - `street` with the number in `missing` – OpenStreetMap has the street but neither the house nor neighbours on both
@@ -93,6 +93,37 @@ of a state, OpenStreetMap had 70.5 % in Schleswig-Holstein, 72.2 % in Sachsen-An
 Baden-Württemberg and Niedersachsen, 90–96 % in the others. For Bayern (2,445,082 addresses from OpenStreetMap) and
 Thüringen (449,055) there is no official count to compare with (**OPEN**); expect a similar range – one address in ten
 to one in four answered as `interpolated` or `street` instead of `exact`.
+
+**How far OpenStreetMap's address points lie from the official ones** (2026-12-13, `scripts/measure.py offset`): for
+every official address that OpenStreetMap has too – the same municipality key, street key and house number, once in
+OpenStreetMap; blocks and lists left out – the distance between the two points. Official data as of 2026-12-11 (14
+states), OpenStreetMap Germany of 2026-12-11 (as read by birdokulo 0.2.1: a node, or the mean of a building's outline).
+
+| State | Matched of official | Median | 95 % within | 99 % within | Within 10 m | Beyond 100 m |
+|---|---|---|---|---|---|---|
+| Baden-Württemberg | 2,525,298 of 3,093,304 | 3.8 m | 10.3 m | 33 m | 94.7 % | 0.52 % |
+| Berlin | 321,089 of 395,153 | 0.9 m | 7.9 m | 26 m | 96.6 % | 0.35 % |
+| Brandenburg | 784,074 of 869,342 | 3.4 m | 10.0 m | 26 m | 95.0 % | 0.14 % |
+| Bremen | 136,463 of 176,374 | 4.1 m | 10.4 m | 26 m | 94.5 % | 0.10 % |
+| Hamburg | 258,913 of 284,248 | 3.9 m | 10.5 m | 23 m | 94.3 % | 0.03 % |
+| Hessen | 1,491,419 of 1,630,666 | 4.3 m | 10.4 m | 21 m | 94.4 % | 0.04 % |
+| Mecklenburg-Vorpommern | 452,899 of 519,207 | 3.3 m | 11.2 m | 29 m | 93.8 % | 0.17 % |
+| Niedersachsen | 2,196,163 of 2,645,900 | 4.4 m | 11.4 m | 24 m | 93.0 % | 0.07 % |
+| Nordrhein-Westfalen | 4,219,972 of 4,512,726 | 3.9 m | 9.3 m | 19 m | 95.9 % | 0.04 % |
+| Rheinland-Pfalz | 1,280,437 of 1,403,564 | 4.3 m | 9.9 m | 19 m | 95.1 % | 0.04 % |
+| Saarland | 311,200 of 334,910 | 4.3 m | 9.5 m | 20 m | 95.8 % | 0.07 % |
+| Sachsen | 909,155 of 991,190 | 4.4 m | 13.0 m | 30 m | 91.4 % | 0.10 % |
+| Sachsen-Anhalt | 470,384 of 664,763 | 4.2 m | 12.4 m | 30 m | 92.3 % | 0.15 % |
+| Schleswig-Holstein | 645,545 of 955,089 | 4.1 m | 12.7 m | 32 m | 92.1 % | 0.15 % |
+| **All 14** | **16,003,011 of 18,476,436** | **4.0 m** | **10.4 m** | **24 m** | **94.5 %** | **0.15 %** |
+
+So an `exact` answer from OpenStreetMap alone lies, in nineteen of twenty cases, within about 10 m of where the
+state puts the house. Berlin's are much closer (median 0.9 m); whether OpenStreetMap took them from the official
+data there is **OPEN**. About one in 700 is more than 100 m off – a wrong number or street in one of the two, or a
+large site, are the likely causes, not checked one by one (**OPEN**). "Matched" is not how complete OpenStreetMap is
+(above): a street written differently in the two, or a district instead of the municipality, is no match here. Bayern
+and Thüringen have no official data to compare with; that their OpenStreetMap points are as close is likely, not
+measured (**OPEN**).
 
 ### What CI fetches
 

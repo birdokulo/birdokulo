@@ -194,7 +194,13 @@ but a few rarely looked for by name: benches, waste baskets, vending machines, p
 (aerodromes, terminals) with the values named. The set is `CATEGORIES` in `birdokulo-sources/src/osm.rs`. Where an
 object has several, the first in that order names its **category** (`tourism=attraction` before `man_made=tower`).
 Its place is `addr:city`, else the municipality it lies in, as for addresses (§ 7.1); its address, where it has one,
-is kept with it – and the address is an address too. OPEN: relations (large sites mapped as multipolygons).
+is kept with it – and the address is an address too. Since 0.2.2 also **relations**: `type=multipolygon` (a site, a
+park, a large building mapped as an area) at the area-weighted centroid of its outer rings; `type=site` and
+`type=public_transport` (a station's stop area) at the centroid of the rings their member ways close to, else the mean
+of their members' points – a site of separate buildings lies at the mean of them. A multipolygon with a house number
+and street is an address too. Limits: a relation is placed by those of its members the extract holds; a relation of
+relations by its direct members only; one tagged like its own outer way gives two named places (OPEN: leave out the
+way's).
 
 A named place is found by its whole name and by each part of it from a word on and each word of four letters or more –
 "Berliner Fernsehturm" by "Fernsehturm", "Apotheke am Markt" by "Apotheke" –, with the place it lies in or without:
@@ -203,17 +209,55 @@ answered with the quality **`name`**, its `name`, `category`, its address fields
 coordinate. It ranks in the step of streets and places (§ 5.4): its whole name 0.8, a part 0.78 – above a street
 without a house number (0.75), below a place (0.85): "Berlin" is the city, not a shop called Berlin. A query with a
 house number never gives a named place. One reading looks at 20,000 named places of a key at most to find those in the
-place asked for, 200 without a place. While its name is typed (§ 5.5), a named place ranks with the completions – a
+place asked for, 200 without a place – since 0.2.2 the most prominent 200, as the index file holds named places in that
+order. While its name is typed (§ 5.5), a named place ranks with the completions – a
 shop called "Frankf" does not hide Frankfurt – and typing errors in it are looked for only once it is finished.
+
+**Ranking among named places** (0.2.2). Many named places share a name or a part of one – "Hauptbahnhof" is a station,
+a bus station, restaurants and kiosks; "Fernsehturm" a dozen towers and bars. Three rules order them:
+
+1. **The name and the place.** A name that is the words asked for and the name of the place it lies in, in either order,
+   counts as the whole name: "Leipzig Hauptbahnhof" for `Hauptbahnhof Leipzig`, "Berliner Fernsehturm" for
+   `Fernsehturm Berlin`, "Frankfurt (Main) Hauptbahnhof" for `Hauptbahnhof Frankfurt` – the rest of the name starts with
+   the key of its place, district or the place's short name and is at most six letters longer (`berliner`,
+   `frankfurtmain`).
+2. **Prominence**, 0 to 100: half the weight of its category, half the importance its source gives it. The category's
+   weight (`category_weight` in `birdokulo-core/src/names.rs`): 90 an airport, 85 sights, museums, zoos, castles and
+   monuments, 80 a station (`railway=station`) – a station a little less than a sight, since many are named after the
+   sight beside them ("Brandenburger Tor"; a first try with stations at 100 put the S-Bahn station before the gate) –,
+   70 stadiums, universities, town halls, theatres, towers and
+   lighthouses, 60 hospitals, churches, bus stations, halts and parks, 50 other historic and man-made objects, schools,
+   libraries, cinemas, malls, 40 other tourism, 30 other amenities and leisure, 20 restaurants, cafés, bars, shops,
+   offices and healthcare, 10 crafts. The importance from OpenStreetMap (`birdokulo-sources/src/osm.rs`): a `wikidata`
+   tag 40, a `wikipedia` tag 20, and the area of a closed way or a relation – from
+   1,000 m² 5, 1 ha 10, 10 ha 20, 1 km² 30 –, at most 100. The weights are a judgement, set so that the examples below
+   come right; the importance is what the data says (OPEN: a measure from use, as Nominatim's importance from
+   Wikipedia's links).
+3. **Score and order.** Prominence adds up to 0.04 to the score (a whole name 0.80–0.84, a part 0.78–0.82; never a
+   place's 0.85), so a prominent named place found by a part of its name comes before an obscure one of exactly that
+   name; a part found only in brackets loses 0.02 – "Ruhbank (Fernsehturm)" is a stop named after the tower. Between
+   equal scores the more prominent comes first, then the closer to a focus, then the bigger place.
+
+The importance travels in the intermediate format (column `importance`, § 7.2) and in the index file with the category
+(§ 7.2); a file in the intermediate format of 0.2.1 gives every named place importance 0 – the category's weight still
+counts.
 
 Measured 2026-12-12 on Germany (OpenStreetMap extract of 2026-12-11): 1,765,821 named places read by `birdokulo
 build` (1,765,800 in the index, the rest the same object twice); the index file grows from 1,000.4 MB to 1,174.2 MB
 (+17 %), the addresses stay the same (22,301,098; five addresses only a named place had). Found first:
 `Fernsehturm Stuttgart`, `Kölner Dom`, `Zeche Zollverein`, `Berliner Fernsehturm` (and `Fernsehturm, Berlin` second,
-after a bar in it); `Hauptbahnhof Leipzig` gives the restaurant and the bus station there, not the station named
-"Leipzig Hauptbahnhof" – among named places of the same key there is no ranking by importance yet, `Fernsehturm` alone
-gives one in Wolfsburg (**OPEN**: rank by kind or size, e.g. stations and attractions first). Search as you type with
-them: see § 9.
+after a bar in it); `Hauptbahnhof Leipzig` gave the restaurant and the bus station there, not the station named
+"Leipzig Hauptbahnhof", and `Fernsehturm` alone one in Wolfsburg – the ranking above (0.2.2) is the answer to that:
+measured 2026-12-13 on Germany (the same extract read by 0.2.2: 1,776,981 named places read, 1,776,960 in the index –
+11,160 more than in 0.2.1, mostly relations; index file 1,175.5 MB, 22,303,436 addresses, 2,338 more – multipolygons
+with an address), found first: `Hauptbahnhof Leipzig` the station "Leipzig Hauptbahnhof" (the restaurant "DB Casino
+Hauptbahnhof Leipzig" second), `Fernsehturm` the one in Berlin (Stuttgart's second), `Fernsehturm, Berlin` and
+`Berliner Fernsehturm` the tower, not the bar in it; `Brandenburger Tor` the gate, not the S-Bahn station;
+`Hauptbahnhof Frankfurt` and `Hauptbahnhof München` the stations; `Kölner Dom`, `Zeche Zollverein`, `Fernsehturm
+Stuttgart`, `Schloss Neuschwanstein` as before. Still wrong: `Olympiastadion` gives the stations of that name in Berlin
+before the stadium (how the stadium is named and tagged in the data: OPEN), `Hauptbahnhof` alone a station named
+"Hauptbahnhof" in Frankfurt am Main rather than the busiest one, and `Tempelhofer Feld` finds no park of that name
+(OPEN: how it is tagged). Search as you type with them: see § 9.
 
 ### 5.7 Reverse geocoding
 
@@ -248,8 +292,10 @@ Under `/api/v1`, JSON, described in OpenAPI generated from the code (`api/openap
   reads every address (0.8 s for Germany); later calls answer at once. **0.2.**
 - `GET /api/v1/reverse?lat=…&lon=…&limit=5&radius=1000` – reverse geocoding (§ 5.7). **0.2.1.**
 - Endpoints shaped like Photon's: `GET /api` and `GET /reverse`, GeoJSON with Photon's property names – what they
-  take and what differs: [API](api.md#shaped-like-photon). **0.2.1.** Nominatim's (`/search`, `/reverse`): OPEN – its
-  `/reverse` would clash with Photon's.
+  take and what differs: [API](api.md#shaped-like-photon). **0.2.1**; Photon's defaults and errors since 0.2.2.
+- Endpoints shaped like Nominatim's: `GET /nominatim/search` and `GET /nominatim/reverse` in `json`, `jsonv2` and
+  `geojson` with Nominatim's property names – under a prefix, since Nominatim's `/reverse` is Photon's path; what they
+  take and what differs: [API](api.md#shaped-like-nominatim). **0.2.2.**
 
 A result:
 
@@ -301,7 +347,8 @@ layout; that the other states deliver it so: OPEN.
 OpenStreetMap: nodes and ways with `addr:housenumber` and `addr:street` (a way at the mean of its nodes);
 `addr:city` is the place, `addr:suburb` (else `addr:hamlet`) the district. Where `addr:city` is missing – common in
 Brandenburg – the place is the municipality the address lies in (`boundary=administrative`, `admin_level=8`; in a
-city state the state). OPEN: buildings mapped as relations, `addr:place` without a street, districts from boundaries.
+city state the state). Since 0.2.2 multipolygon relations with an address too (at the centroid of their outer rings,
+§ 5.6). OPEN: `addr:place` without a street, districts from boundaries.
 
 Coordinates: UTM is converted to WGS 84 in birdokulo itself (Snyder's series, checked against PROJ to 1e-7°); ETRS89 is
 taken as WGS 84 (they differ by well under a metre).
@@ -311,9 +358,11 @@ taken as WGS 84 (they differ by well under a metre).
 Building the index is separate from serving it and reproducible:
 
 1. each source is read by its own **source module** (one per state, one for OpenStreetMap) into the **intermediate
-   format**: UTF-8 CSV with the header `source,street,housenumber,postcode,place,district,area,lon,lat,name,category`,
-   one address or named place per line (WGS 84); `name` and `category` (0.2.1) are empty for an address alone, a
-   named place (§ 5.6) may have an address too. The header of 0.2.0, without the last two, is still read;
+   format**: UTF-8 CSV with the header
+   `source,street,housenumber,postcode,place,district,area,lon,lat,name,category,importance`, one address or named
+   place per line (WGS 84); `name` and `category` (0.2.1) and `importance` (0.2.2, 0 to 100, empty for 0; § 5.6) are
+   empty for an address alone, a named place (§ 5.6) may have an address too. The headers of 0.2.0, without the last
+   three, and of 0.2.1, without the last, are still read;
 2. the layers are **matched**, not merged: an OpenStreetMap address that is also official is linked to it; the
    official coordinate wins where both exist. An OpenStreetMap address joins the official street of the same name in
    the same place that has the same house number within 300 m – OpenStreetMap's district is often missing or names
@@ -344,7 +393,10 @@ postcode, locality, coordinate in units of 1e-7°, sources; 48 bytes each), a ke
 and the localities they lie in (place, district, municipality key and their keys, with the place's size). A version
 reads only its own layout ([stability](stability.md)): index files of 0.1 and 0.2.0 are built again. Germany in
 layout 2: 990.6 MB, 10 MB more than in layout 1; the same answers for 600 of 600 random addresses (2026-12-12);
-layout 3: 1,000.4 MB with addresses only, 1,174.2 MB with the named places (2026-12-12; § 5.6, § 5.7). It is
+layout 3: 1,000.4 MB with addresses only, 1,174.2 MB with the named places (2026-12-12; § 5.6, § 5.7). **0.2.2 keeps
+layout 3** and adds two conventions a reader of 0.2.1 does not know: the named places are written the most prominent
+first, and a category may end in U+001F and the importance of the named places that share it – 0.2.1 would show that
+in `category`, a file of 0.2.1 read by 0.2.2 ranks by the categories' weights alone. It is
 written beside its target and renamed. Typing errors are found with a Levenshtein
 automaton on the key maps, which visits only the keys that can match. Read into memory for now: a memory map needs
 `unsafe`, which the workspace forbids (OPEN).
@@ -469,6 +521,23 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
   median 5.6–5.7 ms, 95 % under 20.5–21.4 ms; without named places 4.8–5.4 ms and 15.8–19.3 ms in the same rounds,
   0.2.0 4.8–5.1 ms and 16.9–18.0 ms. The named places cost about 0.5 ms in the median; whether that holds on a quiet
   machine: **OPEN**.
+- Again with 0.2.2 (2026-12-13, the same 2,617 starts, `scripts/measure.py typing`, one warm-up run each; the machine
+  was **not quiet** – a load average of 28 to 68 on 10 cores from other builds, so the numbers move by more than the
+  differences between them):
+
+  | Binary | Index file | Median | 95 % under | Load average (1 min) |
+  |---|---|---|---|---|
+  | 0.2.1 | Germany, layout 3 with named places | 5.6 / 6.2 ms | 27.2 / 27.0 ms | 28–35 |
+  | 0.2.2 | the same | 5.3 / 5.7 ms | 25.9 / 28.3 ms | 28–41 |
+  | 0.2.2 | Germany 0.2.2 (ranked named places) | 5.4 ms | 31.3 ms | 42–49 |
+  | 0.2.2 | Germany, addresses only | 4.3 ms | 17.4 ms | 57–60 |
+  | 0.2.1 | the same | 4.9 ms | 21.0 ms | 66–69 |
+
+  0.2.2 completes a typed name without a scan that was quadratic in its completions, and takes no more than it looks
+  at; in these rounds 0.2.2 was 0.3–0.5 ms faster in the median on the same file – within the noise. The named places
+  still cost about 1 ms in the median and 8–14 ms at the 95th percentile on a busy machine; the 0.5 ms are not won
+  back for certain. The target of § 5.5 (95 % under 20 ms) is missed with named places on such a machine; a
+  measurement on a quiet one is still **OPEN**.
 - Answer times on the same machine and data (while it was building other code): one query after another median
   7.4 ms, 95 % under 10.6 ms, the slowest 20 ms; search as you type § 5.5.
 - How to run it – listen address, reverse proxy, service manager, changing data: [operation](operation.md).
@@ -496,7 +565,8 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
 - Whether parser and normalisation become MIT too, for offline apps.
 - Fraction house numbers (`12/1`) vs lists (`72/74`) – check against the data.
 - Target values (§ 9); index size for Berlin/Brandenburg, Germany, Europe, the planet.
-- Nominatim-compatible endpoints; the details of Photon's form marked OPEN in [API](api.md#shaped-like-photon).
+- The details of Photon's and Nominatim's forms marked OPEN in [API](api.md#shaped-like-photon) – not run against
+  servers of theirs.
 - Ranking among namesakes in one place (road class?); closeness to a given point decides among equally good answers
   since 0.2 – whether it should also outweigh a small difference in score: OPEN.
 - Search as you type: a house number as it is typed (`2` on the way to `27`), and a start of two characters.

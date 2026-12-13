@@ -33,7 +33,8 @@ Both searches take:
 
 Free text also finds **named places** – shops, sights, offices, stations from OpenStreetMap (`Fernsehturm Stuttgart`,
 `Apotheke am Markt, Musterstadt`): quality `name`, with `name`, `category` (`tourism=attraction`) and the address where
-they have one ([spec § 5.6](spec.md#56-named-places)).
+they have one; among those of the same name the prominent first – a station before a restaurant called like it
+([spec § 5.6](spec.md#56-named-places)).
 
 A result names the address, its coordinate (WGS 84), its `quality` – what a client should check –, a `score`, its
 `sources`, and where known the `municipality_key` (in Germany the *Amtlicher Gemeindeschlüssel*), the `state`
@@ -56,8 +57,13 @@ so that switching is a change of the base URL. They are not part of `/api/v1` an
 
 | Method | Path | Takes |
 |---|---|---|
-| GET | `/api?q=…` | `q`, `limit` (1 to 50, default 5), `lat`/`lon` (a focus), `bbox=minLon,minLat,maxLon,maxLat` |
-| GET | `/reverse?lat=…&lon=…` | `lat`, `lon`, `limit`, `radius` in **kilometres**, as Photon has it (default 1, at most 10) |
+| GET | `/api?q=…` | `q`, `limit` (default 15; clamped to 1 to 50), `lat`/`lon` (a focus), `bbox=minLon,minLat,maxLon,maxLat` |
+| GET | `/reverse?lat=…&lon=…` | `lat`, `lon`, `limit` (default 1; clamped to 1 to 50), `radius` in **kilometres** (default 1; 0 to 5,000 taken, looked at up to 10) |
+
+The defaults are Photon's, read in its source on 2026-12-13 (`master`): `RequestBase` gives 15 results unless told,
+`ReverseRequest` one result within a radius of 1; `limit` is clamped, not refused, between 1 and the server's
+`-max-results`/`-max-reverse-results`, 50 by default (`ApiServerConfig`); the documentation takes a radius of 0 to
+5,000 km. Since 0.2.2 – before, both endpoints gave 5 results.
 
 Every other parameter – `lang`, `osm_tag`, `layer`, `zoom`, `location_bias_scale` … – is accepted and ignored. The
 answer is a GeoJSON `FeatureCollection`: per result a `Feature` with a `Point` (longitude, latitude) and these
@@ -75,8 +81,58 @@ answer is a GeoJSON `FeatureCollection`: per result a `Feature` with a `Point` (
 | `quality`, `score`, `sources`, `attribution` | birdokulo's own, as in a search result – show `attribution` with the result |
 | `distance` | reverse only: metres from the point |
 
-What differs from Photon: no `osm_id`, `osm_type`, `extent`, `county` or `locality`; `osm_key`/`osm_value` only for
-named places; names in German whatever `lang` says; errors as birdokulo's `{"error": "…"}` with status 422 (or 400 for
-a missing parameter). **OPEN** – written from Photon's documentation and answers as known, not checked against a
-running Photon of the same version: its default `limit` and reverse `radius`, the exact `type` values for every kind of
-object, and the status and body of its errors.
+**Errors** are Photon's since 0.2.2: status 400 and `{"message": "…"}` (Photon's `GeoJsonFormatter.formatError`), with
+Photon's words where it has them (`Missing parameter 'lat'.`, `Invalid value for 'lon' parameter.`).
+
+**`type`** takes Photon's values (its `AddressType`: `house`, `street`, `locality`, `district`, `city`, `county`,
+`state`, `country`, `other`); birdokulo answers four of them. A named place is `house`, as Photon calls objects of
+address rank 30, which named places mostly are in Nominatim's data Photon imports (**OPEN**: an area such as a park may
+have a lower rank there).
+
+What differs from Photon: no `osm_id`, `osm_type`, `extent`, `county`, `locality` or `extra`; `osm_key`/`osm_value`
+only for named places; names in German whatever `lang` says; a parameter Photon does not know is ignored, where Photon
+answers 400 ("Unknown query parameter"); a reverse radius beyond 10 km is looked at up to 10 km; birdokulo's own
+`quality`, `score`, `sources`, `attribution` and `distance` are added. **OPEN**: not run against a Photon server of the
+same version – the comparison is with its source and documentation.
+
+## Shaped like Nominatim
+
+For clients of [Nominatim](https://nominatim.org), birdokulo answers two endpoints in Nominatim's form (0.2.2) under
+the prefix `/nominatim` – Nominatim's own `/reverse` is the path of Photon's above: a client switches by setting its
+base URL to `…/nominatim`. They are in the OpenAPI description.
+
+| Method | Path | Takes |
+|---|---|---|
+| GET | `/nominatim/search?q=…` | `q`, or the structured fields `amenity`, `street` (`7 Musterstraße` or `Musterstraße 7`), `city`, `postalcode` (`county`, `state`, `country` accepted, not compared) – not both; `format`; `limit` (default 10, clamped to 1 to 40); `addressdetails` (default 0); `viewbox=x1,y1,x2,y2` with `bounded=1` a filter, without it a focus on its centre; `countrycodes=de` |
+| GET | `/nominatim/reverse?lat=…&lon=…` | `lat`, `lon`, `format`, `addressdetails` (default 1); `zoom` and others accepted and ignored |
+
+`format` is `json`, `jsonv2` or `geojson`, by default `jsonv2`. A search answers an array of places; reverse one
+place, the nearest address within 10 km, or `{"error": "Unable to geocode"}` with status 200 where there is none. With
+`geojson` both answer a `FeatureCollection` whose features carry a `Point`, a `bbox` and the fields below as
+`properties`, without `lat`, `lon` and `boundingbox`.
+
+| Field | What |
+|---|---|
+| `place_id` | a number for the answer: the same for the same answer from the same index file, not stable across index files – as Nominatim's, no identifier to keep |
+| `licence` | the attribution of the answer's sources, joined by `; ` – show it with the result |
+| `lat`, `lon` | as strings, seven decimals |
+| `class` (`json`), `category` (`jsonv2`, `geojson`) | a named place's OpenStreetMap key (`railway`); `place` for an address and a district, `highway` for a street, `boundary` for a place |
+| `type` | a named place's value (`station`); `house`, `road`, `suburb`, `administrative` |
+| `place_rank` (`jsonv2`, `geojson`) | 30 an address or named place, 26 a street, 20 a district, 16 a place |
+| `addresstype`, `name` | `house`, `road`, `suburb`, `city` or the named place's key; its name (empty for a house) |
+| `importance` | birdokulo's `score` (0 to 1) – not Nominatim's importance |
+| `display_name` | name, house number, street, district, place, state, postcode, country |
+| `address` | `house_number`, `road`, `suburb`, `city`, `postcode`, `state`, `ISO3166-2-lvl4`, `country`, `country_code`; a named place under its key (`"railway": "Leipzig Hauptbahnhof"`) |
+| `boundingbox` | south, north, west, east as strings – the point itself |
+| `quality`, `distance` | birdokulo's own: the quality of the answer; reverse: metres from the point |
+
+Errors: status 400 and `{"error": {"code": 400, "message": "…"}}`.
+
+What differs from Nominatim: no `osm_type`, `osm_id`, `icon`, `extratags`, `namedetails` or polygons; no `xml` and no
+`geocodejson`, and the default format is `jsonv2` for reverse too (Nominatim's is `xml`); the bounding box is the point,
+not the object's extent; reverse ignores `zoom` and always answers an address (a house), at most 10 km away;
+`importance` is birdokulo's score; names in German. Taken from Nominatim's documentation (Search, Reverse, Output;
+2026-12-13): the parameters, the default and largest `limit` (10, 40), `jsonv2` as the default of a search, the order
+of `boundingbox`, `class` renamed `category` in `jsonv2` with `place_rank` added. **OPEN** – not in its documentation
+and not checked against a running Nominatim: the body of its errors and of "Unable to geocode", and whether `json`
+carries `addresstype` and `name` too.
