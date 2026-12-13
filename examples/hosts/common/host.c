@@ -157,7 +157,7 @@ static void set_meta(BirdokuloMap *map, host_archive *a) {
     free(json);
 }
 
-int host_run(BirdokuloMap *map, host_archive *a, host_view view) {
+int host_start(BirdokuloMap *map, host_archive *a, host_view view) {
     uint32_t abi = birdokulo_map_abi_version();
     if (abi >> 16 != BIRDOKULO_MAP_ABI_MAJOR || (abi & 0xffff) < BIRDOKULO_MAP_ABI_MINOR) {
         host_logf("FAIL: the library has ABI %u.%u, this host needs %d.%d", abi >> 16, abi & 0xffff,
@@ -171,6 +171,11 @@ int host_run(BirdokuloMap *map, host_archive *a, host_view view) {
         return 1;
     }
     birdokulo_map_set_view(map, view.lon, view.lat, view.zoom);
+    return 0;
+}
+
+int host_run(BirdokuloMap *map, host_archive *a, host_view view) {
+    if (host_start(map, a, view) != 0) return 1;
     int max = view.max_frames > 0 ? view.max_frames : 240;
     int frame = 0, quiet = 0, busy = 0;
     for (; frame < max && quiet < 3; frame++) {

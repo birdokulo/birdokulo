@@ -51,6 +51,10 @@ void host_archive_close(host_archive *archive);
 // Gives the map the tiles it asks for from the archive; returns how many it asked for, -1 on a read error.
 int host_feed(BirdokuloMap *map, host_archive *archive);
 
+// What host_run does first: checks the ABI, sets the archive's meta.json, the theme and the view; 0 on success.
+// For hosts that draw another way (the IOSurfaces of the macOS host).
+int host_start(BirdokuloMap *map, host_archive *archive, host_view view);
+
 // The whole check on a surface map: checks the ABI, sets the archive's meta.json and the view, draws until the tiles
 // are in, reads the frame back from the surface, writes it (view.out) and checks that it is not blank. 0 passed,
 // 1 failed (the reason is logged), HOST_UNREADABLE the frames were presented with tiles drawn, but this backend cannot

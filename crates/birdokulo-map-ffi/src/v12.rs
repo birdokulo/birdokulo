@@ -16,7 +16,7 @@ use crate::{BirdokuloMap, LAST_ERROR, c_string, get};
 /// A GPU device several maps share (`birdokulo_map_context_new`).
 #[derive(Debug)]
 pub struct BirdokuloContext {
-    context: MapContext,
+    pub(crate) context: MapContext,
     adapter: CString,
 }
 
@@ -50,7 +50,7 @@ fn succeed() {
 }
 
 /// Wraps an engine map for the host.
-fn wrap(map: Map, target: Offscreen, adapter: String, surface: Option<SurfaceTarget>) -> *mut BirdokuloMap {
+pub(crate) fn wrap(map: Map, target: Offscreen, adapter: String, surface: Option<SurfaceTarget>) -> *mut BirdokuloMap {
     Box::into_raw(Box::new(BirdokuloMap {
         map,
         target,
@@ -65,6 +65,7 @@ fn wrap(map: Map, target: Offscreen, adapter: String, surface: Option<SurfaceTar
         points: Vec::new(),
         layers: crate::layers::Buffers::default(),
         surface,
+        iosurfaces: None,
         png: Vec::new(),
     }))
 }
@@ -146,7 +147,7 @@ pub mod kind {
     pub const XLIB: u32 = 7;
     /// Linux: an XCB window id (cast to a pointer); `display` the `xcb_connection_t *`.
     pub const XCB: u32 = 8;
-    /// Windows (WinUI, UWP): an `ISwapChainPanelNative`-capable `SwapChainPanel` (DX12).
+    /// Windows (XAML: UWP, XAML islands, WinUI): the `ISwapChainPanelNative *` of a `SwapChainPanel` (DX12).
     pub const SWAP_CHAIN_PANEL: u32 = 9;
     /// Windows: an `IDCompositionVisual *` (DX12).
     pub const COMPOSITION_VISUAL: u32 = 10;
@@ -598,7 +599,7 @@ pub unsafe extern "C" fn birdokulo_map_set_label_occlusion(map: *mut BirdokuloMa
 /// and – ignored by default – frame times against the RGBA path with real tiles
 /// (`BIRDOKULO_TILES=<dir> cargo test -p birdokulo-map-ffi --release -- --ignored --nocapture`).
 #[cfg(all(test, target_os = "macos"))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[link(name = "QuartzCore", kind = "framework")]
@@ -629,7 +630,7 @@ mod tests {
         send(class, c"new")
     }
 
-    fn load_tiles(m: *mut BirdokuloMap, dir: &std::path::Path) {
+    pub(crate) fn load_tiles(m: *mut BirdokuloMap, dir: &std::path::Path) {
         loop {
             // SAFETY: a live map; the request array holds 1 + 3n numbers.
             let tiles: Vec<u32> = unsafe {
@@ -732,7 +733,7 @@ mod tests {
         }
     }
 
-    fn median(mut v: Vec<f64>) -> f64 {
+    pub(crate) fn median(mut v: Vec<f64>) -> f64 {
         v.sort_by(f64::total_cmp);
         v[v.len() / 2]
     }
