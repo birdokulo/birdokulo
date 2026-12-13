@@ -18,8 +18,8 @@
 #     attestation, its digest appended to the release notes,
 #   – the Flutter package on pub.dev (automated publishing, environment `pub-dev`).
 # No test or lint runs here; only what a package ships built is built again: the web app (birdokulo-http packs it) and
-# the SDK with its WASM core. New in 0.2.1 and OPEN until their first run: the WASM, licence, XCFramework, attestation
-# and container steps. Environments `crates-io` and `npm`: the trusted publisher on crates.io (each crate) and on
+# the SDK with its WASM core. The container's attestation failed in 0.2.1 (Docker's credentials were missing; fixed
+# since, OPEN until the next release). Environments `crates-io` and `npm`: the trusted publisher on crates.io (each crate) and on
 # npm names this repository, this workflow (release.yml) and the environment; an approval there is the maintainer's.
 # By hand (workflow_dispatch) only from a tag: repeats what is not done yet.
 #
@@ -399,6 +399,8 @@ jobs:
           # Smoke test (amd64): the binary starts, as the unprivileged user, on a read-only root file system.
           podman run --rm --read-only --platform linux/amd64 birdokulo --version
           echo "$GH_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # The attestation step pushes to the registry with Docker's credentials, not Podman's.
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           podman manifest push --all --digestfile digest birdokulo "docker://$image:$VERSION"
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "digest=$(cat digest)" >> "$GITHUB_OUTPUT"
