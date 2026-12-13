@@ -143,10 +143,11 @@ pub fn category_weight(category: &str) -> u8 {
     let (key, value) = category.split_once('=').unwrap_or((category, ""));
     match (key, value) {
         ("aeroway", "aerodrome") => 90,
-        // A station as much as a sight: many stations are named after the sight beside them ("Brandenburger Tor").
+        // A sight a little more than a station: many stations are named after the sight beside them ("Brandenburger
+        // Tor").
+        ("tourism", "attraction" | "museum" | "zoo" | "theme_park" | "aquarium") => 85,
+        ("historic", "castle" | "monument" | "city_gate" | "palace" | "fort") => 85,
         ("railway", "station") => 80,
-        ("tourism", "attraction" | "museum" | "zoo" | "theme_park" | "aquarium") => 80,
-        ("historic", "castle" | "monument" | "city_gate" | "palace" | "fort") => 80,
         ("leisure", "stadium") | ("amenity", "university" | "townhall" | "theatre" | "concert_hall") => 70,
         ("aeroway", "terminal") | ("man_made", "lighthouse" | "tower" | "observatory") => 70,
         ("amenity", "hospital" | "place_of_worship" | "arts_centre" | "ferry_terminal" | "bus_station") => 60,

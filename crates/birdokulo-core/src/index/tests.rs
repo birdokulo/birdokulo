@@ -540,12 +540,15 @@ fn with_namesakes() -> Index {
     };
     add("Willy-Brandt-Platz", "Leipzig", 12.3820, 51.3455, "Hauptbahnhof", "amenity=restaurant", 0);
     add("Willy-Brandt-Platz", "Leipzig", 12.3810, 51.3450, "Hauptbahnhof", "amenity=bus_station", 0);
-    add("Willy-Brandt-Platz", "Leipzig", 12.3826, 51.3451, "Leipzig Hauptbahnhof", "railway=station", 100);
+    add("Willy-Brandt-Platz", "Leipzig", 12.3826, 51.3451, "Leipzig Hauptbahnhof", "railway=station", 60);
     add("Bahnhofsplatz", "Leipzig", 12.3700, 51.3400, "Hauptbahnhof Grill", "amenity=fast_food", 0);
     add("Porschestraße", "Wolfsburg", 10.7865, 52.4227, "Fernsehturm", "amenity=bar", 0);
     add("Alexanderplatz", "Berlin", 13.4115, 52.5215, "Fernsehturm", "amenity=bar", 0);
     add("Hauptstraße", "Kleinstadt", 11.0, 50.0, "Fernsehturm", "man_made=tower", 0);
     add("Jahnstraße", "Stuttgart", 9.1920, 48.7550, "Ruhbank (Fernsehturm)", "railway=station", 50);
+    // A sight and the station named after it, both in Wikidata and Wikipedia: the sight first.
+    add("Pariser Platz", "Berlin", 13.3777, 52.5163, "Brandenburger Tor", "tourism=attraction", 60);
+    add("Unter den Linden", "Berlin", 13.3810, 52.5168, "Brandenburger Tor", "railway=station", 60);
     let mut house = record("Willy-Brandt-Platz", "5", "Leipzig", "");
     (house.lon, house.lat) = (12.3830, 51.3440);
     assert!(index.add(&house));
@@ -579,6 +582,7 @@ fn prominent_named_places_first() {
         let bus = leipzig.iter().position(|(_, c)| c == "amenity=bus_station").unwrap();
         let restaurant = leipzig.iter().position(|(_, c)| c == "amenity=restaurant").unwrap();
         assert!(bus < restaurant, "a bus station before a restaurant of the same name: {leipzig:?}");
+        assert_eq!(names("Brandenburger Tor")[0].1, "tourism=attraction");
         // "Fernsehturm" alone: the prominent tower, not a bar of that name; with a place, the tower there.
         assert_eq!(names("Fernsehturm")[0].0, "Berliner Fernsehturm");
         assert_eq!(names("Fernsehturm, Berlin")[0].0, "Berliner Fernsehturm");

@@ -16,8 +16,7 @@
 //! they lie in, as for addresses. Since 0.2.2 also relations: `type=multipolygon` at the area-weighted centroid of
 //! their outer rings, and `type=site` or `type=public_transport` (a station's stop area) at the centroid of their
 //! member ways' rings or, where these do not close, the mean of their members' nodes. Each gets an **importance**
-//! (0 to 100) from what OpenStreetMap says of it: a Wikidata entry 40, a Wikipedia article 20, a station of public
-//! transport 10, and its area – from a thousand square metres 5, a hectare 10, ten hectares 20, a square kilometre 30.
+//! (0 to 100) from what OpenStreetMap says of it: a Wikidata entry 40, a Wikipedia article 20, and its area – from a thousand square metres 5, a hectare 10, ten hectares 20, a square kilometre 30.
 //! Limits: a relation whose members lie partly outside the extract is placed by those inside; relations of relations
 //! (a site of sites) are placed by their direct members only; a relation tagged like its outer way gives two named
 //! places.
@@ -138,7 +137,6 @@ fn address<'a>(tags: impl Iterator<Item = (&'a str, &'a str)> + Clone) -> Option
             "name" => a.name = v.trim().to_owned(),
             "wikidata" => a.importance += 40,
             "wikipedia" => a.importance += 20,
-            "public_transport" if v == "station" => a.importance += 10,
             _ => {}
         }
     }
@@ -577,7 +575,7 @@ mod tests {
         ]))
         .unwrap()
         .unwrap();
-        assert_eq!((station.category.as_str(), station.importance), ("railway=station", 70));
+        assert_eq!((station.category.as_str(), station.importance), ("railway=station", 60));
         let bar = address(tags(&[("name", "Hauptbahnhof"), ("amenity", "bar")])).unwrap().unwrap();
         assert_eq!(bar.importance, 0);
         // An address alone has none, whatever its tags say.
