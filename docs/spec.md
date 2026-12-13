@@ -346,8 +346,15 @@ reads only its own layout ([stability](stability.md)): index files of 0.1 and 0.
 layout 2: 990.6 MB, 10 MB more than in layout 1; the same answers for 600 of 600 random addresses (2026-12-12);
 layout 3: 1,000.4 MB with addresses only, 1,174.2 MB with the named places (2026-12-12; § 5.6, § 5.7). It is
 written beside its target and renamed. Typing errors are found with a Levenshtein
-automaton on the key maps, which visits only the keys that can match. Read into memory for now: a memory map needs
-`unsafe`, which the workspace forbids (OPEN).
+automaton on the key maps, which visits only the keys that can match. **Read on demand** (0.2.2, `serve --memory
+disk`, the default): all of the file but the houses is read into memory when it is opened and checked; a street's
+houses – 892 of Germany's 1,174 MB, 40 bytes each, a street's in a row – are read from the file with one positional
+read when a search needs them, and checked as they are read; the operating system's page cache keeps them, shared and
+evictable. No memory map: it needs `unsafe`, which the workspace forbids; positional reads (`pread` on Unix,
+`ReadFile` with an offset on Windows) do not. `--memory full` reads the whole file into memory as before. Both give
+the same answers – byte for byte on the test data and on 5,817 queries of Germany (§ 9). The file stays open, so a
+new one replaces it by rename, never in place ([operation](operation.md#changing-the-data)). The layout is unchanged
+(3).
 
 ### 7.3 Licences of the data
 
@@ -393,9 +400,9 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
 - **Index files are built in CI**, not by operators: reading all sources needs far more memory (§ 7.2; Germany
   2026-12-11: 11.7 GB peak) and some sources need an account. A release carries the index files beside the binary.
 - Changing data: stop, swap the file, start (0.4 s for Germany) – or, since 0.2.1, swap the file and send `SIGHUP`:
-  the server loads it while the old data answers and swaps them at once; a failed load keeps the old data. That
-  needs the memory of both for a moment ([operation](operation.md#changing-the-data)); without it only a memory map
-  (§ 11).
+  the server loads it while the old data answers and swaps them at once; a failed load keeps the old data. Both are
+  held for a moment – since 0.2.2 only what each keeps in memory, 0.3 GB for Germany instead of 1.2 GB
+  ([operation](operation.md#changing-the-data)).
 - Measured 2026-12-10 on an Apple Silicon laptop (release build), Berlin official + OpenStreetMap Brandenburg:
   `birdokulo build` 26 s, 690 MB peak; intermediate format 115 MB; `birdokulo serve` loads 1,232,435 addresses in 52,352
   streets in 4.6 s and holds 710 MB; answers in 2–19 ms. `birdokulo index` writes a 54 MB index file in 4 s; served
@@ -443,8 +450,8 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
 - All of Germany (official BE, BB, BW, NW, RP, SN, ST + OpenStreetMap Germany, 4.9 GB), 2026-12-11: `birdokulo build`
   6 min 40 s, 9.2 GB peak, 2 GB intermediate format; `birdokulo index` 2 min, 11.7 GB peak; index file 935 MB with
   21,211,383 addresses in 1,189,692 streets; served: 0.41 s start, 1.8 GB, answers 7–15 ms, 67 ms for a street name
-  found everywhere ("Hauptstraße 1"). The index file is read whole into memory; mapping it (§ 11) would leave that
-  to the page cache.
+  found everywhere ("Hauptstraße 1"). The index file was read whole into memory; since 0.2.2 its houses are read on
+  demand and left to the page cache (below).
 - No connection anywhere except what the operator configures; no telemetry.
 - **Logs:** the server logs nothing about a query – no query text, no coordinate, no header, no client address; only
   its start line. If access logs ever come, they hold route, status and duration only. A test keeps logging crates out
@@ -471,6 +478,32 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
   machine: **OPEN**.
 - Answer times on the same machine and data (while it was building other code): one query after another median
   7.4 ms, 95 % under 10.6 ms, the slowest 20 ms; search as you type § 5.5.
+- **Read on demand** (0.2.2, § 7.2; 2026-12-13, Germany, layout 3 with named places, 1,174 MB; Apple Silicon laptop
+  with 10 cores, 64 GB, release build, the machine very busy with other work – load average 60 to 210, so absolute
+  times vary by a factor of two between runs, compare within a run):
+  - **Start** to the first answer of `/api/v1/health`: `--memory disk` 0.35–0.57 s with 287 MB resident;
+    `--memory full` 0.45–0.65 s with 1,179 MB; 0.2.1 0.87–2.9 s with 1,178 MB. Opening checks the key maps on threads
+    of their own beside the records (one after another 0.9 s).
+  - **Reload on `SIGHUP`** (the same file, three times each, 13–71 queries answered meanwhile, none failed):
+    `disk` 0.34–0.41 s, resident 353 MB before, 660 MB at the peak; `full` 0.46–1.25 s, 1,245 → 2,440 MB; 0.2.1
+    0.88–2.2 s, 1,245 → 2,443–2,467 MB. macOS reports the peak still after the swap: freed memory stays counted until
+    the system takes it back (OPEN: the same on Linux).
+  - **Answer times** in the process (`crates/birdokulo-store/tests/real_data.rs`: each query on both, in turns which
+    first; 1,000 random addresses, 2,617 typed starts, 1,000 reverse points within 200 m of them, 200 places): search
+    median 4.2 ms on disk / 3.9 ms in memory, 95 % 21 / 25 ms; as you type 2.5 / 2.2 ms, 95 % 24 / 19 ms; reverse
+    0.26 / 0.19 ms, 95 % 0.87 / 0.65 ms; places 3.9 / 3.5 ms; structured 0.01 ms both. All 5,817 answers the same. To
+    group a place's streets, its answer now reads them without their houses (`street_head`); houses only for the
+    sample it averages – 62 % fewer reads for the 200 places.
+  - **Over HTTP** (`scripts/measure.py search|typing|reverse`, one after another, two rounds): disk search median
+    9.4–10.5 ms, typing 7.2 ms, reverse 0.45–1.06 ms; full 7.0–8.0, 5.5–6.0, 0.88–0.98 ms; 0.2.1 10.5–17, 6.4–6.6,
+    1.2–1.3 ms – within the noise of the busy machine. A file just written past the page cache (`F_NOCACHE`, a cold
+    cache cannot be forced without root) answered alike: search 9.6 ms in the first round, 9.7 ms in the second
+    (OPEN: a truly cold cache on a server's disk).
+  - **Resident memory grows with queries in both** – the allocator keeps what a query that looks at many streets
+    allocated (above, 2026-12-12): after 2,000–8,000 queries `disk` 0.8–1.2 GB, `full` 1.6–2.1 GB. So **`disk` is the
+    default**: a third of the memory at the start, half under load, a reload without twice the index, a faster start,
+    answers within a few tenths of a millisecond. `full` remains for a disk too slow for random reads (OPEN: measured
+    only on a laptop's SSD) and for Windows, where replacing an open file may fail (operation).
 - How to run it – listen address, reverse proxy, service manager, changing data: [operation](operation.md).
 
 ## 10. Licences of birdokulo
@@ -484,9 +517,9 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
 ## 11. Open
 
 - Official house coordinates of the other states ([sources](sources.md): open in 15 of 16, mostly without postcodes; Bayern only for a fee); the quality field (A/B/C) of HK-DE.
-- Memory-mapping the index file (needs `unsafe` in `birdokulo-store`): not needed for 4 GB as of 2026-12-11; again when
-  the server grows. Why it grows beyond the file: § 9 (2026-12-12). It would also let a reload on `SIGHUP` (0.2.1)
-  do without twice the memory – a decision for the maintainer.
+- Reading on demand (0.2.2, § 7.2) leaves the houses to the page cache without a memory map. Still open: why the
+  server grows with queries (§ 9 – the allocator keeps memory of queries that look at many streets; a bound on those,
+  or another allocator); a cold page cache on a server's disk; Windows (replacing an open file, `seek_read`).
 - CI build (workflow *Data*, 2026-12-11, not yet run): one job per source keeps each small; the largest is
   OpenStreetMap Germany – 5 GB extract, about 2 GB intermediate format, 1 GB index file. Whether a hosted runner's memory
   and disk suffice is checked on the first run (OPEN); how sources that need an account (Brandenburg via GEOBROKER) or

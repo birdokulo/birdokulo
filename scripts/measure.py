@@ -8,6 +8,7 @@
 #   scripts/measure.py typing <sample.json>                   every start from three characters of 100 addresses
 #   scripts/measure.py load <sample.json> --pid=PID           1,000,000 mixed queries on 4 threads; the server's RSS
 #   scripts/measure.py reverse <sample.json>                  reverse geocoding at 1,000 points near addresses
+#   scripts/measure.py search <sample.json>                   1,000 random addresses "street number, place"
 #
 # Options: --server=http://127.0.0.1:18095, --queries=N (load), --threads=N (load).
 import csv
@@ -115,6 +116,19 @@ def places(path):
         print(f"  {kind}: {q!r} → {label}")
 
 
+def search(path):
+    """1,000 random addresses "street number, place", one after another."""
+    client = Client()
+    times, empty = [], 0
+    for a in load_sample(path)["addresses"]:
+        _, hits, ms = client.get("search", q=f"{a['street']} {a['housenumber']}, {a['place']}", limit=5)
+        times.append(ms)
+        empty += not hits
+    ms = sorted(times)
+    print(f"{len(ms)} queries: median {statistics.median(ms):.2f} ms, 95 % under {ms[int(len(ms) * 0.95)]:.2f} ms, "
+          f"slowest {ms[-1]:.1f} ms; {empty} without an answer")
+
+
 def typing(path):
     """Every start from three characters of 100 random addresses "street number, place", one after another."""
     client = Client()
@@ -208,7 +222,8 @@ def reverse(path):
 
 if __name__ == "__main__":
     commands = {"sample": lambda: sample(args[1], args[2]), "places": lambda: places(args[1]),
-                "typing": lambda: typing(args[1]), "load": lambda: load(args[1]), "reverse": lambda: reverse(args[1])}
+                "typing": lambda: typing(args[1]), "search": lambda: search(args[1]), "load": lambda: load(args[1]),
+                "reverse": lambda: reverse(args[1])}
     if not args or args[0] not in commands:
-        sys.exit(__doc__ or "usage: scripts/measure.py sample|places|typing|load|reverse …")
+        sys.exit(__doc__ or "usage: scripts/measure.py sample|places|typing|search|load|reverse …")
     commands[args[0]]()
