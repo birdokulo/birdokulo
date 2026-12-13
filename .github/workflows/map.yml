@@ -176,6 +176,12 @@ jobs:
       # PNG tile and a static image of the synthetic town.
       - name: Raster images on lavapipe (serve --raster)
         run: sh scripts/raster-check.sh out/tiles out 2>&1 | tee raster.log
+      # Metatiles (0.2.3): two neighbouring raster tiles share the strip along their edge, drawn on lavapipe from the
+      # same tiles (the test `neighbours_share_their_edge`, skipped elsewhere).
+      - name: Raster tiles – neighbours share their edge
+        run: |
+          BIRDOKULO_RASTER_TILES="$PWD/out/tiles" \
+            cargo test --release --locked -p birdokulo-map-prep --features raster raster:: -- --nocapture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
