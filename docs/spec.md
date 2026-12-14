@@ -463,13 +463,15 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
 ## 9. Operation
 
 - One binary: `birdokulo serve --data …`, with an index file or the intermediate format.
-- **Deploying is easy** (decided 2026-12-11): an operator downloads the binary and a ready index file and starts
-  `birdokulo serve` – no sources, no build, no database.
+- **Deploying is easy** (decided 2026-12-11): one binary and one index file – no database. For now (decided
+  2026-12-13) the project publishes no index files or tile sets: operators build their own from the sources
+  ([building the data](build-data.md)); ready index files come later, once their licence is settled (§ 7.3).
 - **Minimum: a VM with 2 vCPU and 4 GB RAM** for all of Germany. Below that is not a goal. The server must stay well
   inside it – with the operating system and room to grow (reverse geocoding, the other states' official data);
   measured 2026-12-11: 1.8 GB.
-- **Index files are built in CI**, not by operators: reading all sources needs far more memory (§ 7.2; Germany
-  2026-12-11: 11.7 GB peak) and some sources need an account. A release carries the index files beside the binary.
+- **Building index files** needs far more memory than serving them (§ 7.2) and some sources need an account; it runs
+  on any machine, the index file is then copied to the server. The workflow *Data* runs by hand only and
+  publishes nothing (since 0.2.3).
 - Changing data: stop, swap the file, start (0.4 s for Germany) – or, since 0.2.1, swap the file and send `SIGHUP`:
   the server loads it while the old data answers and swaps them at once; a failed load keeps the old data. Both are
   held for a moment – since 0.2.2 only what each keeps in memory, 0.3 GB for Germany instead of 1.2 GB
@@ -645,7 +647,7 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
   queries is found and fixed in 0.2.3 (§ 9: the cached typing-error automata). Still open: a cold page cache on a
   server's disk; Windows – reads at positions and a file renamed over an open one are tested in CI since 0.2.3, not
   yet run there ([operation](operation.md#changing-the-data)); Linux's figures for memory (measured on macOS only).
-- CI build (workflow *Data*, 2026-12-11, not yet run): one job per source keeps each small; the largest is
+- Later, when the project publishes index files – CI build (workflow *Data*, 2026-12-11, not yet run): one job per source keeps each small; the largest is
   OpenStreetMap Germany – 5 GB extract, about 2 GB intermediate format, 1 GB index file. Whether a hosted runner's memory
   and disk suffice is checked on the first run (OPEN); how sources that need an account (Brandenburg via GEOBROKER) or
   a download job (Schleswig-Holstein) get into CI; whether release assets (2 GiB a file on GitHub) carry the index files

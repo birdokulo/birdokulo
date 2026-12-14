@@ -139,6 +139,52 @@ pub fn read<R: Read + Seek>(r: &mut R, entry: &Entry, limit: Option<u64>) -> Res
     Ok(out)
 }
 
+/// An entry's content as a stream (stored or deflated), checked as it is read: its size and CRC-32 at the end – a
+/// damaged entry ends in an error, never in short data taken as whole.
+pub fn reader<'a, R: Read + Seek>(r: &'a mut R, entry: &Entry) -> Result<EntryReader<'a>> {
+    ensure!(entry.size <= MAX_ENTRY, "{}: {} bytes is more than the limit", entry.name, entry.size);
+    r.seek(SeekFrom::Start(entry.offset))?;
+    let mut local = [0u8; 30];
+    r.read_exact(&mut local)?;
+    ensure!(local[..4] == [0x50, 0x4b, 0x03, 0x04], "{}: no local header", entry.name);
+    let skip = u16_at(&local, 26) as i64 + u16_at(&local, 28) as i64;
+    r.seek(SeekFrom::Current(skip))?;
+    let raw: Box<dyn Read + 'a> = Box::new(r.take(entry.compressed));
+    let inner: Box<dyn Read + 'a> = match entry.method {
+        0 => raw,
+        8 => Box::new(DeflateDecoder::new(raw)),
+        m => bail!("{}: compression method {m} is not supported", entry.name),
+    };
+    Ok(EntryReader { inner: inner.take(entry.size), crc: Crc::new(), read: 0, entry: entry.clone() })
+}
+
+/// See [`reader`].
+pub struct EntryReader<'a> {
+    inner: std::io::Take<Box<dyn Read + 'a>>,
+    crc: Crc,
+    read: u64,
+    entry: Entry,
+}
+
+impl Read for EntryReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.crc.update(&buf[..n]);
+        self.read += n as u64;
+        if n == 0 && !buf.is_empty() {
+            let bad = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
+            let read = self.read;
+            if read != self.entry.size {
+                return Err(bad(format!("{}: {read} of {} bytes", self.entry.name, self.entry.size)));
+            }
+            if self.crc.sum() != self.entry.crc {
+                return Err(bad(format!("{}: CRC mismatch", self.entry.name)));
+            }
+        }
+        Ok(n)
+    }
+}
+
 fn u16_at(b: &[u8], i: usize) -> u16 {
     u16::from_le_bytes([b[i], b[i + 1]])
 }
@@ -240,6 +286,11 @@ mod tests {
             assert_eq!(read(&mut r, &list[0], None).unwrap(), b"stored text");
             assert_eq!(read(&mut r, &list[1], None).unwrap(), b"deflated text, deflated");
             assert_eq!(read(&mut r, &list[1], Some(8)).unwrap(), b"deflated");
+            for (entry, text) in list.iter().zip([&b"stored text"[..], b"deflated text, deflated"]) {
+                let mut streamed = Vec::new();
+                reader(&mut r, entry).unwrap().read_to_end(&mut streamed).unwrap();
+                assert_eq!(streamed, text);
+            }
         }
     }
 
@@ -252,6 +303,8 @@ mod tests {
         let mut r = Cursor::new(bytes);
         let list = entries(&mut r).unwrap();
         assert!(read(&mut r, &list[0], None).is_err());
+        let mut text = Vec::new();
+        assert!(reader(&mut r, &list[0]).unwrap().read_to_end(&mut text).is_err());
         assert!(entries(&mut Cursor::new(b"no zip here".to_vec())).is_err());
     }
 }

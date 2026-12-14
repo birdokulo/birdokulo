@@ -341,6 +341,16 @@ pub fn build(
     let inside = |lon: f64, lat: f64| {
         boxes.is_empty() || boxes.iter().any(|b| lon >= b[0] && lat >= b[1] && lon <= b[2] && lat <= b[3])
     };
+    // Whether a building's centre (world coordinates) lies in the boxes: LoD2 models are kept by it.
+    let centre_inside = |c: P| {
+        let (lon, lat) = birdokulo_map_format::world_to_lon_lat(c[0], c[1]);
+        inside(lon, lat)
+    };
+    // Whether a LoD2 unit (by its longitudes) can hold a building in the boxes: the others are not read at all.
+    let unit_in_boxes = |u: &crate::lod2::Unit| {
+        boxes.is_empty()
+            || boxes.iter().any(|b| u.lon.0 <= b[2] && u.lon.1 >= b[0] && u.lat.0 <= b[3] && u.lat.1 >= b[1])
+    };
 
     // Pass 1: building multipolygons, and how the nodes spread over longitude.
     let t = Instant::now();
@@ -520,12 +530,14 @@ pub fn build(
         // LoD2 models of the band (read now, only the units reaching into it) replace the OpenStreetMap buildings
         // they cover.
         let t_lod2 = Instant::now();
-        let units: Vec<&crate::lod2::Unit> = lod2.iter().filter(|u| u.lon.0 < east && u.lon.1 >= west).collect();
+        let units: Vec<&crate::lod2::Unit> =
+            lod2.iter().filter(|u| u.lon.0 < east && u.lon.1 >= west && unit_in_boxes(u)).collect();
         let lists: Vec<Result<Vec<crate::lod2::Model>>> = units
             .par_iter()
             .map(|u| {
-                let (models, _) = crate::lod2::read_unit(u)?;
-                Ok(models.into_iter().filter(|m| in_band(m.building.centre)).collect())
+                let keep = |m: &crate::lod2::Model| in_band(m.building.centre) && centre_inside(m.building.centre);
+                let (models, _) = crate::lod2::read_unit_where(u, &keep)?;
+                Ok(models)
             })
             .collect();
         let mut band_models = Vec::new();
@@ -636,12 +648,7 @@ pub fn build(
                 let (lon, lat) = (*lon as f64 * 1e-7, *lat as f64 * 1e-7);
                 lon >= lo && lon < hi && inside(lon, lat)
             });
-            let centre_inside = {
-                let (x, y) = (b.centre[0], b.centre[1]);
-                let lat = (std::f64::consts::PI * (1.0 - 2.0 * y)).sinh().atan().to_degrees();
-                inside(world_lon(x), lat)
-            };
-            if !held && centre_inside {
+            if !held && centre_inside(b.centre) {
                 found.push(b);
             }
         }

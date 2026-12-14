@@ -2,12 +2,14 @@
 # The index files (docs/data.md): one per shipped source – each state's house coordinates, fetched by
 # scripts/fetch-official.py, and OpenStreetMap for all of Germany – built with the birdokulo of this commit and put into a
 # draft release. Draft, because which sources birdokulo passes on is still to be decided (spec § 11, OPEN); a maintainer
-# publishes it. Once a month and by hand. Actions are pinned by commit, with the version as a comment.
+# publishes it.
+#
+# By hand only (0.2.3): the project publishes no index files for now – people build their own (docs/build-data.md) –
+# until the licence question is settled; then a monthly `schedule:` can come back. Actions are pinned by commit, with
+# the version as a comment.
 name: Data
 
 on:
-  schedule:
-    - cron: "17 3 2 * *"
   workflow_dispatch:
 
 permissions:
@@ -97,12 +99,13 @@ jobs:
           df -h .
       - name: Fetch Germany from Geofabrik, with its checksum
         run: |
-          base=https://download.geofabrik.de/europe/germany-latest.osm.pbf
+          base=https://download.geofabrik.de/europe/germany/germany-latest.osm.pbf
           curl -fsSL --retry 5 -A "birdokulo (https://github.com/birdokulo/birdokulo)" -o germany-latest.osm.pbf "$base"
           curl -fsSL --retry 5 -A "birdokulo (https://github.com/birdokulo/birdokulo)" -o germany-latest.osm.pbf.md5 "$base.md5"
           md5sum -c germany-latest.osm.pbf.md5
           # The extract's date: when Geofabrik wrote it (docs/data.md).
-          modified=$(curl -fsSI --retry 5 -A "birdokulo (https://github.com/birdokulo/birdokulo)" "$base" | tr -d '\r' | sed -n 's/^[Ll]ast-[Mm]odified: //p')
+          # Geofabrik redirects to a mirror: follow it, the file's own header is the last one.
+          modified=$(curl -fsSIL --retry 5 -A "birdokulo (https://github.com/birdokulo/birdokulo)" "$base" | tr -d '\r' | sed -n 's/^[Ll]ast-[Mm]odified: //p' | tail -n 1)
           echo "OSM_DATE=$(date -u -d "$modified" +%Y-%m-%d)" >> "$GITHUB_ENV"
       - name: Build, index
         run: |

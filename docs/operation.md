@@ -158,7 +158,7 @@ Up to 0.2.2 the server grew beyond what it holds of the files with its first que
 typing-error automata, up to 40 MB each. Since 0.2.3 typing errors are found without them, and a query holds only what
 it needs while it runs: with `--memory disk` 0.29 GB after the start, 0.36 GB after 10,000 and 0.39 GB after 100,000 to
 300,000 mixed queries on 4 threads ([spec § 9](spec.md#9-operation), 2026-12-13). The minimum is a VM with 2 vCPU and 4 GB. Building index
-files needs far more memory; they come built ([getting the data](data.md)).
+files needs more memory and time – you build them yourself, on another machine if you like ([building the data](build-data.md)).
 
 ## Logs
 

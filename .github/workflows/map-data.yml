@@ -9,8 +9,9 @@
 # release asset of 2 GiB or more, so each archive is split into numbered parts of 2000 MiB; `cat` joins them (the notes
 # say how).
 #
-# By hand only: publishing ready-made data needs the maintainer's go (OPEN until then), so there is no schedule. Once
-# decided, a monthly `schedule:` (the 4th, say) can be added. The release stays a draft a maintainer publishes.
+# By hand only: the project publishes no tile sets for now – people build their own (docs/build-data.md) – until the
+# licence question is settled, so there is no schedule. Once decided, a monthly `schedule:` (the 4th, say) can be
+# added. The release stays a draft a maintainer publishes.
 # Actions are pinned by commit, with the version as a comment.
 #
 # Measured on an M1 Max (docs/map.md, "Split maps"): see there for time and peak memory of both builds; a hosted runner
@@ -54,7 +55,7 @@ jobs:
           df -h .
       - name: Fetch Germany from Geofabrik, with its checksum
         run: |
-          base=https://download.geofabrik.de/europe/germany-latest.osm.pbf
+          base=https://download.geofabrik.de/europe/germany/germany-latest.osm.pbf
           curl -fsSL --retry 5 -A "$USER_AGENT" -o germany-latest.osm.pbf "$base"
           curl -fsSL --retry 5 -A "$USER_AGENT" -o germany-latest.osm.pbf.md5 "$base.md5"
           md5sum -c germany-latest.osm.pbf.md5

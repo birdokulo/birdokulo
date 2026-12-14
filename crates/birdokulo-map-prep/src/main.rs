@@ -461,7 +461,7 @@ fn build(
             data.labels.lines.len(),
             data.labels.numbers.len(),
             ((line_points + area_points) * 8
-                + label_points * 16
+                + label_points * 8
                 + data.lines.len() * 32
                 + data.areas.len() * 56
                 + data.labels.numbers.len() * 24) as f64

@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 use birdokulo_map_format::{Class, Icon};
 use rayon::prelude::*;
 
-use crate::geom::{P, point_in_ring, ring_area};
+use crate::geom::{P, Packed, pack_all, point_in_ring, ring_area};
 use crate::osm::{Refs, assemble, merge_lines_by};
 
 /// The language of the names (`build --lang de`): `name:<lang>` where a feature has it, else `name`. Set once,
@@ -93,7 +93,9 @@ pub struct LineLabel {
     pub rank: u8,
     /// Tenths of a zoom level.
     pub min_zoom: u8,
-    pub points: Vec<P>,
+    /// Packed fixed-point positions (`geom::pack`): 8 bytes a point instead of 16 – Germany's streets have tens of
+    /// millions.
+    pub points: Vec<Packed>,
     pub name: Box<str>,
 }
 
@@ -295,6 +297,22 @@ impl WayLabels {
         self.numbers.append(&mut other.numbers);
     }
 
+    /// Applies `map` to every node the labels name (`osm.rs` numbers the nodes by their place in the table of
+    /// positions once that is read).
+    pub fn map_nodes(&mut self, map: &(dyn Fn(i64) -> i64 + Sync)) {
+        self.lines.par_iter_mut().for_each(|(_, _, refs)| *refs = refs.map(map));
+        self.areas.par_iter_mut().for_each(|(_, _, refs)| *refs = refs.map(map));
+        self.numbers.par_iter_mut().for_each(|(a, b, _)| (*a, *b) = (map(*a), map(*b)));
+    }
+
+    /// Gives back the room the lists grew into while the blocks were appended.
+    pub fn shrink_to_fit(&mut self) {
+        self.lines.shrink_to_fit();
+        self.areas.shrink_to_fit();
+        self.multipolygons.shrink_to_fit();
+        self.numbers.shrink_to_fit();
+    }
+
     /// Member ways of the multipolygons (the relation pass fetches them).
     pub fn member_ids(&self) -> impl Iterator<Item = i64> + '_ {
         self.multipolygons.iter().flat_map(|(_, _, m)| m.iter().map(|(id, _)| *id))
@@ -403,8 +421,11 @@ pub fn resolve(
         let p = resolve(&[a, b])?;
         Some([(p[0][0] + p[1][0]) / 2.0, (p[0][1] + p[1][1]) / 2.0])
     };
+    // The numbers on ways (tens of millions for a country) are resolved in place and given back at once.
+    let WayLabels { lines, areas, multipolygons, numbers } = ways;
     let numbers: Vec<HouseNumber> =
-        ways.numbers.par_iter().filter_map(|(a, b, n)| HouseNumber::new(point(*a, *b)?, n.text())).collect();
+        numbers.into_par_iter().filter_map(|(a, b, n)| HouseNumber::new(point(a, b)?, n.text())).collect();
+    out.numbers.reserve_exact(numbers.len());
     out.numbers.extend(numbers);
     let area_label = |(class, icon, zoom, rank): PointSpec, name: &str, rings: &[Vec<P>]| {
         let point = label_point(rings)?;
@@ -414,11 +435,10 @@ pub fn resolve(
         };
         Some(PointLabel { class, icon, min_zoom, rank, point, name: name.into() })
     };
-    let areas: Vec<PointLabel> = ways
-        .areas
+    let area_labels: Vec<PointLabel> = areas
         .par_iter()
         .filter_map(|(spec, name, refs)| area_label(*spec, name, &[resolve(&refs.to_vec())?]))
-        .chain(ways.multipolygons.par_iter().filter_map(|(spec, name, members)| {
+        .chain(multipolygons.par_iter().filter_map(|(spec, name, members)| {
             let outers: Vec<Vec<i64>> =
                 members.iter().filter(|(_, outer)| *outer).filter_map(|(id, _)| member(*id)).collect();
             // The largest outer ring carries the name.
@@ -429,9 +449,11 @@ pub fn resolve(
             area_label(*spec, name, &[ring])
         }))
         .collect();
-    out.points.extend(areas);
+    out.points.extend(area_labels);
+    drop(areas);
+    drop(multipolygons);
     let mut groups: HashMap<(LineSpec, Box<str>), Vec<Refs>> = HashMap::new();
-    for (spec, name, refs) in ways.lines {
+    for (spec, name, refs) in lines {
         groups.entry((spec, name)).or_default().push(refs);
     }
     out.lines = groups
@@ -440,6 +462,7 @@ pub fn resolve(
             let mut out = Vec::new();
             merge_lines_by(&ways, Refs::to_vec, |refs| {
                 if let Some(points) = resolve(&refs) {
+                    let points = pack_all(&points);
                     out.push(LineLabel { class, rank, min_zoom, points, name: name.clone() });
                 }
             });
