@@ -121,5 +121,29 @@
     "waterway_name": { "color": "#44aaff", "size": 12, "italic": true },
     "area_name": { "size": 12, "italic": true },
     "road_name": { "halo": "#ffffff", "size": 12 }
+  },
+  "symbols": {
+    "icons": {
+      "station": { "background": "#4d6fa3" },
+      "halt": { "background": "#6c87b0" },
+      "stop": { "background": "#7a9460" },
+      "school": { "background": "#a07d55" },
+      "hospital": { "background": "#b85c58" },
+      "pharmacy": { "background": "#5f9470" },
+      "town_hall": { "background": "#8a7a99" },
+      "church": { "background": "#8a8a8a" },
+      "worship": { "background": "#8a8a8a" },
+      "museum": { "background": "#b0708f" },
+      "park": { "background": "#7a9a5c" },
+      "food": { "background": "#c98a5a" },
+      "cafe": { "background": "#b98d63" },
+      "shop": { "background": "#c9a04a" },
+      "hotel": { "background": "#7f78b0" },
+      "culture": { "background": "#b0708f" },
+      "attraction": { "background": "#9c7096" },
+      "university": { "background": "#8f7458" },
+      "sport": { "background": "#5a9484" },
+      "police": { "background": "#5a6f99" }
+    }
   }
 }

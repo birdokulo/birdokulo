@@ -281,7 +281,7 @@ impl<'a> Placer<'a> {
             return true;
         }
         // Symbol at the point, the name to its right (or else to its left).
-        let icon = style::icon_look(l.icon);
+        let icon = self.theme.symbol(l.icon, self.camera.zoom as f32);
         let (x, y) = (x.round(), y.round());
         let half = (icon.size * r / 2.0).round();
         let icon_box = [x - half, y - half, x + half, y + half];
@@ -322,7 +322,7 @@ impl<'a> Placer<'a> {
             look.halo,
             slant(look),
         );
-        for (g, color, halo) in [(bg, icon.background, look.halo), (symbol, icon.symbol, [0; 4])] {
+        for (g, color, halo) in [(bg, icon.background, icon.halo.unwrap_or(look.halo)), (symbol, icon.symbol, [0; 4])] {
             let rect = [x + g.dx, y + g.dy, x + g.dx + g.w as f32, y + g.dy + g.h as f32];
             text::quad(&mut self.out, rect, g, color, halo);
         }
