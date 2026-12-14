@@ -265,7 +265,7 @@ check the hash; the asset names stay as they are. Every 64-bit Android library h
 **Apple platforms, statically:** `BirdokuloMap.xcframework.zip` (since 0.2.1) holds static libraries for
 `ios-arm64`, `ios-arm64_x86_64-simulator` and `macos-arm64_x86_64` with the header and a module map – what an App
 Store app links, where a loose `.dylib` is not accepted. In Swift, `import BirdokuloMap`; the module map links the
-system frameworks the engine needs (Metal, QuartzCore, CoreGraphics, Foundation, CoreFoundation, objc, iconv). Swift
+system frameworks the engine needs (Metal, QuartzCore, CoreGraphics, Foundation, CoreFoundation, IOSurface, objc, iconv). Swift
 Package Manager takes it as a `binaryTarget(url:checksum:)` – the checksum is its SHA-256 from `SHA256SUMS`.
 `scripts/build-xcframework.sh` builds it (macOS with Xcode; built and linked into a Swift program for macOS, the iOS
 device and the iOS simulator on 2026-12-12; zipped about 57 MB, the static libraries are not stripped).

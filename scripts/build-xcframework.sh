@@ -34,6 +34,7 @@ module BirdokuloMap {
     link framework "CoreGraphics"
     link framework "Foundation"
     link framework "CoreFoundation"
+    link framework "IOSurface"
     link "objc"
     link "iconv"
     export *

@@ -39,6 +39,10 @@ Map engine (C ABI 1.4):
   the package's new Kotlin plugin. Both fall back to RGBA; `zeroCopy: false` keeps it. C ABI:
   `birdokulo_map_new_for_iosurfaces`, `_set_iosurfaces`, `_present_iosurface`, and `birdokulo_map_set_surface`,
   which gives a surface map a new surface (or none) keeping its tiles and settings.
+- Flutter: `MapView`'s view calls (`showView`, `showPlace`, `fitBounds`, orientation, terrain, labels) made before
+  its engine exists are kept and applied when it is made – on Android, iOS and macOS the engine waits for the
+  plugin's surface.
+- The XCFramework's module map links IOSurface.
 - Drawing without a GPU: `birdokulo_map_adapter_type` and `_context_adapter_type` say whether the adapter is a
   software rasteriser, `birdokulo_map_context_new_software` makes a context on one; WASM and TypeScript
   `adapterType()`, Flutter `MapEngine.adapterType`.

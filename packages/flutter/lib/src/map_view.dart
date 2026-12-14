@@ -144,8 +144,20 @@ class MapViewState extends State<MapView> {
       _engine?.unproject([for (final p in points) (p.dx, p.dy)]) ?? List.filled(points.length, null);
 
   /// Shows the box (degrees) as large as it fits, `padding` logical pixels from the edges.
-  void fitBounds(double west, double south, double east, double north, {double padding = 0}) {
-    _engine?.fitBounds(west, south, east, north, padding: padding);
+  void fitBounds(double west, double south, double east, double north, {double padding = 0}) =>
+      _withEngine((e) => e.fitBounds(west, south, east, north, padding: padding));
+
+  /// Calls made before the engine exists (it is made once the widget has a size, on Android and Apple platforms only
+  /// once the plugin gave a surface), applied in order when it is made.
+  final List<void Function(MapEngine)> _pending = [];
+
+  void _withEngine(void Function(MapEngine) call) {
+    final engine = _engine;
+    if (engine == null) {
+      _pending.add(call);
+    } else {
+      call(engine);
+    }
     _schedule();
   }
 
@@ -194,25 +206,14 @@ class MapViewState extends State<MapView> {
     super.dispose();
   }
 
-  void showView(double lon, double lat, double zoom) {
-    _engine?.setView(lon, lat, zoom);
-    _schedule();
-  }
+  /// The view calls below may come before the engine exists: they are kept and applied when it is made.
+  void showView(double lon, double lat, double zoom) => _withEngine((e) => e.setView(lon, lat, zoom));
 
-  void setOrientation(double pitch, double bearing) {
-    _engine?.setOrientation(pitch, bearing);
-    _schedule();
-  }
+  void setOrientation(double pitch, double bearing) => _withEngine((e) => e.setOrientation(pitch, bearing));
 
-  void setTerrain(double exaggeration) {
-    _engine?.setTerrain(exaggeration);
-    _schedule();
-  }
+  void setTerrain(double exaggeration) => _withEngine((e) => e.setTerrain(exaggeration));
 
-  void setLabelMask(int mask) {
-    _engine?.setLabelMask(mask);
-    _schedule();
-  }
+  void setLabelMask(int mask) => _withEngine((e) => e.setLabelMask(mask));
 
   void setFootprints(bool on) {
     final engine = _engine;
@@ -244,11 +245,10 @@ class MapViewState extends State<MapView> {
   /// Turns the map back to north, keeping the tilt.
   void _north() => _turnTo(_engine?.orientation.pitch ?? 0, 0);
 
-  void showPlace(double lon, double lat, double zoom) {
-    _engine?.setView(lon, lat, zoom);
-    _engine?.setMarker(lon, lat);
-    _schedule();
-  }
+  void showPlace(double lon, double lat, double zoom) => _withEngine((e) {
+        e.setView(lon, lat, zoom);
+        e.setMarker(lon, lat);
+      });
 
   /// Completes once no tile is loading and the last frame is shown.
   Future<void> idle() {
@@ -299,6 +299,10 @@ class MapViewState extends State<MapView> {
       _twoD = engine.set2d(true);
       _footprints = _twoD;
     }
+    for (final call in _pending) {
+      call(engine);
+    }
+    _pending.clear();
     unawaited(_loadMeta());
     widget.onEngine?.call();
   }

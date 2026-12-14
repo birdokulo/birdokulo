@@ -29,7 +29,7 @@ xcrun -sdk iphonesimulator clang -target "$clang_target" -std=c99 -fobjc-arc -Wa
   -I crates/birdokulo-map-ffi/include -I examples/hosts/common \
   examples/hosts/ios/main.m examples/hosts/common/host.c "target/$triple/release/libbirdokulo_map_ffi.a" \
   -framework UIKit -framework Metal -framework QuartzCore -framework CoreGraphics -framework Foundation \
-  -framework CoreFoundation -liconv \
+  -framework CoreFoundation -framework IOSurface -liconv \
   -o "$app/host"
 cp examples/hosts/ios/Info.plist "$app/Info.plist"
 cp "$archive" "$app/musterstadt.bmap"
