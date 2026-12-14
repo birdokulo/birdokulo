@@ -329,7 +329,7 @@ covers and names the state in the tiles' attribution.
 | Sachsen-Anhalt | `geodatenportal.sachsen-anhalt.de` – the state in 4 ZIPs | dl-de/by-2.0, `© GeoBasis-DE / LVermGeo ST` | 4 ZIPs, 4.5 GB |
 | Schleswig-Holstein | GeoJSON list `geodaten.schleswig-holstein.de/gaialight-sh/_apps/dladownload/single.php?file=LOD2_SH_Massendownload.geojson&id=4` (the server builds each file, 30–50 s) | CC BY 4.0, `©GeoBasis-DE/LVermGeo SH/CC BY 4.0` | 13,805 XML, 35.3 GB |
 | Saarland | INSPIRE WFS only (GML 3.2 – not read); the CityGML is sold | dl-de/by-2.0 | – |
-| Thüringen | `opengeodata.thueringen.de/3dgebaeude/LoD2/LoD2_32_<E>_<N>_2_TH.zip`; the list from the download client (`gaialight-th/_apps/dladownload/_ajax/overview.php?bbox[]=…&crs=EPSG:25832&type[]=geb3d`, at most 200 tiles a box) | CC BY 4.0, `© GDI-Th` | 4,390 ZIPs (2026-12-14; total size OPEN) |
+| Thüringen | `opengeodata.thueringen.de/3dgebaeude/LoD2/LoD2_32_<E>_<N>_2_TH.zip`; the list from the download client (`gaialight-th/_apps/dladownload/_ajax/overview.php?bbox[]=…&crs=EPSG:25832&type[]=geb3d`, at most 200 tiles a box) | CC BY 4.0, `© GDI-Th` | 4,390 ZIPs, 2.4 GB (2026-12-14); 2,333,275 buildings |
 
 These are hundreds of thousands of files: fetch them with a script that resumes and keeps a log, one state after the
 other, gently. The states' attribution texts in birdokulo (`birdokulo_map_format::SOURCES`) are still to be checked
