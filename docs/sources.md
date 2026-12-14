@@ -88,3 +88,84 @@ unless a state page says it itself (marked "page"); whether each state's own dow
 - For the geocoder: Bayern's LoD2 is the open route to official addresses there (house coordinates are sold); the
   coordinate is then the building's centre, not an address point.
 
+
+# Official addresses in Europe
+
+Where the countries around Germany publish official addresses with a point per address, researched 2026-12-14 from the
+publishers' pages, data portals, metadata and feeds (HEAD requests and a few bytes of each file's header; nothing was
+ordered, no account was made, no terms were accepted). Anything not seen on an official page is **OPEN**; what only a
+secondary source says is marked so. Ordered in rings around Germany: its neighbours with Switzerland and Liechtenstein,
+the rest of the EU, the rest of Europe (Russia, Belarus, Turkey and Georgia are left out for now). "HVD": listed as a
+high-value dataset under Implementing Regulation (EU) 2023/138 by the publisher or its national portal.
+
+## Germany's neighbours, Switzerland, Liechtenstein
+
+| Country | Open | Licence, attribution | Get it | Format, CRS | Point, postcodes | Size, updated |
+|---|---|---|---|---|---|---|
+| Netherlands – BAG (Kadaster, PDOK) | yes | CC0 1.0 | `service.pdok.nl/lv/bag/atom/downloads/bag-light.gpkg` (feed `service.pdok.nl/lv/bag/atom/bag.xml`) | GeoPackage, EPSG:28992 | per dwelling or other unit (*verblijfsobject*); postcodes | 7.83 GB (2026-12-01) |
+| Belgium – BeST Address (FPS BOSA, from the three regions) | yes | CC BY 4.0; wording OPEN | `opendata.bosa.be/download/best/openaddress-be{vlg,wal,bru}.zip` | CSV, EPSG:3812 and WGS 84 | per address, box numbers; postcodes | 153 + 60 + 18 MB, weekly (2026-12-13) |
+| Luxembourg – BD-Adresses (ACT) | yes | CC0 | `data.public.lu/fr/datasets/r/5cadc5b8-6a7d-4283-87bc-f9e58dd771f7` | CSV, WGS 84 and LUREF | centroid of parcel or building, not the entrance; not every address has one; postcodes | 28 MB, weekly |
+| France – Base Adresse Nationale (DINUM, IGN) | yes, HVD | Licence Ouverte 2.0 (source and date of update) | `adresse.data.gouv.fr/data/ban/adresses/latest/csv/adresses-france.csv.gz` | CSV, WGS 84 | per address with the kind of position (entrance, …); postcodes | 949 MB, daily |
+| Switzerland – amtliches Gebäudeadressverzeichnis (swisstopo) | yes | swisstopo OGD terms, source required: `© swisstopo` | `data.geo.admin.ch/ch.swisstopo.amtliches-gebaeudeadressverzeichnis/…_ch_2056.csv.zip` | CSV, EPSG:2056 | entrance; postcodes | 144 MB, daily |
+| Liechtenstein – same directory (swisstopo) | yes | as Switzerland (whether the ATG must be named too: OPEN) | `…/amtliches-gebaeudeadressverzeichnis_li_2056.csv.zip` | CSV, EPSG:2056 | entrance; postcodes OPEN | 0.4 MB |
+| Austria – Adressregister (BEV) | yes | CC BY 4.0, `© Österreichisches Adressregister, Stichtagsdaten vom TT.MM.JJJJ` | `data.bev.gv.at/download/Adressregister/Adresse_Relationale_Tabellen_Stichtagsdaten.zip` | CSV, EPSG:31254–31256 by cadastral area | per address and building; postcodes | 119 MB, twice a year (2026-10-01) |
+| Czechia – RÚIAN address places (ČÚZK) | yes | CC BY 4.0, `ČÚZK, <year>` (that the terms name the CSV: OPEN) | `vdp.cuzk.gov.cz/vymenny_format/csv/<YYYYMMDD>_OB_ADR_csv.zip` | CSV per municipality, S-JTSK with positive Y/X (EPSG OPEN) | definition point; postcodes | 63 MB, monthly (2026-11-30) |
+| Poland – PRG address points (GUGiK) | yes ("free for any use"; licence name, attribution OPEN) | – | `opendata.geoportal.gov.pl/prg/adresy/PRG-punkty_adresowe.zip` | GML (new schema since 2026-09-10); CRS OPEN | points; postcodes OPEN | 808 MB, ongoing (2026-12-11) |
+| Denmark – DAR (DMI Kort og Grunddata, Datafordeler) | free data behind a service user | CC BY 4.0, credit "Danmarks Meteorologiske Institut, Kort og Grunddata" | Datafordeler file download – anonymous requests get 401, DAWA too; API key or OAuth from 2027-01-15 | JSON, bitemporal; CRS OPEN | postcodes; point entity OPEN | weekly |
+
+## The rest of the EU
+
+| Country | Open | Licence, attribution | Get it | Format, CRS | Point, postcodes | Size, updated |
+|---|---|---|---|---|---|---|
+| Italy – ANNCSU (Agenzia delle Entrate, ISTAT) | yes, HVD | CC BY 4.0; wording OPEN | `anncsu.open.agenziaentrate.gov.it/age-inspire/opendata/anncsu/getds.php?INDIR_ITA` (GET; HEAD is refused) | CSV, RDN2008 lon/lat | entrance, **only where the municipality entered it**: 18.4 of 27.5 million (67 %, 2026-03-31); no postcodes | 337 MB, monthly |
+| Spain – CartoCiudad postal addresses (IGN, CNIG) | yes, HVD | CC BY 4.0, `CartoCiudad CC-BY 4.0 scne.es` | CNIG download centre, 52 provinces (direct URLs, login: OPEN); OGC API `api-features.idee.es/collections/address` | GeoPackage, ETRS89 | portals; postcodes | e.g. Barcelona 142 MB (11/2026) |
+| Spain – Catastro INSPIRE addresses | **own licence**: use is acceptance, raw data may not be passed on, derived data may; name the DG del Catastro | – | `catastro.hacienda.gob.es/INSPIRE/Addresses/ES.SDGC.AD.atom.xml`, 7,229 municipality files (the server leaves out its intermediate certificate) | GML, EPSG:25829–25831, 32628 | points; postcodes OPEN; not the Basque Country or Navarre | about 0.8 GB (estimated), yearly |
+| Spain – Navarre; Gipuzkoa; Bizkaia | yes: CC BY 4.0; credit `© Gipuzkoa Provincial Council`; credit `©Bizkaiko Foru Aldundia` (licence names OPEN) | – | Atom feeds (272 and 112 files), `b5m.gipuzkoa.eus/inspire/download/GML/ES.GFA.AD.zip` | INSPIRE GML | points | 9.5, 7.9, 10.7 MB |
+| Portugal – Base Nacional de Moradas (INE) | yes, HVD | CC BY 4.0; wording OPEN | feed `inspire.ine.pt/AD/atom/downloadservice.xml` – under maintenance on 2026-12-14 | INSPIRE GML | OPEN | OPEN |
+| Croatia – INSPIRE addresses (DGU) | yes, HVD | Open Licence of Croatia (name the source and date of last change) | `geoportal.dgu.hr/services/atom/INSPIRE_Addresses_(AD).zip` | GML, EPSG:3035 | points; postcodes OPEN | 90 MB, weekly |
+| Slovenia – house-number addresses (GURS) | yes | CC BY 4.0 with a source note | the JGP application, after confirming its terms there (token URLs) | OPEN | OPEN | OPEN |
+| Slovakia – Register adries (Ministry of the Interior) | yes, HVD | CC0 | `data.slovensko.sk/download?id=94cdfcd9-0d1a-4525-9616-3d403235ba5c`; entrances with history: `…?id=cea64b60-8c5f-4e17-afbb-3c08dfe5f112` | CSV, lon/lat ETRS89 | address point (entrances: 1.1 GB); postcodes | 163 MB, quarterly |
+| Hungary – Központi Címregiszter | no open download found | – | – | – | holds a coordinate by law | OPEN |
+| Latvia – VAR (VZD) | yes, HVD | CC BY 4.0; wording OPEN | `data.gov.lv/…/download/aw_eka.csv` | CSV, LKS-2020 and WGS 84 | centroid per address object; postcodes | 142 MB, daily |
+| Lithuania – Adresų registras (Registrų centras) | file reachable, **licence OPEN** | – | `inspire-geoportal.lt/resources/atom/ad/data/AnnexI_Addresses.zip` | INSPIRE, CRS OPEN | OPEN | 112 MB (2026-11-11) |
+| Estonia – ADS (Maa- ja Ruumiamet) | yes ("open data, no licence agreement"; credit the Board) | – | web application or SFTP (restricted abroad); direct URL OPEN | CSV, EPSG:3301 | representative point | monthly |
+| Finland – Ryhti building addresses (Syke) | yes | CC BY 4.0, `Lähde: Syke Ryhti` | WFS `paikkatiedot.ymparisto.fi/geoserver/ryhti_building/wfs`, `open_address`, 100,000 per page | CSV, EPSG:3067 | per address at its building; postcodes; 3,879,424 | 2026-12-03 |
+| Sweden – Belägenhetsadress (Lantmäteriet) | free, **after an account, an application and accepted terms** | CC BY 4.0, `© Lantmäteriet` with the product's name | Geotorget | GeoPackage | entrance, postcodes (OSM wiki only) | OPEN |
+| Ireland – Eircode ECAF/ECAD, GeoDirectory | no – sold | – | – | – | address points with Eircode | – |
+| Romania (ANCPI), Bulgaria, Greece, Cyprus, Malta | no open national download found (Romania: access limited; Greece: on application; Malta's portals refuse automated requests) | – | – | – | – | OPEN |
+
+## The rest of Europe
+
+| Country | Open | Licence, attribution | Get it | Format, CRS | Point, postcodes | Size, updated |
+|---|---|---|---|---|---|---|
+| Norway – Matrikkelen adresse (Kartverket) | yes | CC BY 4.0, `© Kartverket` | `nedlasting.geonorge.no/geonorge/Basisdata/MatrikkelenAdresse/CSV/Basisdata_0000_Norge_25833_MatrikkelenAdresse_CSV.zip` | CSV, EPSG:25833 | representative point; postcodes | 157 MB, weekly |
+| Iceland – Staðfangaskrá (HMS) | yes ("no conditions apply"; licence name OPEN) | – | WFS `gis.fasteignaskra.is/geoserver/wfs`, `public:Stadfangaskra`, one request | CSV, EPSG:3057 and WGS 84 | per address; postcodes; 140,105 | live |
+| Faroe Islands – house numbers (Umhvørvisstovan) | yes, own terms | "Data from the Faroese Environment Agency, Umhvørvisstovan:" with the dataset and date | ArcGIS service `gis.us.fo/arcgis/rest/services/adressur/us_adr_husanr/MapServer/0` | JSON, EPSG:5316 | points; postcodes; 26,593 | continuous |
+| Great Britain – OS Open UPRN, Code-Point Open, OS Open Names | yes | OGL v3, `Contains OS data © Crown copyright and database right <year>` | `api.os.uk/downloads/v1/products/{OpenUPRN,CodePointOpen,OpenNames}/downloads?area=GB&format=CSV&redirect` | CSV, EPSG:27700 | **Open UPRN has points but no address text**; Code-Point Open one point per postcode | 621, 14, 103 MB |
+| Great Britain – AddressBase; Northern Ireland – Pointer | no – licensed (Pointer £9,224) | – | – | – | full addresses | – |
+| Serbia – address register (RGZ) | published on data.gov.rs; licence OPEN (the portal refuses automated requests) | – | `data.gov.rs/sr/datasets/adresni-registar/` | OPEN | points (OSM wiki) | weekly |
+| Ukraine – municipal address registers | partly: about 150 datasets of about 50 communities, CC BY | – | data.gov.ua | XLSX, CSV | text; coordinates OPEN; national register (ЄДРА) OPEN | – |
+| Monaco, Andorra, Albania, Bosnia and Herzegovina, Montenegro, North Macedonia, Kosovo, Moldova | no open download found (Andorra's portal out of service; Albania after login; Moldova's WFS refuses) | – | – | – | – | OPEN |
+
+What follows for birdokulo:
+
+- Open, complete and with a point per address, fetchable without an account: the Netherlands, Belgium, Luxembourg,
+  France, Switzerland, Liechtenstein, Austria, Czechia, Poland, Slovakia, Croatia, Latvia, Finland, Norway, Iceland,
+  the Faroe Islands; Italy for two thirds of its addresses. Each needs a source module of its own (format, CRS,
+  house-number rules), as HK-DE has.
+- Behind an account or terms: Denmark, Sweden, Slovenia, Estonia (and the Spanish Catastro's own licence) – the
+  maintainer's decision. Sold: Ireland, Northern Ireland, AddressBase.
+- Great Britain's open data has no address text: OpenStreetMap stays the source there, Open UPRN could only check
+  positions.
+- Eurostat's GISCO keeps derived copies of national INSPIRE addresses (`gisco-services.ec.europa.eu/pub/Inspire/
+  ANNEX-1/Addresses/`); they are not the publishers' files and their licence is OPEN, so they are not used.
+- Where no open set exists, OpenStreetMap alone, as for Bayern.
+
+Sources (official): the publishers' pages and records named above – opendata.bosa.be; service.pdok.nl and pdok.nl;
+data.public.lu; adresse.data.gouv.fr and data.gouv.fr; swisstopo.admin.ch (product page, OGD terms) and its STAC
+collection; opendata.swiss; bev.gv.at and data.bev.gv.at; nahlizenidokn.cuzk.gov.cz and cuzk.gov.cz; geoportal.gov.pl;
+datafordeler.dk (DAR, terms, file-download guide); anncsu.gov.it, dati.gov.it, RNDT; catastro.hacienda.gob.es
+(feeds, licence), centrodedescargas.cnig.es, datos.gob.es; dados.gov.pt; data.gov.hr, geoportal.dgu.hr; e-prostor.gov.si;
+data.slovensko.sk; njt.jog.gov.hu; data.gov.lv, vzd.gov.lv; inspire-geoportal.lt; geoportaal.maaruum.ee;
+avoindata.suomi.fi, paikkatiedot.ymparisto.fi; lantmateriet.se; eircode.ie; kartkatalog.geonorge.no, kartverket.no;
+gatt.natt.is; foroyakort.fo; docs.os.uk, ordnancesurvey.co.uk; mapshop.nidirect.gov.uk; data.gov.ua; rgz.gov.rs.
