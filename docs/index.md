@@ -30,6 +30,7 @@ birdokulo index --data bb-be.csv --out bb-be.birdokulo
 birdokulo serve --data bb-be.birdokulo       # the API and the web app on http://127.0.0.1:18095
 ```
 
+The project publishes no data for now – build your own index file and map: [Building the data](build-data.md).
 Where the data comes from: [Sources](sources.md). The API: [API](api.md). The design: [Specification](spec.md).
 The map: [Map](map.md). What changed: [Changelog](changelog.md). The code:
 [github.com/birdokulo/birdokulo](https://github.com/birdokulo/birdokulo).

@@ -346,8 +346,9 @@ written against the 0.2.1 `.d.ts`, not run as it stands (OPEN).
 
 ## Ready-made tile sets
 
-The workflow *Map data* (`.github/workflows/map-data.yml`, **by hand only** since 0.2.2 – publishing ready-made data
-waits for the maintainer's go, so there is no schedule) builds a split map of Germany (see "Split maps: base and 3D
+**The project publishes no tile sets for now** (decided 2026-12-13): you build the map yourself –
+[building the data](build-data.md) takes you through it. Later, once the licence question is settled, ready-made sets
+may follow. The workflow *Map data* (`.github/workflows/map-data.yml`, **by hand only**, no schedule) builds a split map of Germany (see "Split maps: base and 3D
 add-on") from Geofabrik's extract:
 
 - `de-YYYY-MM-base.bmap` – the 2D base: `build --buildings --water` with OpenStreetMap's water polygons (fetched in
@@ -847,7 +848,10 @@ the z14 tiles (reading each tile back with `Tile::decode`, or creating it).
   an envelope of the whole document (Sachsen) ±0.1° around its first coordinates; without either, the centres of
   its buildings after reading it all – and the building stage then reads, per band of longitude, only the
   documents reaching into it and keeps the buildings whose centre lies in the band. Documents across a band edge
-  are read twice. A plain tag scanner reads each `bldg:Building` with its `RoofSurface`,
+  are read twice. **Streamed (0.2.3):** a document is read in pieces of 1 MiB, one `bldg:Building` at a time (ZIP
+  entries through a decoder that checks size and CRC-32 at the end), and only the models whose centre lies in the
+  band are kept – a document's text is never in memory whole (a municipality of Hessen is over 2 GB of CityGML).
+  A plain tag scanner reads each `bldg:Building` with its `RoofSurface`,
   `WallSurface` and `GroundSurface` polygons (`gml:posList`, exterior and interior rings), those of its
   `bldg:BuildingPart`s included. The zone comes from the first `srsName` naming one (AdV URN
   `ETRS89_UTM32*DE_DHHN2016_NH`, `EPSG::25833`, Sachsen's OGC compound URN) – never from the coordinates, whose
@@ -877,7 +881,9 @@ the z14 tiles (reading each tile back with `Tile::decode`, or creating it).
   12 models, Stuttgart: 2. Without the slenderness test the floating-part rule caught 359 ordinary houses with small
   overhangs; without the upper bound, a stair tower under the Stuttgart stadium roof.
 - **Budget:** at most 250 000 triangles per tile, largest buildings first.
-- `--buildings-bbox west,south,east,north` (repeatable) restricts the buildings to boxes (quick tests).
+- `--buildings-bbox west,south,east,north` (repeatable) restricts the buildings to boxes (quick tests): OpenStreetMap
+  buildings by their nodes, LoD2 models by their centre (since 0.2.3; before, every LoD2 model of the states given
+  was kept). LoD2 documents whose extent (longitudes and latitudes of their envelope) misses every box are not read.
 
 ### Terrain (`--terrain`)
 
@@ -1766,7 +1772,7 @@ are moved, not copied – that lowered the peak footprint by about 4 GB. RSS var
 the node positions and labels are read (about 13 GB sampled) and when z14 is written (11–14 GB) – all lines,
 areas and labels of Germany are in memory together then; the building bands stay at 5–7 GB.
 
-**8 GB is not reached (OPEN; 0.2.2: see "Split maps for Germany").** More `--building-bands` lower only the building stage, which is below 8 GB already.
+**8 GB was not reached here (0.2.2: see "Split maps for Germany"; 0.2.3: "Memory of the preparation, 0.2.3").** More `--building-bands` lower only the building stage, which is below 8 GB already.
 What would: writing z14 (and z13) in column strips instead of all pieces at once, and keeping way node lists on
 disk between passes (both in `crates/birdokulo-map-prep`, not done). The tile set itself is unchanged by this:
 `.local/data/map/de-2d` and `de-2d.bmap` beside the repository. The 3D variant (b) was not built again; its last
@@ -1795,7 +1801,7 @@ together. Writing z0–z14 stays below 6.5 GB RSS (strips), the building bands b
 Reading alone (`--max-zoom 10`): 10.3 GB before the last three steps, 9.4 GB with compact node ids, 9.2 GB with
 point lists allocated at their size, 8.9 GB with one buffer for the node lists.
 
-**8 GB is not reached for the base (OPEN):** 8.8 GB (8.2 GiB). What would get there: keeping the house numbers and
+**8 GB was not reached for the base in 0.2.2:** 8.8 GB (8.2 GiB); 0.2.3 below. What would get there: keeping the house numbers and
 named lines of the way pass in buffers too (20.9 M house numbers), resolving areas and lines in batches and freeing
 each batch's node lists, or writing the node positions to a file and mapping it (`mmap` needs `unsafe`, not allowed
 outside `-map-ffi`).
@@ -1810,9 +1816,7 @@ budget (the full build of 0.2, `de`: 54.9 M, 34.2 M, 60.5 M, 4 240 over budget).
 are read (about 2 000 per band, several MB of CityGML each) and falls again band by band. This run used the code
 before the last change, which keeps a LoD2 model's surfaces in one 32-bit block: measured on all of
 Nordrhein-Westfalen in one band (11.9 M LoD2 buildings) that lowers the peak footprint from 39.3 to 28.1 GB; the
-Germany add-on with it is not measured again (OPEN). **8 GB is not reached for the add-on (OPEN):** next steps are
-reading a band's documents in smaller groups and keeping only the parsed models (the text of a document is
-freed, but the allocator keeps the room), and bands by the LoD2 documents' density rather than OSM nodes.
+Germany add-on with it alone was not measured (OPEN): 0.2.3 streams the documents as well, measured below.
 
 **Snapshots** (`.local/data/map/screenshots/2026-12-13-0.2.2-*`, cigno, 1200 × 800): the base alone, base with
 add-on, and the full set of 0.2 (`de`) at Berlin-Mitte z14 flat, Berlin-Mitte z16 tilted (55°), München z16 tilted,
@@ -1823,8 +1827,52 @@ placement differs slightly). Triangles drawn, base + add-on / full set: Berlin t
 202 / 223 ms, 310 / 337 ms, 576 / 725 ms, 66 / 26 ms. The base alone (flat, OSM buildings): Berlin tilted 450 958
 triangles in 73 ms.
 
-**Noticed (OPEN):** `--buildings-bbox` limits the OSM buildings, not the LoD2 models – an add-on built for a box with
-`--lod2 nw=…` holds all of Nordrhein-Westfalen's LoD2 buildings.
+### Memory of the preparation, 0.2.3 (2026-12-13)
+
+The same inputs as "Split maps for Germany" (`germany-latest.osm.pbf` of 2026-12-09, water polygons, DGM200, the LoD2
+models of 14 states), the same commands; M1 Max, `/usr/bin/time -l`, the machine shared with other jobs (load
+average 30–270). Output as in 0.2.2 (the line joining was never deterministic: its count varies by a few hundred
+lines between runs of either version).
+
+| Run | Time | Peak RSS | Peak footprint |
+|---|---|---|---|
+| 0.2.2, final (above) | 1 407 s | 9.4 GB | 8.8 GB |
+| labels first, inputs dropped once used, lists shrunk | 1 039 s | 8.1 GB | 8.5 GB |
+| + node lists by position, node id list dropped, packed label lines | 753 s | 9.4 GB | 8.3 GB |
+| + node lists rewritten in place | 801 s | 9.1 GB | 8.7 GB |
+| **final:** + node ids collected by ranges – `--building-bands 16` | 665 s, 692 s | 8.8 GB, 8.7 GB | **8.5 GB, 8.0 GB** |
+| **final** – `--building-bands 32` | 1 101 s, 1 105 s | 8.6 GB, 8.7 GB | **7.7 GB, 7.7 GB** |
+
+Reading alone (`--max-zoom 10 --water`): 8.8 GB before, **7.3 GB** with the final code. The peak now sits either at
+the end of reading or in the building bands (RSS rising band by band to 8.5 GB, then falling: freed memory the
+allocator keeps), so the runs differ by half a gigabyte; 32 bands (29 s each) bring both runs to 7.7 GB for about
+7 minutes more. Output unchanged: 257 286 tiles, 7 599.8 MB, `pack` 7 605.0 MB in 27 s
+(`.local/data/map/de-0.2.3-base.bmap` beside the repository).
+
+**3D add-on** (the 14 states' LoD2, DGM200, `--building-bands 128`, built with the streamed LoD2 before the last two
+reading changes): 6 133 s (user 35 809 s), peak RSS 3.2 GB, **peak footprint 1.8 GB** (0.2.2: 16.8 GB); 210 031
+tiles, 7 951.9 MB (`pack` 7 956.1 MB in 19 s, `.local/data/map/de-0.2.3-3d.bmap`); 54 917 194 LoD2 buildings
+replacing 34 210 007 OSM ones, 60 512 411 drawn, 2 772 over budget – the same counts as 0.2.2. A band reads 900–2 800
+LoD2 documents (5–50 s) and the extract twice, and takes 34–107 s, 47 s on average. Fewer bands, now that memory
+allows, and bands by the LoD2 documents' density would make it faster (not measured, OPEN).
+
+What changed (`crates/birdokulo-map-prep`): after the node positions are read, every node list names its nodes by
+their place in the table of positions, and the list of node ids (4 bytes a node, about 750 MB for Germany) is given
+back before the geometry is resolved; the labels are resolved first, then the multipolygons, then the tagged ways,
+each input dropped once used; lists grown block by block are shrunk after the way pass; named lines keep packed
+32-bit positions; and the LoD2 documents are streamed (see "Buildings"): a band's documents no longer sit in memory
+as text, so the LoD2 models no longer set the add-on's peak.
+
+**Snapshots** (`.local/data/map/screenshots/2026-12-13-0.2.3-data-*`, cigno, 1200 × 800, the views of 0.2.2):
+the base alone and base with add-on at Berlin-Mitte z14 flat, Berlin-Mitte z16 tilted (55°), München z16
+tilted, the Alps near Garmisch z11 tilted (60°), beside the same views of 0.2.2 (`…-ref-0.2.2-*`). They look the
+same; triangles drawn, base + add-on 0.2.3 / 0.2.2: Berlin flat 406 688 / 406 694, Berlin tilted 829 896 / 829 980,
+München 1 392 482 / 1 392 568, Alps 555 044 / 555 194 (the small differences are the line joining and label
+placement).
+
+**Noticed in 0.2.2, fixed in 0.2.3:** `--buildings-bbox` limited the OSM buildings, not the LoD2 models – an add-on
+built for a box with `--lod2 nw=…` held all of Nordrhein-Westfalen's LoD2 buildings. Now the models are kept by their
+centre, and documents outside every box are not read.
 
 ## OPEN / next
 
@@ -1871,8 +1919,8 @@ triangles in 73 ms.
   example is not run there).
 - **Raster fallback:** none in the engine (see "When the GPU cannot draw"); whether to offer prepared raster tiles
   for devices without a usable GPU is OPEN.
-- **Memory of the preparation** (0.2.2: base 8.8 GB peak footprint, see "Split maps for Germany"; before: 19.2 GB peak RSS for Germany with all LoD2 and terrain, 35 min; 6.8 GB with OSM buildings
-  only – fits a 16 GB runner, not an 8 GB one) and incremental updates (OSM diffs).
+- **Memory of the preparation** (0.2.3: base 8.0–8.5 GB peak footprint with 16 building bands, 7.7 GB with 32; add-on 1.8 GB; see "Memory of the preparation, 0.2.3") and incremental
+  updates (OSM diffs).
 - **Dependency age:** one exception to the 14-day rule: `pin-project-lite` 0.2.19 (2026-12-02, via
   `futures-util` ← `js-sys` ← wgpu), because 0.2.16–0.2.18 are yanked. Re-run `check-age.py` after 2026-12-16.
 - **Geocoder ranking** (observed, not part of the engine): since 0.2 "Potsdam" finds the city first. While typing

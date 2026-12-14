@@ -150,7 +150,7 @@ Behind a reverse proxy, requests in that half second get an error from the proxy
 The server grows beyond what it holds of the files with its first queries, then stays: each thread keeps its own cache
 of typing-error automata, and the allocator keeps what a query that looks at many streets allocated
 ([spec § 9](spec.md#9-operation)). Fewer threads hold less. The minimum is a VM with 2 vCPU and 4 GB. Building index
-files needs far more memory; they come built ([getting the data](data.md)).
+files needs more memory and time – you build them yourself, on another machine if you like ([building the data](build-data.md)).
 
 ## Logs
 

@@ -13,17 +13,21 @@ coordinates (*Hauskoordinaten*) of each state. `birdokulo serve` takes any numbe
 birdokulo serve --data osm-de.birdokulo --data nw.birdokulo --data bb.birdokulo
 ```
 
+**For now you build every index file yourself:** the project publishes no index files (and no map tiles) until the
+licence question is settled (decided 2026-12-13); later it will publish index files of its own. The step-by-step
+guide – sources, commands, time, memory, monthly updates – is [building the data](build-data.md).
+
 There are two kinds of source:
 
-- **Shipped with birdokulo.** The licence allows passing the data on and the file can be downloaded without an account.
-  The birdokulo CI downloads it, builds its index file and puts that into the release. You download the index file
-  and are done.
+- **Open download.** The licence allows passing the data on and the file can be downloaded without an account;
+  `scripts/fetch-official.py` fetches it for you. These are the sources the project plans to ship once it publishes
+  (*shipped* below).
 - **Get it yourself.** The data needs an account, an order, a CAPTCHA or payment, or its terms are not clear enough
   for birdokulo to pass it on. You get the file from the state yourself, under your own terms of use, and build its
   index file with two commands (below). No other index file has to be rebuilt.
 
-No data is ever kept in a git repository: the files are large and change every few weeks. Releases carry index files;
-the sources stay with the states.
+No data is ever kept in a git repository: the files are large and change every few weeks. The sources stay with the
+states.
 
 This page is no legal advice. Read the terms of each source before you use it; an answer from birdokulo names its
 sources as their licences ask (spec § 7.3). Details and links: [sources](sources.md). As of 2026-12-11.
@@ -72,8 +76,9 @@ serves: `GET /api/v1/data` lists per state its addresses, how many have an offic
 
 Two things are still to be decided, so *yes* above is the plan, not a promise: whether combining OpenStreetMap (ODbL)
 with the official licences in one release is sound (**OPEN**, legal review, spec § 7.3), and which sources falkOSS
-passes on at all. The **monthly index files** (workflow *Data*) are built as a draft release; publishing them waits for
-the maintainer's decision on redistributing them (**OPEN**).
+passes on at all. Until then the project publishes no index files (decided 2026-12-13): the workflow *Data* runs by
+hand only, into a draft release, and the table says what an index file **you build** holds
+([building the data](build-data.md)).
 
 **What `quality` means where OpenStreetMap is all** (Bayern, Thüringen, and Brandenburg or Schleswig-Holstein without
 their own files):
@@ -127,8 +132,8 @@ measured (**OPEN**).
 
 ### What CI fetches
 
-The workflow *Data* (`.github/workflows/data.yml`, once a month and by hand) builds one index file per shipped
-source with the birdokulo of the same commit and puts them, with `SHA256SUMS`, into a **draft** release; a maintainer
+The workflow *Data* (`.github/workflows/data.yml`, by hand only since 0.2.3 – no data is published for now) builds
+one index file per shipped source with the birdokulo of the same commit and puts them, with `SHA256SUMS`, into a **draft** release; a maintainer
 publishes it once the sources to ship are decided. A state whose job fails is left out and named in the notes.
 
 Each index file carries the **date of its data**, shown by a server at `/api/v1/data` and in the release notes: for
@@ -180,11 +185,12 @@ A laptop can build everything into **one** index file instead – all sources, O
 ### Brandenburg
 
 1. Open the GEOBROKER of the Landesvermessung und Geobasisinformation Brandenburg (LGB) and create a free account.
-2. Order the house coordinates (*Hauskoordinaten*) of all of Brandenburg in the text format (HK-DE, EPSG:25833). The
-   order costs nothing. The exact product name and menu path are **OPEN** – to be written down at the next order.
+2. Order the product *Georeferenzierte Adresse Land Brandenburg* (product search → cadastre; checked 2026-12-13 on
+   the GEOBROKER's product page) for all of Brandenburg in the text format (HK-DE, EPSG:25833). The order costs
+   nothing. The exact menu path of the order is **OPEN** – to be written down at the next order.
 3. When the LGB has prepared the file, download and unpack it; ours was called `adressen-bb.txt` and started with a
    header line.
-4. Build it as above. Attribution, which birdokulo adds by itself: `© GeoBasis-DE/LGB, dl-de/by-2-0`.
+4. Build it as above. Attribution, which birdokulo adds by itself: `© GeoBasis-DE/LGB, dl-de/by-2-0 (Daten geändert)`.
 
 ### Hessen
 
@@ -236,7 +242,7 @@ covered by OpenStreetMap.
 
 ## Updating
 
-The states update their files every few weeks to months; OpenStreetMap changes daily. A new birdokulo release brings new
-index files for the shipped sources. For sources you get yourself, repeat the steps and swap the index file: move it
+The states update their files every few weeks to months; OpenStreetMap changes daily. Repeat the steps and swap the
+index file ([building the data: updating every month](build-data.md#updating-every-month)): move it
 over the old one and send the server `SIGHUP` (0.2.1; it loads the new file while the old one answers), or stop the
 server, replace the file, start it again (under a second) – [operation](operation.md#changing-the-data).
