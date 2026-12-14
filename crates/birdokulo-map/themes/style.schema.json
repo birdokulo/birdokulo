@@ -289,6 +289,118 @@
           "$ref": "#/$defs/label"
         }
       }
+    },
+    "symbols": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Colours of the point symbols of the base map (stations, points of interest; since 0.2.4). Groups first (in the order listed here, 'all' first), then single symbols; what a theme leaves out keeps the colours of the theme it extends, or the built-in ones.",
+      "properties": {
+        "groups": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "all": {
+              "$ref": "#/$defs/symbol"
+            },
+            "transport": {
+              "$ref": "#/$defs/symbol"
+            },
+            "food_and_drink": {
+              "$ref": "#/$defs/symbol"
+            },
+            "shopping": {
+              "$ref": "#/$defs/symbol"
+            },
+            "stays": {
+              "$ref": "#/$defs/symbol"
+            },
+            "culture_and_sights": {
+              "$ref": "#/$defs/symbol"
+            },
+            "education": {
+              "$ref": "#/$defs/symbol"
+            },
+            "health": {
+              "$ref": "#/$defs/symbol"
+            },
+            "nature_and_sport": {
+              "$ref": "#/$defs/symbol"
+            },
+            "public_services": {
+              "$ref": "#/$defs/symbol"
+            },
+            "places_of_worship": {
+              "$ref": "#/$defs/symbol"
+            }
+          }
+        },
+        "icons": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "station": {
+              "$ref": "#/$defs/symbol"
+            },
+            "halt": {
+              "$ref": "#/$defs/symbol"
+            },
+            "stop": {
+              "$ref": "#/$defs/symbol"
+            },
+            "school": {
+              "$ref": "#/$defs/symbol"
+            },
+            "hospital": {
+              "$ref": "#/$defs/symbol"
+            },
+            "pharmacy": {
+              "$ref": "#/$defs/symbol"
+            },
+            "town_hall": {
+              "$ref": "#/$defs/symbol"
+            },
+            "church": {
+              "$ref": "#/$defs/symbol"
+            },
+            "worship": {
+              "$ref": "#/$defs/symbol"
+            },
+            "museum": {
+              "$ref": "#/$defs/symbol"
+            },
+            "park": {
+              "$ref": "#/$defs/symbol"
+            },
+            "food": {
+              "$ref": "#/$defs/symbol"
+            },
+            "cafe": {
+              "$ref": "#/$defs/symbol"
+            },
+            "shop": {
+              "$ref": "#/$defs/symbol"
+            },
+            "hotel": {
+              "$ref": "#/$defs/symbol"
+            },
+            "culture": {
+              "$ref": "#/$defs/symbol"
+            },
+            "attraction": {
+              "$ref": "#/$defs/symbol"
+            },
+            "university": {
+              "$ref": "#/$defs/symbol"
+            },
+            "sport": {
+              "$ref": "#/$defs/symbol"
+            },
+            "police": {
+              "$ref": "#/$defs/symbol"
+            }
+          }
+        }
+      }
     }
   },
   "$defs": {
@@ -467,6 +579,25 @@
           }
         }
       ]
+    },
+    "symbol": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "background": {
+          "$ref": "#/$defs/paint",
+          "description": "The disc or square behind the symbol."
+        },
+        "color": {
+          "$ref": "#/$defs/paint",
+          "description": "The symbol drawn on it (built in: white)."
+        },
+        "halo": {
+          "type": "string",
+          "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+          "description": "The halo around the background (default: the halo of the name's label class)."
+        }
+      }
     }
   }
 }

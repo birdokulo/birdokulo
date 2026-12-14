@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Themes: the whole look of the map as data (JSON, format in `docs/map.md`, "Styles and themes"). A theme names
 //! for every feature class its colour, casing, widths by zoom, visibility and zoom range, for labels their size,
-//! colour, halo and capitals, plus the background and the marker. A theme may `extend` a built-in one or a style
+//! colour, halo and capitals, for the symbols of points of interest their colours, plus the background and the marker. A theme may `extend` a built-in one or a style
 //! added before ([`Library`]) and change only some entries – single classes, or whole groups (all roads, all labels,
 //! …). A theme may name a light and a dark member of its pair (`pair`); [`Map::set_appearance`] switches between them.
 //!
@@ -10,11 +10,11 @@
 
 use std::fmt;
 
-use birdokulo_map_format::Class;
+use birdokulo_map_format::{Class, Icon};
 
 use crate::Map;
 use crate::json::{self, Value};
-use crate::style::{LabelLook, SLOTS};
+use crate::style::{self, IconLook, LabelLook, SLOTS};
 
 /// The version of the style format this engine reads (`"birdokulo_style": 1`).
 pub const FORMAT_VERSION: f64 = 1.0;
@@ -139,6 +139,99 @@ fn group_members(group: &str) -> Vec<Class> {
         .collect()
 }
 
+/// The name of a symbol in styles (`symbols.icons`); `None` has none.
+pub fn icon_name(icon: Icon) -> Option<&'static str> {
+    Some(match icon {
+        Icon::None => return None,
+        Icon::Station => "station",
+        Icon::Halt => "halt",
+        Icon::Stop => "stop",
+        Icon::School => "school",
+        Icon::Hospital => "hospital",
+        Icon::Pharmacy => "pharmacy",
+        Icon::TownHall => "town_hall",
+        Icon::Church => "church",
+        Icon::Worship => "worship",
+        Icon::Museum => "museum",
+        Icon::Park => "park",
+        Icon::Food => "food",
+        Icon::Cafe => "cafe",
+        Icon::Shop => "shop",
+        Icon::Hotel => "hotel",
+        Icon::Culture => "culture",
+        Icon::Attraction => "attraction",
+        Icon::University => "university",
+        Icon::Sport => "sport",
+        Icon::Police => "police",
+    })
+}
+
+/// Groups of symbols a theme can colour at once (`symbols.groups`), applied before single symbols, in this order.
+pub const SYMBOL_GROUPS: [&str; 11] = [
+    "all",
+    "transport",
+    "food_and_drink",
+    "shopping",
+    "stays",
+    "culture_and_sights",
+    "education",
+    "health",
+    "nature_and_sport",
+    "public_services",
+    "places_of_worship",
+];
+
+/// The symbols of a group (see [`SYMBOL_GROUPS`]).
+pub fn symbol_group_members(group: &str) -> Vec<Icon> {
+    Icon::ALL
+        .into_iter()
+        .filter(|i| match group {
+            "all" => *i != Icon::None,
+            "transport" => matches!(i, Icon::Station | Icon::Halt | Icon::Stop),
+            "food_and_drink" => matches!(i, Icon::Food | Icon::Cafe),
+            "shopping" => matches!(i, Icon::Shop),
+            "stays" => matches!(i, Icon::Hotel),
+            "culture_and_sights" => matches!(i, Icon::Museum | Icon::Culture | Icon::Attraction),
+            "education" => matches!(i, Icon::School | Icon::University),
+            "health" => matches!(i, Icon::Hospital | Icon::Pharmacy),
+            "nature_and_sport" => matches!(i, Icon::Park | Icon::Sport),
+            "public_services" => matches!(i, Icon::TownHall | Icon::Police),
+            "places_of_worship" => matches!(i, Icon::Church | Icon::Worship),
+            _ => false,
+        })
+        .collect()
+}
+
+const SYMBOL_PROPERTIES: [&str; 3] = ["background", "color", "halo"];
+
+/// The resolved colours of one symbol (since 0.2.4).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SymbolLook {
+    /// The disc or square behind the symbol; with stops, the colour of the first stop.
+    pub background: [f32; 4],
+    pub background_stops: ColorStops,
+    /// The symbol drawn on it (white unless the theme says otherwise).
+    pub color: [f32; 4],
+    pub color_stops: ColorStops,
+    /// The halo around the background; `None`: the halo of the name's label class (as before 0.2.4).
+    pub halo: Option<[f32; 4]>,
+}
+
+impl SymbolLook {
+    /// The built-in colours of a symbol (before 0.2.4 the same in every theme).
+    pub fn builtin(icon: Icon) -> SymbolLook {
+        let hex = style::default_symbol_background(icon);
+        let channel = |shift: u32| ((hex >> shift) & 0xff) as f32 / 255.0;
+        SymbolLook {
+            background: [channel(16), channel(8), channel(0), 1.0],
+            background_stops: Vec::new(),
+            color: [1.0; 4],
+            color_stops: Vec::new(),
+            halo: None,
+        }
+    }
+}
+
 /// `(zoom, colour)` stops: sRGB, straight alpha, `0..1`.
 pub type ColorStops = Vec<(f32, [f32; 4])>;
 
@@ -248,6 +341,8 @@ pub struct Theme {
     /// How strongly slopes facing away from the light (north-west) darken the ground: 0 = not at all.
     hillshade: f32,
     looks: Vec<Look>,
+    /// Colours of the point symbols, by [`Icon`] (since 0.2.4).
+    symbols: Vec<SymbolLook>,
     /// The ids of the light and the dark member of this theme's pair (not inherited through `extends`).
     pair: Option<(String, String)>,
 }
@@ -448,6 +543,23 @@ fn apply(looks: &mut [Look], classes: &[Class], kind: Kind, entry: &Value, path:
     Ok(())
 }
 
+/// Applies one `symbols.groups` or `symbols.icons` entry to the looks of `icons`.
+fn apply_symbol(symbols: &mut [SymbolLook], icons: &[Icon], entry: &Value, path: &str) -> Result<(), StyleError> {
+    for (key, v) in object(entry, path)? {
+        let p = join(path, key);
+        for icon in icons {
+            let s = &mut symbols[*icon as usize];
+            match key.as_str() {
+                "background" => (s.background, s.background_stops) = paint(v, &p)?,
+                "color" => (s.color, s.color_stops) = paint(v, &p)?,
+                "halo" => s.halo = Some(color(v, &p)?),
+                _ => return err(&p, format!("unknown property (allowed: {})", SYMBOL_PROPERTIES.join(", "))),
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Theme {
     /// A built-in theme by id (`cigno`, `korvo`, `amtlich`).
     pub fn builtin(id: &str) -> Option<Theme> {
@@ -495,6 +607,7 @@ impl Theme {
                 "terrain",
                 "groups",
                 "classes",
+                "symbols",
             ]
             .contains(&key.as_str())
             {
@@ -549,6 +662,7 @@ impl Theme {
                 window_color: [1.0, 0.851, 0.549, 1.0],
                 hillshade: 0.5,
                 looks: vec![Look::default(); SLOTS],
+                symbols: Icon::ALL.iter().map(|i| SymbolLook::builtin(*i)).collect(),
                 pair: None,
             },
         };
@@ -656,6 +770,52 @@ impl Theme {
                 }
             }
         }
+        if let Some(v) = get("symbols") {
+            let members = object(v, "symbols")?;
+            if let Some((key, _)) = members.iter().find(|(k, _)| k != "groups" && k != "icons") {
+                return err(&join("symbols", key), "unknown property (allowed: groups, icons)");
+            }
+            // Groups before single symbols, whatever order they are written in.
+            for key in ["groups", "icons"] {
+                let Some((_, v)) = members.iter().find(|(k, _)| k == key) else { continue };
+                let p = join("symbols", key);
+                match key {
+                    "groups" => {
+                        // Applied in the order of SYMBOL_GROUPS ("all" first), whatever order they are written in.
+                        let entries = object(v, &p)?;
+                        for (group, _) in entries {
+                            if !SYMBOL_GROUPS.contains(&group.as_str()) {
+                                return err(
+                                    &join(&p, group),
+                                    format!("unknown group (groups: {})", SYMBOL_GROUPS.join(", ")),
+                                );
+                            }
+                        }
+                        for group in SYMBOL_GROUPS {
+                            if let Some((_, entry)) = entries.iter().find(|(g, _)| g == group) {
+                                apply_symbol(
+                                    &mut theme.symbols,
+                                    &symbol_group_members(group),
+                                    entry,
+                                    &join(&p, group),
+                                )?;
+                            }
+                        }
+                    }
+                    "icons" => {
+                        for (name, entry) in object(v, &p)? {
+                            let pi = join(&p, name);
+                            let Some(icon) = Icon::ALL.into_iter().find(|i| icon_name(*i) == Some(name.as_str()))
+                            else {
+                                return err(&pi, "unknown symbol (see docs/map.md, \"Styles and themes\")");
+                            };
+                            apply_symbol(&mut theme.symbols, &[icon], entry, &pi)?;
+                        }
+                    }
+                    _ => unreachable!("checked above"),
+                }
+            }
+        }
         // The whole: every class coloured, zoom ranges the right way round.
         for class in Class::ALL {
             let look = &theme.looks[class as usize];
@@ -709,6 +869,22 @@ impl Theme {
             caps: l.caps,
             italic: l.italic,
         })
+    }
+
+    /// The resolved colours of a symbol.
+    pub fn symbol_look(&self, icon: Icon) -> &SymbolLook {
+        &self.symbols[icon as usize]
+    }
+
+    /// How a point symbol is drawn at this zoom (since 0.2.4: colours from the theme).
+    pub fn symbol(&self, icon: Icon, zoom: f32) -> IconLook {
+        let s = self.symbol_look(icon);
+        IconLook {
+            size: style::icon_size(icon),
+            background: to_u8(color_at(&s.background_stops, s.background, zoom)),
+            symbol: to_u8(color_at(&s.color_stops, s.color, zoom)),
+            halo: s.halo.map(to_u8),
+        }
     }
 
     /// Mix of data colours into building colours (0 = theme colours only, 1 = as mapped).
@@ -1052,6 +1228,10 @@ mod tests {
         let classes: Vec<String> = Class::ALL.iter().map(|c| class_name(*c).to_owned()).collect();
         assert_eq!(keys(&["properties", "classes", "properties"]), classes);
         assert_eq!(keys(&["properties", "groups", "properties"]), GROUPS.map(str::to_owned).to_vec());
+        assert_eq!(keys(&["properties", "symbols", "properties", "groups", "properties"]), SYMBOL_GROUPS.to_vec());
+        let icons: Vec<String> = Icon::ALL.iter().filter_map(|i| icon_name(*i)).map(str::to_owned).collect();
+        assert_eq!(keys(&["properties", "symbols", "properties", "icons", "properties"]), icons);
+        assert_eq!(keys(&["$defs", "symbol", "properties"]), SYMBOL_PROPERTIES.to_vec());
     }
 
     #[test]
@@ -1186,5 +1366,68 @@ mod tests {
         assert!(t.label(Class::RoadName, 14.0).unwrap().italic);
         let e = Theme::from_json(&format!(r#"{{{base}, "classes": {{"forest": {{"italic": true}}}}}}"#));
         assert!(e.unwrap_err().to_string().starts_with("classes.forest.italic: does not apply to fills"));
+    }
+
+    #[test]
+    fn symbol_colours() {
+        use crate::style::icon_look;
+        // cigno and a root theme keep the built-in colours; no theme sets none.
+        for t in [Theme::default(), Theme::from_json(r#"{"birdokulo_style": 1, "extends": "cigno"}"#).unwrap()] {
+            for icon in Icon::ALL {
+                assert_eq!(t.symbol(icon, 15.0), icon_look(icon), "{icon:?}");
+            }
+        }
+        assert_eq!(icon_look(Icon::Station).background, [0x1f, 0x3a, 0x5f, 0xff]);
+        assert_eq!(icon_look(Icon::Station).size, 16.0);
+        // korvo and amtlich set their own; korvo draws the symbol in its ground colour.
+        let korvo = Theme::builtin("korvo").unwrap();
+        assert_eq!(korvo.symbol(Icon::Station, 15.0).background, [0x6f, 0x9b, 0xd1, 0xff]);
+        assert_eq!(korvo.symbol(Icon::Police, 15.0).symbol, [0x1a, 0x1f, 0x27, 0xff]);
+        let amtlich = Theme::builtin("amtlich").unwrap();
+        assert_eq!(amtlich.symbol(Icon::Hospital, 15.0).background, [0xb8, 0x5c, 0x58, 0xff]);
+        assert_eq!(amtlich.symbol(Icon::Hospital, 15.0).symbol, [0xff; 4]);
+        for icon in Icon::ALL.into_iter().filter(|i| *i != Icon::None) {
+            assert_ne!(korvo.symbol(icon, 15.0).background, icon_look(icon).background, "{icon:?}");
+            assert_ne!(amtlich.symbol(icon, 15.0).background, icon_look(icon).background, "{icon:?}");
+        }
+        // Groups first (in their fixed order), then single symbols; stops by zoom; halo; extends keeps the rest.
+        let t = Theme::from_json(
+            r##"{"birdokulo_style": 1, "extends": "korvo", "symbols": {
+                  "icons": {"station": {"background": "#ff0000", "halo": "#00ff00"}},
+                  "groups": {"transport": {"background": [[10, "#000000"], [12, "#ffffff"]], "color": "#123"},
+                             "all": {"background": "#0000ff"}}}}"##,
+        )
+        .unwrap();
+        let station = t.symbol(Icon::Station, 11.0);
+        assert_eq!(
+            (station.background, station.symbol, station.halo),
+            ([255, 0, 0, 255], [0x11, 0x22, 0x33, 255], Some([0, 255, 0, 255]))
+        );
+        assert_eq!(t.symbol(Icon::Stop, 11.0).background, [128, 128, 128, 255]);
+        assert_eq!(t.symbol(Icon::Stop, 20.0).background, [255; 4]);
+        assert_eq!(t.symbol(Icon::Stop, 11.0).halo, None);
+        assert_eq!(t.symbol(Icon::Food, 11.0).background, [0, 0, 255, 255]);
+        assert_eq!(t.symbol(Icon::Food, 11.0).symbol, korvo.symbol(Icon::Food, 11.0).symbol);
+        let base = r#""birdokulo_style": 1, "extends": "cigno""#;
+        for (bad, msg) in [
+            (r#""symbols": []"#, "symbols: expected an object"),
+            (r#""symbols": {"colours": {}}"#, "symbols.colours: unknown property (allowed: groups, icons)"),
+            (r#""symbols": {"groups": {"food": {}}}"#, "symbols.groups.food: unknown group"),
+            (r#""symbols": {"icons": {"bakery": {}}}"#, "symbols.icons.bakery: unknown symbol"),
+            (r#""symbols": {"icons": {"none": {}}}"#, "symbols.icons.none: unknown symbol"),
+            (r#""symbols": {"icons": {"cafe": {"size": 3}}}"#, "symbols.icons.cafe.size: unknown property"),
+            (r#""symbols": {"icons": {"cafe": {"color": "white"}}}"#, "symbols.icons.cafe.color: \"white\" is not"),
+            (
+                r##""symbols": {"groups": {"all": {"halo": [[1, "#000"]]}}}"##,
+                "symbols.groups.all.halo: expected a string",
+            ),
+            (
+                r##""symbols": {"icons": {"cafe": {"background": [[3, "#000"], [2, "#fff"]]}}}"##,
+                "symbols.icons.cafe.background[1]: zooms must increase",
+            ),
+        ] {
+            let e = Theme::from_json(&format!("{{{base}, {bad}}}")).unwrap_err().to_string();
+            assert!(e.starts_with(msg), "{e}");
+        }
     }
 }

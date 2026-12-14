@@ -134,42 +134,68 @@ pub struct LabelLook {
     pub italic: bool,
 }
 
-/// How a point-of-interest symbol is drawn: size in logical pixels, background colour, and the colour of the symbol
-/// on it. Colours by category, the same in every theme (OPEN: symbol colours in themes): transport blue, food and
-/// drink orange, shopping amber, stays indigo, culture and sights pink, education brown, health red, nature and
-/// sport green; the name next to it takes the theme's look of its class.
-#[derive(Clone, Copy, Debug)]
+/// How a point-of-interest symbol is drawn: size in logical pixels, background colour, the colour of the symbol on
+/// it, and the halo around the background (`None`: the halo of the name's label class). The colours come from the
+/// theme ([`Theme::symbol`], keys `symbols.groups` and `symbols.icons`, since 0.2.4); a theme that sets none keeps
+/// [`default_symbol_background`] and a white symbol. The name next to it takes the theme's look of its class.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct IconLook {
     pub size: f32,
     pub background: [u8; 4],
     pub symbol: [u8; 4],
+    pub halo: Option<[u8; 4]>,
 }
 
+/// The size of a symbol in logical pixels (not part of themes).
+pub fn icon_size(icon: Icon) -> f32 {
+    match icon {
+        Icon::Station => 16.0,
+        Icon::Hospital | Icon::TownHall => 14.0,
+        Icon::Halt | Icon::School | Icon::Museum | Icon::Park | Icon::Culture | Icon::Attraction | Icon::University => {
+            13.0
+        }
+        Icon::None => 0.0,
+        _ => 12.0,
+    }
+}
+
+/// The background colour of a symbol when the theme sets none (`0xRRGGBB`; the colours before 0.2.4, kept by cigno):
+/// transport blue, food and drink orange, shopping amber, stays indigo, culture and sights pink, education brown,
+/// health red, nature and sport green, police dark blue.
+pub fn default_symbol_background(icon: Icon) -> u32 {
+    match icon {
+        Icon::Station => 0x1f3a5f,
+        Icon::Halt => 0x3b5f8a,
+        Icon::Stop => 0x4f7f3f,
+        Icon::School => 0xb27a2e,
+        Icon::Hospital => 0xc8403c,
+        Icon::Pharmacy => 0x3f9a5a,
+        Icon::TownHall => 0x6f5d7e,
+        Icon::Church | Icon::Worship => 0x6d6a74,
+        Icon::Museum => 0xc2457a,
+        Icon::Park => 0x5f9a4c,
+        Icon::Food => 0xe5793a,
+        Icon::Cafe => 0xc8823e,
+        Icon::Shop => 0xd99a1b,
+        Icon::Hotel => 0x6b5fc4,
+        Icon::Culture => 0xc2457a,
+        Icon::Attraction => 0xa8508f,
+        Icon::University => 0x9a6a33,
+        Icon::Sport => 0x2f9a7a,
+        Icon::Police => 0x3d5a99,
+        Icon::None => 0x000000,
+    }
+}
+
+/// How a symbol is drawn with the built-in colours (as before themes could set them).
 pub fn icon_look(icon: Icon) -> IconLook {
-    let (size, background) = match icon {
-        Icon::Station => (16.0, 0x1f3a5f),
-        Icon::Halt => (13.0, 0x3b5f8a),
-        Icon::Stop => (12.0, 0x4f7f3f),
-        Icon::School => (13.0, 0xb27a2e),
-        Icon::Hospital => (14.0, 0xc8403c),
-        Icon::Pharmacy => (12.0, 0x3f9a5a),
-        Icon::TownHall => (14.0, 0x6f5d7e),
-        Icon::Church | Icon::Worship => (12.0, 0x6d6a74),
-        Icon::Museum => (13.0, 0xc2457a),
-        Icon::Park => (13.0, 0x5f9a4c),
-        Icon::Food => (12.0, 0xe5793a),
-        Icon::Cafe => (12.0, 0xc8823e),
-        Icon::Shop => (12.0, 0xd99a1b),
-        Icon::Hotel => (12.0, 0x6b5fc4),
-        Icon::Culture => (13.0, 0xc2457a),
-        Icon::Attraction => (13.0, 0xa8508f),
-        Icon::University => (13.0, 0x9a6a33),
-        Icon::Sport => (12.0, 0x2f9a7a),
-        Icon::Police => (12.0, 0x3d5a99),
-        Icon::None => (0.0, 0x000000),
-    };
-    let rgba = |hex: u32| [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8, 0xff];
-    IconLook { size, background: rgba(background), symbol: [0xff, 0xff, 0xff, 0xff] }
+    let hex = default_symbol_background(icon);
+    IconLook {
+        size: icon_size(icon),
+        background: [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8, 0xff],
+        symbol: [0xff; 4],
+        halo: None,
+    }
 }
 
 #[cfg(test)]

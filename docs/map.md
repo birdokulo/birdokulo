@@ -1459,7 +1459,8 @@ target/release/birdokulo-map-prep serve --archive de.bmap --raster
 ## Styles and themes
 
 The whole look of the map is data: a **style** (JSON) gives every feature class its colour, casing, widths by zoom,
-visibility and zoom range, labels their size, colour, halo and capitals, plus the background and the search marker.
+visibility and zoom range, labels their size, colour, halo and capitals, the point symbols their colours, plus the
+background and the search marker.
 Three themes are built in (`crates/birdokulo-map/themes/`, embedded with `include_str!`): **cigno** (`cigno`,
 the default), **korvo** (`korvo`) and **amtlich**.
 Switching costs one table upload: no tile is fetched again.
@@ -1496,6 +1497,7 @@ motorways, no forest and dark label halos:
 | `buildings` | `{ "data_colours": 0…1, "edges": 0…1, "edge_color", "shadows": 0…1, "windows": 0…1, "window_color" }` – `data_colours`: mix of the colour mapped in the data (`building:colour`, tile format v7) into the theme's building colours (0 = theme colours only, the default); `edges`: strength of the outlines in `edge_color` (default 0, black); `shadows`: darkness of building shadows (default 0); `windows`: share of lit windows in `window_color` (default 0, `#ffd98c`) |
 | `groups` | `fills`, `buildings`, `lines`, `roads` (minor…motorway), `water` (stream, canal, river), `labels` → properties as for their classes |
 | `classes` | class name → properties |
+| `symbols` | colours of the point symbols of stations and points of interest (since 0.2.4): `{ "groups": { group → symbol properties }, "icons": { symbol → symbol properties } }` – see "Symbol colours" below |
 
 Properties by kind of class:
 
@@ -1527,6 +1529,19 @@ Properties by kind of class:
   only narrow what the tiles hold: each class is in the tiles from its own level of detail (`Class::min_zoom`), and
   buildings rise from z14.8 whatever the style says. A hidden building class is drawn transparent (it still writes
   depth; harmless today, since LoD2 and OSM buildings do not overlap).
+- **Symbol colours** (since 0.2.4): `symbols.icons` names single symbols – `station`, `halt`, `stop`, `school`,
+  `hospital`, `pharmacy`, `town_hall`, `church`, `worship`, `museum`, `park`, `food`, `cafe`, `shop`, `hotel`,
+  `culture`, `attraction`, `university`, `sport`, `police`; `symbols.groups` colours several at once – `all`,
+  `transport` (station, halt, stop), `food_and_drink` (food, cafe), `shopping` (shop), `stays` (hotel),
+  `culture_and_sights` (museum, culture, attraction), `education` (school, university), `health` (hospital,
+  pharmacy), `nature_and_sport` (park, sport), `public_services` (town hall, police), `places_of_worship` (church,
+  worship). Groups apply in that order (`all` first), whatever order they are written in, then single symbols.
+  Properties: `background` (the disc or square; a colour or colour stops by zoom), `color` (the symbol drawn on it,
+  white unless set; colour or stops) and `halo` (around the background; a colour – without it the halo of the name's
+  label class, as before). Sizes and shapes are not part of themes. What a style leaves out keeps the colours of the
+  theme it extends, and a theme without `extends` starts from the built-in colours (those of cigno), so styles
+  written before 0.2.4 draw as they did. Example – one corporate colour for every symbol, transport in another:
+  `"symbols": {"groups": {"all": {"background": "#004b87"}, "transport": {"background": "#e30613"}}}`.
 - **Validation** (styles are untrusted): at most 256 KiB, JSON nesting 32, duplicate and unknown keys refused (so a
   typo is an error, not a silent default), every number range-checked, the first problem reported with its place –
   `classes.rail.width[1]: zooms must increase from stop to stop`, or `JSON syntax error at line 3, column 14: …`. No
@@ -1559,10 +1574,14 @@ the added styles. wasm `add_style`, `set_appearance`, `theme()` with the pair; T
   importance; buildings by use in pale, close tones (sand residential, lilac commercial, cool grey industrial,
   ochre public, rose religious, blue-grey transport), so that a district reads by its use without a patchwork.
 - *korvo* – night blue slate (`#1a1f27`, since 2026-12-12; before near-black `#16181b`), still one accent,
-  no glow, neon or gradients: minor roads in lighter blue-greys than the ground so streets read at z16, major roads
+  no glow, neon or gradients (symbols: see below): minor roads in lighter blue-greys than the ground so streets read at z16, major roads
   in one muted amber that deepens with rank (motorway `#b07d34`), water a dark blue with lighter linework,
   buildings by use in muted mid tones a little lighter than the ground (slate residential, violet commercial,
   grey-teal public, mauve religious). Same widths as cigno (it extends it).
+- Symbols (0.2.4): cigno keeps the colours the engine had in code. korvo lightens and mutes them (station
+  `#6f9bd1`, hospital `#d9736f`, food `#d9935e`, …) and draws the symbol in its ground colour `#1a1f27` instead of
+  white: the built-in colours are dark and saturated (station `#1f3a5f`) and sank into the night ground, while white
+  on a lighter disc would glow – the categories keep their hues. amtlich: see below.
 - In cigno and korvo (2026-12-12): parks, grass, pitches in greens of their own, pedestrian areas and squares a
   little lighter than the ground, industrial land a cool grey, footways as thin light lines from z15; outlines and
   shadows (cigno 0.3 / 0.22, korvo 0.18 / 0.4; amtlich outlines 0.15, no shadows).
@@ -1645,8 +1664,11 @@ Mitte; screenshots are not checked in):
 - no outlines around lakes and rivers drawn as areas (basemap.de draws them 2–3 px in the line colour);
   `coastline` only.
 - no motorway centre line, ramps in the motorway's colour (basemap.de: the same blue), no bridges, tunnels,
-  embankments, dams, contour lines, spot heights, area symbols or point symbols of its own; the engine's point
-  symbols (stations, museums, …) keep their colours (OPEN: symbol colours in themes).
+  embankments, dams, contour lines, spot heights, area symbols or point symbols of its own. The engine's point
+  symbols (stations, museums, …) therefore have no official model: since 0.2.4 amtlich gives them muted colours of
+  our own choosing that sit with the palette above (station `#4d6fa3`, a darker shade of the motorway blue's family;
+  hospital `#b85c58`; parks `#7a9a5c` near the forest green; places of worship `#8a8a8a`, the grey of buildings;
+  culture `#b0708f`; symbols white) – not taken from basemap.de or the DTK.
 - buildings: light and outlines (0.15) in 3D, none in basemap.de; buildings rise from z14.8 here, from z16 (our
   z17) there.
 - whether basemap.de's look is "the" official look is a choice: the printed DTK series differ (above).
@@ -1667,9 +1689,10 @@ already taken, so a test costs a few boxes, not all of them.
 - **Symbols** are drawn into the glyph atlas from simple shapes (disc or rounded square, and a train, an "H" as on
   German stop signs, a house, a cross, a building with a tower, a church cross, a temple front, a tree, fork and
   knife, a cup, a bag, a bed, a note, a star, a mortarboard, a ball, a shield) with 4 × 4 samples per pixel – no
-  icon font, nothing loaded. Background in the symbol's colour with a halo, symbol in white. Colours by category:
-  transport blue, food and drink orange, shopping amber, stays indigo, culture, museums and sights pink, education
-  brown, health red, nature and sport green, police dark blue.
+  icon font, nothing loaded. Background in the symbol's colour with a halo, the symbol on it. The colours come from
+  the theme (`symbols`, since 0.2.4; "Styles and themes"); built in, and kept by cigno, by category: transport blue,
+  food and drink orange, shopping amber, stays indigo, culture, museums and sights pink, education brown, health
+  red, nature and sport green, police dark blue, symbols white.
 - **Along lines:** the tile's line is projected to the screen (so names follow the road also when the map is tilted
   or turned); anchors are spread along it every 320 logical pixels, fixed in tile units for the integer zoom
   level, so names do not wander while panning; a tile places only anchors inside its own square. Each glyph sits
@@ -1687,8 +1710,8 @@ already taken, so a test costs a few boxes, not all of them.
   against 1.09–1.31 ms without (≈ 0.1–0.2 ms, within noise); `birdokulo_map_stat` 8/9 report both per frame.
   Labels are left out, not faded (fading needs state across frames; OPEN).
 - **Style:** size, colour (by zoom, since 0.2.3), halo, capitals, italic (since 0.2.3) and zoom range per class
-  from the theme (`Theme::label`); the symbols' colours are the same in every theme (`style.rs`, `icon_look`; OPEN: symbol colours in themes), and
-  the marker takes the theme's colours.
+  from the theme (`Theme::label`); the symbols' background, symbol and halo colours (by zoom, since 0.2.4) from the
+  theme too (`Theme::symbol`), and the marker takes the theme's colours.
 
 ## Host layers
 
@@ -2182,7 +2205,7 @@ centre, and documents outside every box are not read.
   ground; hillshade on a flat map (exaggeration 0 turns it off); skirts hide cracks between levels, but a coarse
   parent next to a fine child still shows a step on steep slopes.
 - **Seams** between tiles at high zoom for some water areas (visible on the Spree at z15).
-- **Styles, next steps:** dash–dot patterns and dashes continuous across tile edges, symbol colours, per-class opacity of
+- **Styles, next steps:** dash–dot patterns and dashes continuous across tile edges, symbol sizes and shapes in themes (colours since 0.2.4), per-class opacity of
   buildings that also stops their depth writes, loading a style from a URL in the web demo (deliberately not: only files
   read locally), a file picker in the Flutter demo (the sandboxed app takes pasted JSON). amtlich follows
   basemap.de's published style (0.2.3); the AdV's symbol catalogues themselves (ATKIS SK, GeoInfoDok) were not read
