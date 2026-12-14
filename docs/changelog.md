@@ -8,6 +8,38 @@ nav_order: 10
 What changed from release to release – newest first. A release (`.github/workflows/release.yml`) takes its notes from
 its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the code has (`scripts/release-version.py`).
 
+## [0.2.4] – 2026-12-14
+
+A misspelled place is the place, symbol colours in themes, Android hosts without the Flutter package, and the
+neighbouring countries in the build guide.
+
+Geocoder:
+
+- A place typed with one typing error comes first again: "Potsdm" is Potsdam, not Potsdam Hauptbahnhof. With one
+  error the exact order holds – a street typed exactly (0.75), the place (0.74, was 0.70), a named place (at most
+  0.73), a street (0.70); a named place pays 0.05 for an error in its whole name and 0.15 for one in a word of a
+  longer name. Germany, the 200 largest places misspelled twice each (378 queries, `scripts/measure.py typos`): the
+  place first in free text 345 times (0.2.3: 4), with `complete=true` 301 (289), structured 366 (unchanged). Of 4,098
+  other queries 7 changed their first answer (spec § 5.4). The index is unchanged – no rebuild needed.
+
+Map engine (C ABI 1.4, unchanged):
+
+- Themes set the colours of the point symbols (stations, points of interest): a new key `symbols` with `groups`
+  (`all`, `transport`, `health`, …) and `icons` (one per symbol), each with `background` and `color` (a colour or zoom
+  stops) and `halo`. What a style leaves out keeps the old colours, so existing styles draw as before.
+  `Theme::symbol(icon, zoom)`.
+- korvo: lighter, muted symbol colours with the symbol in the ground colour (the dark discs sank into the night
+  ground); amtlich: muted symbol colours of our own choosing (basemap.de has no point symbols); cigno unchanged.
+- Android: the JNI functions `windowFromSurface` and `releaseWindow` of `org.birdokulo.sdk.BirdokuloNative` are
+  public, versioned with the C ABI: a host without `birdokulo_sdk` declares the class and turns a `Surface` into the
+  `ANativeWindow` for kind 4 (`docs/map.md`, "Android without the Flutter package"). A host of this kind outside
+  Flutter has not been run (OPEN).
+
+Docs:
+
+- Building the data: the nine neighbouring countries of Germany for `--context` with sizes, download, an optional
+  band cut with osmium and the command (time and memory OPEN); `--lang de` for German labels explained.
+
 ## [0.2.3] – 2026-12-14
 
 A server that stays small, the right stadium, maps without a copy on every Flutter platform, and a guide to building
