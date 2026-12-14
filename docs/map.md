@@ -1205,11 +1205,10 @@ Tested with a Berlin box cut from `brandenburg-latest.osm.pbf` as the main extra
 RSS 394 MB; at z8.6 Brandenburg's roads, forests, lakes and towns surround Berlin, without it the map ends at the box.
 With `--water`, a context extract's coastline is not assembled either – the water polygons are the sea for the main
 extract and every context alike; with `--context` the bounds grow, and so does the clipped sea.
-**Neighbours of Germany (OPEN, needs downloads – not fetched in 0.2.2):** Geofabrik's `europe/netherlands-latest.osm.pbf`,
-`belgium-latest`, `luxembourg-latest`, `france-latest` (or the regions `france/alsace-latest`, `lorraine-latest`),
-`switzerland-latest`, `austria-latest`, `czech-republic-latest`, `poland-latest` and `denmark-latest` (all under
-`download.geofabrik.de/europe/`); memory and time with them are not measured. Sizes, commands and a band cut around
-Germany: [building the data](build-data.md#neighbouring-countries---context) (0.2.4).
+**Neighbours of Germany (measured 2026-12-14):** Geofabrik's extracts of the nine neighbours, cut to a band around
+Germany, add 2½ minutes, 1.4 GB of peak memory and 100 MB to the base of Germany (822 s, 9.2 GB, 7,700 MB with them;
+674 s, 7.8 GB, 7,600 MB without). Sizes, commands and the numbers: [building the
+data](build-data.md#neighbouring-countries---context).
 
 ### Utility lines and overlays (`--utilities`, `--overlay`, 0.2.1)
 

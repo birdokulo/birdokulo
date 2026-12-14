@@ -294,10 +294,17 @@ birdokulo-map-prep build --input germany-latest.osm.pbf --out de-base --building
       printf -- '--context %s-band.osm.pbf ' "$c"; done)
 ```
 
-The context belongs to the base, not to the 3D add-on (see Troubleshooting). Time, memory and size of the base with
-the neighbours are **OPEN** (not measured; the extracts have not been fetched for a test). Measured with a smaller
-pair: a Berlin box with Brandenburg as its context added its features in 6 s at a peak of 394 MB
-([map](map.md#context-extracts---context-021)).
+The context belongs to the base, not to the 3D add-on (see Troubleshooting). Measured on 2026-12-14 (map-prep 0.2.4,
+Apple M1 Max, 10 cores, 64 GB, extracts of that day): cutting the band took 12–26 s per country at about 4 GB each; the
+nine bands are 4.2 GB together (France 0.56, Czechia 0.63, Austria 0.68, the Netherlands 1.05 GB). The base with them:
+
+| Base of Germany (`--buildings --building-bands 16 --water`) | Time | Peak memory (footprint / RSS) | Tiles | Size |
+|---|---|---|---|---|
+| without context | 674 s | 7.8 / 8.8 GB | 257,286 | 7,600 MB |
+| with the nine neighbours | 822 s | 9.2 / 9.3 GB | 319,804 | 7,700 MB |
+
+The neighbours cost 2½ minutes (reading 119 s instead of 83 s, the rest drawing), 1.4 GB of memory and 100 MB of
+tiles, up to z10.
 
 ### LoD2 models by state
 
