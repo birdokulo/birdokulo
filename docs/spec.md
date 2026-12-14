@@ -659,6 +659,7 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
 
 ## 11. Open
 
+- A map in the terminal interface: specified, not built ([terminal](tui.md)).
 - Official house coordinates of the other states ([sources](sources.md): open in 15 of 16, mostly without postcodes; Bayern only for a fee); the quality field (A/B/C) of HK-DE.
 - Reading on demand (0.2.2, § 7.2) leaves the houses to the page cache without a memory map. Why the server grew with
   queries is found and fixed in 0.2.3 (§ 9: the cached typing-error automata). Still open: a cold page cache on a
