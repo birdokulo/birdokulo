@@ -535,7 +535,8 @@ for the simulator –, same view and frames, two runs each) the texture path too
 same channel `birdokulo_sdk/texture`) makes a Flutter `SurfaceProducer` (`SurfaceLifecycle.resetInBackground`) of the
 size asked for and turns its `Surface` into an `ANativeWindow`: `ANativeWindow_fromSurface` needs JNI, so the engine's
 library exports two JNI functions on Android only (`crates/birdokulo-map-ffi/src/android.rs`, class
-`org.birdokulo.sdk.BirdokuloNative`; not part of the C ABI) and Kotlin loads the same library the build hook bundles.
+`org.birdokulo.sdk.BirdokuloNative`; public since 0.2.4, for hosts without the package too – "Android without the
+Flutter package" below) and Kotlin loads the same library the build hook bundles.
 `MapView` makes the engine with `MapEngine.createForSurface(4, window, …)`, draws with `present()` and shows the
 producer's texture. A new size: `setSize`, and if the producer made a new surface, its window goes to the engine with
 `setSurface` (ABI 1.4). When the producer takes its surface away (`onSurfaceCleanup`, the app in the background) the
@@ -575,6 +576,46 @@ yet: its CI step reports without failing until it has passed once, and exits wit
 the session cannot host XAML – OPEN until then. It covers the system XAML panel (`Windows.UI.Xaml`, as UWP apps
 use); WinUI 3's (`Microsoft.UI.Xaml`, Windows App SDK) needs the SDK's NuGet packages and runtime and is not run
 (OPEN).
+
+### Android without the Flutter package
+
+A host that uses only the C ABI draws into an `ANativeWindow` (kind 4). Where the host owns the window in native code
+– a `NativeActivity`, as `examples/hosts/android/` – it passes that window; nothing else is needed (proved in CI,
+above). Where the window comes from Java or Kotlin as an `android.view.Surface` – a `SurfaceView`'s holder, a
+`TextureView`'s `SurfaceTexture`, a `SurfaceProducer` – something must call the NDK's `ANativeWindow_fromSurface`,
+which takes a `JNIEnv`. Two ways, both without `birdokulo_sdk` (since 0.2.4):
+
+1. **The library's own JNI functions.** Every Android library of the release (`birdokulo_map_ffi-android-*.so`,
+   put into `jniLibs/<abi>/libbirdokulo_map_ffi.so`) exports two JNI functions for a class
+   `org.birdokulo.sdk.BirdokuloNative`. A host declares that class itself – the JVM binds the functions by its
+   name – and loads the library:
+
+   ```kotlin
+   package org.birdokulo.sdk
+
+   object BirdokuloNative {
+       init { System.loadLibrary("birdokulo_map_ffi") }
+       /** The Surface's ANativeWindow with a reference of its own; 0 if there is none. */
+       @JvmStatic external fun windowFromSurface(surface: android.view.Surface): Long
+       /** Gives back the reference windowFromSurface took; 0 is ignored. */
+       @JvmStatic external fun releaseWindow(window: Long)
+   }
+   ```
+
+   The `Long` is the `ANativeWindow *` to pass as `handle` to `birdokulo_map_new_for_surface(4, …)` or
+   `birdokulo_map_set_surface(map, 4, …)` – through the host's own binding of the C ABI (JNA, a JNI layer of its
+   own, or Dart FFI as the package does). These two functions, their class name and signatures are public and follow
+   the C ABI's version ([stability](stability.md)); they are the ones the Flutter package uses
+   (`packages/flutter/android/`), so the CI job *android / flutter SurfaceProducer* exercises them. Do not declare the
+   class twice: with `birdokulo_sdk` in the same app, use the package's.
+2. **A JNI function of the host's own** in C: `ANativeWindow *w = ANativeWindow_fromSurface(env, surface);` (header
+   `<android/native_window_jni.h>`, link `-landroid`), later `ANativeWindow_release(w)`.
+
+Either way the window's lifetime is the host's: when the surface goes (`surfaceDestroyed`, `onSurfaceCleanup`) call
+`birdokulo_map_set_surface(map, 4, NULL, NULL)` first – the map lets the window go once the GPU is done with it –,
+then release the window; when a new surface comes, pass its window with `birdokulo_map_set_surface` (ABI 1.4). A host
+of this kind built with a `SurfaceView` outside Flutter has not been run (OPEN; the functions are the package's,
+checked in CI on the emulator).
 
 ### Several maps on one device
 

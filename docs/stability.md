@@ -16,6 +16,7 @@ change, and when releases come.
 | The command line: commands and options | `birdokulo --help` |
 | The index file (`.birdokulo`) and the intermediate format | [spec § 7.2](spec.md#72-build) |
 | The map's C ABI | `crates/birdokulo-map-ffi/include/birdokulo_map.h`, with its ABI version ([map](map.md)) |
+| The map's JNI functions on Android: `windowFromSurface`, `releaseWindow` of `org.birdokulo.sdk.BirdokuloNative` (since 0.2.4) | [map](map.md#android-without-the-flutter-package); versioned with the C ABI |
 | The map's WASM module: the exports of `birdokulo_map_wasm.js` (release assets, also in `@birdokulo/sdk`) | `birdokulo_map_wasm.d.ts`, with the same ABI version ([map](map.md#using-the-wasm-module-directly)) |
 | The release's asset names (`SHA256SUMS`, native libraries, XCFramework, WASM module, programs, licences) | [map](map.md), [getting the data](data.md), "Verifying release files" below |
 | The map's tile format (`.bmt`), archive (`.bmap`) and style (`birdokulo_style`) | [map](map.md) |
@@ -37,6 +38,8 @@ interface's keys – may change in any release.
 - **C ABI:** `birdokulo_map_abi_version()` gives major and minor (0.2.0: 1.1, 0.2.1: 1.2, 0.2.2: 1.3, 0.2.3: 1.4). The major rises
   with every change that breaks a host built against an older header; adding a function raises the minor. A host checks it once
   at start – the Flutter package refuses a library with another major or an older minor.
+- **JNI functions on Android** (since 0.2.4): part of the C ABI's version – a change to their class name or
+  signatures raises its major, a new one its minor.
 - **WASM module:** a public interface of its own since 0.2.1, for hosts that load it without the TypeScript SDK. Its
   `abi_version()` returns the same number as the C ABI's (`major << 16 | minor`), and the same rules hold: the major
   rises when an export changes or goes, the minor when one is added – the module and the C ABI expose the engine 1:1,

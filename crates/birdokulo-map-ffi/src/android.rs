@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Android only: the JNI functions the Flutter package's Kotlin side calls to turn a `Surface` (of a Flutter
 //! `SurfaceProducer`) into the `ANativeWindow *` that `birdokulo_map_new_for_surface` takes as kind 4, and to release
-//! it again (`packages/flutter/android/`, class `org.birdokulo.sdk.BirdokuloNative`). Not part of the C ABI: a C or
-//! Kotlin host of its own calls `ANativeWindow_fromSurface` itself.
+//! it again (`packages/flutter/android/`, class `org.birdokulo.sdk.BirdokuloNative`). Public since 0.2.4 beside the C
+//! ABI and versioned with it (docs/stability.md): any Android host may declare that class and use them, without the
+//! Flutter package (docs/map.md, "Android without the Flutter package"). Their names and signatures do not change
+//! without the C ABI's major rising.
 
 use std::ffi::c_void;
 
