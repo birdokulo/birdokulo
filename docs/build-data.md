@@ -179,6 +179,10 @@ birdokulo-map-prep pack --dir de-base --out de-base.bmap
 birdokulo-map-prep serve --archive de-base.bmap            # http://127.0.0.1:18098/meta.json
 ```
 
+Labels take the name on the spot: in Lusatia "Cottbus - Chóśebuz", in North Frisia two names, near the borders the
+neighbour's spelling. For German names wherever OpenStreetMap has them add `--lang de` (`name:de`, else `name`); any
+other language works the same (`--lang en`). It changes only the labels – the geocoder's index is built apart.
+
 | Option | What it does |
 |---|---|
 | `--buildings` | OpenStreetMap buildings, extruded, in the tiles of the highest level |
@@ -255,9 +259,45 @@ Measured (`brandenburg-latest.osm.pbf` of 2026-12-10, which holds Berlin; the Lo
 | `pack`, each | 2–3 s | 50 MB | 438 MB, 443 MB |
 | add-on with `--buildings-bbox 13.3,52.48,13.45,52.55`, Berlin's LoD2 only | 60 s | 0.2 GB | 59,485 LoD2 buildings (all of Berlin: 641,813) |
 
-`--context <pbf>` (repeatable) adds a coarse picture of the neighbours around the main extract (land, water, main
-roads, places up to z10) – for Germany the neighbouring countries' extracts from Geofabrik; memory and time with them
-are **OPEN** (not measured).
+### Neighbouring countries (`--context`)
+
+Without them the map of Germany ends at the border: the sea beyond it is there (`--water`), the neighbours' land is
+empty. `--context <pbf>` (repeatable) adds a coarse picture of them – land, water, forest, main roads, railways,
+borders and places, up to z10 (`--context-max-zoom`), without buildings; what the main extract already has is left
+out by OpenStreetMap id ([map: context extracts](map.md#context-extracts---context-021)). The neighbours of Germany,
+all under `https://download.geofabrik.de/europe/` (sizes on 2026-12-14):
+
+| Extract | Size |
+|---|---|
+| `denmark-latest.osm.pbf` | 0.50 GB |
+| `poland-latest.osm.pbf` | 2.13 GB |
+| `czech-republic-latest.osm.pbf` | 0.96 GB |
+| `austria-latest.osm.pbf` | 0.82 GB |
+| `switzerland-latest.osm.pbf` | 0.55 GB |
+| `france-latest.osm.pbf` (or the regions `france/alsace-latest`, `france/lorraine-latest`) | 5.13 GB |
+| `luxembourg-latest.osm.pbf` | 0.05 GB |
+| `belgium-latest.osm.pbf` | 0.70 GB |
+| `netherlands-latest.osm.pbf` | 1.42 GB |
+
+```sh
+for c in denmark poland czech-republic austria switzerland france luxembourg belgium netherlands; do
+  curl -fLO "https://download.geofabrik.de/europe/$c-latest.osm.pbf"
+  curl -fLO "https://download.geofabrik.de/europe/$c-latest.osm.pbf.md5" && md5sum -c "$c-latest.osm.pbf.md5"
+done
+# optional, less to read: only a band around Germany (osmium-tool)
+for c in denmark poland czech-republic austria switzerland france luxembourg belgium netherlands; do
+  osmium extract -b 4.8,46.2,16.1,56.1 "$c-latest.osm.pbf" -o "$c-band.osm.pbf"
+done
+birdokulo-map-prep build --input germany-latest.osm.pbf --out de-base --buildings --building-bands 16 \
+  --water water/water-polygons-split-4326 \
+  $(for c in denmark poland czech-republic austria switzerland france luxembourg belgium netherlands; do
+      printf -- '--context %s-band.osm.pbf ' "$c"; done)
+```
+
+The context belongs to the base, not to the 3D add-on (see Troubleshooting). Time, memory and size of the base with
+the neighbours are **OPEN** (not measured; the extracts have not been fetched for a test). Measured with a smaller
+pair: a Berlin box with Brandenburg as its context added its features in 6 s at a peak of 394 MB
+([map](map.md#context-extracts---context-021)).
 
 ### LoD2 models by state
 

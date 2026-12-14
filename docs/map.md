@@ -1208,7 +1208,8 @@ extract and every context alike; with `--context` the bounds grow, and so does t
 **Neighbours of Germany (OPEN, needs downloads – not fetched in 0.2.2):** Geofabrik's `europe/netherlands-latest.osm.pbf`,
 `belgium-latest`, `luxembourg-latest`, `france-latest` (or the regions `france/alsace-latest`, `lorraine-latest`),
 `switzerland-latest`, `austria-latest`, `czech-republic-latest`, `poland-latest` and `denmark-latest` (all under
-`download.geofabrik.de/europe/`); memory and time with them are not measured.
+`download.geofabrik.de/europe/`); memory and time with them are not measured. Sizes, commands and a band cut around
+Germany: [building the data](build-data.md#neighbouring-countries---context) (0.2.4).
 
 ### Utility lines and overlays (`--utilities`, `--overlay`, 0.2.1)
 
