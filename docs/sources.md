@@ -31,7 +31,7 @@ fields (postcode, postal place) of Deutsche Post – postcodes then come from Op
 | Sachsen | yes | dl-de/by-2.0, `Quelle: GeoSN, dl-de/by-2-0` | `geocloud.landesvermessung.sachsen.de/…/hk_sn_ascii.zip` (20 MB; anonymous access OPEN) | HK-DE text, CRS OPEN | OPEN |
 | Sachsen-Anhalt | yes ("Gebäudereferenzen"), without postal data | dl-de/by-2.0, `© GeoBasis-DE / LVermGeo ST` | `lvermgeo.sachsen-anhalt.de/datei/anzeigen/id/258997,501/gebaeudereferenzen.zip` (17 MB) | HK-DE, fields 21–25 empty, UTM 32/33 | no |
 | Schleswig-Holstein | yes, postcodes not matched with the Post | CC BY 4.0, `©GeoBasis-DE/LVermGeo SH/CC BY 4.0` | download client `geodaten.schleswig-holstein.de/gaialight-sh/_apps/dladownload/dl-hk_alkis.html` (job, no static URL) or INSPIRE WFS | UTF-8 text, EPSG:25832 | from the cadastre |
-| Thüringen | yes; downloads off since 2026-11-20 | CC BY 4.0, `© GDI-Th` (metadata 2026-11-03) | Geoportal Thüringen, "Download offene Geodaten" (behind a CAPTCHA) | ASCII, EPSG:25832 | no |
+| Thüringen | yes (off 2026-11-20 to 2026-12-14) | CC BY 4.0, `© GDI-Th` (download page, 2026-12-14) | `opengeodata.thueringen.de/hausko_umr/HK-TH.zip` (11 MB; no CAPTCHA on the file) | HK-DE text, semicolons, EPSG:25832 | no (fields empty) |
 
 What follows for birdokulo:
 
@@ -41,7 +41,7 @@ What follows for birdokulo:
   address under a made-up eight-digit number (quality C); they are skipped.
 - `--hk` also reads Bremen's Shapefile (`.shp`/`.dbf`, HK-DE fields as attributes) and Hamburg's GML (`.gml`), told
   apart by the ending; Saarland and Niedersachsen are fetched into HK-DE by `scripts/fetch-official.py` (2026-12-11).
-- Thüringen (downloads off) and Bayern (sold) are covered by OpenStreetMap alone (Germany extract, read 2026-12-11:
+- Thüringen's file is read too (**2026-12-14**). Bayern (sold) is covered by OpenStreetMap alone (Germany extract, read 2026-12-11:
   20.7 million addresses); there birdokulo answers as Photon and Nominatim do.
 - Bayern has no open house coordinates: OpenStreetMap only there, unless the data is bought (price for the state and
   whether its licence allows serving it: OPEN). The earlier figure of €27,000 for the state was not found on any LDBV
@@ -79,7 +79,7 @@ unless a state page says it itself (marked "page"); whether each state's own dow
 | Sachsen | yes | dl-de/by-2.0, `Quelle: GeoSN, dl-de/by-2-0` | `geodaten.sachsen.de` (map app, per district or municipality) | CityGML, 2 km, CRS OPEN | no |
 | Sachsen-Anhalt | yes | dl-de/by-2.0 (attribution text OPEN) | `geodatenportal.sachsen-anhalt.de` – whole state in 4 ZIPs, about 4.5 GB | CityGML, UTM 32 | yes (page), municipality key (page) |
 | Schleswig-Holstein | yes | CC BY 4.0, `©GeoBasis-DE/LVermGeo SH/CC BY 4.0` | `geodaten.schleswig-holstein.de/…/dl-lod2.html`; GeoJSON list of 13,805 tiles | CityGML, EPSG:25832, 1 km | yes |
-| Thüringen | yes, **downloads off since 2026-11-20** | CC BY 4.0 (since 2026-09-14), `© GDI-Th` | `geoportal.thueringen.de` → Download Offene Geodaten | OPEN | yes |
+| Thüringen | yes (off 2026-11-20 to 2026-12-14) | CC BY 4.0 (since 2026-09-14), `© GDI-Th` | `opengeodata.thueringen.de/3dgebaeude/LoD2/LoD2_32_<E>_<N>_2_TH.zip`, 4,390 tiles of 2 km (listed by the download client's `_ajax/overview.php`) | CityGML 1.0, `ETRS89_UTM32*DE_DHHN2016_NH` | OPEN |
 
 - The nationwide *LoD2-DE* of the BKG (58.6 million buildings, about 96 GB, 04-2026) is **not open**: only for
   federal and state authorities; the ZSHH sells it. State by state, 15 of 16 are open, Saarland only as INSPIRE.

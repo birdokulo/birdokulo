@@ -25,6 +25,8 @@ pub fn attribution(source: &str) -> Option<&'static str> {
         "ni" => "LGLN (2026) CC BY 4.0 (Daten geändert)",
         // OPEN: the Saarland's pages name CC BY 4.0 or dl-de/by-2.0; its API says "none".
         "sl" => "© GeoBasis DE/LVGL-SL (2026)",
+        // "Quellenvermerk gemäß Absatz 2 Nummer 1" on the download page (2026-12-14).
+        "th" => "© GDI-Th, CC BY 4.0 (Daten geändert)",
         "osm" => "© OpenStreetMap contributors, ODbL 1.0",
         _ => return None,
     })

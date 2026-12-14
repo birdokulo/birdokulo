@@ -1050,8 +1050,8 @@ the z14 tiles (reading each tile back with `Tile::decode`, or creating it).
   all strips one more pass over ways and nodes resolves these (`past their strip` in the log); `incomplete` counts
   truly missing nodes only.
 - **LoD2** (`--lod2 <state>=<path>`, repeatable; `--lod2-by <path>` = `--lod2 by=<path>`): CityGML 1.0 as all
-  states but Saarland and Thüringen publish it (checked on one sample per state, 2026-12-11: bw, by, be, bb, hb,
-  hh, he, mv, ni, nw, rp, sn, st, sh; all `gml:posList` in `gml:LinearRing`, no `gml:pos`). A path is a file or a
+  states but Saarland publish it (checked on one sample per state, 2026-12-11: bw, by, be, bb, hb,
+  hh, he, mv, ni, nw, rp, sn, st, sh; th on 2026-12-14, 5,926 buildings in one tile, none skipped; all `gml:posList` in `gml:LinearRing`, no `gml:pos`). A path is a file or a
   directory searched for `.gml`, `.xml` and `.zip` files; files without buildings (empty tiles) are skipped.
   ZIPs are read in place (`zip.rs`: stored or deflated entries, CRC-32 checked, at most 4 GiB per entry, ZIP64
   sizes and end records – Hessen marks even 2 GB entries so –, no encryption; names only compared, never used as
@@ -1073,7 +1073,7 @@ the z14 tiles (reading each tile back with `Tile::decode`, or creating it).
   `ETRS89_UTM32*DE_DHHN2016_NH`, `EPSG::25833`, Sachsen's OGC compound URN) – never from the coordinates, whose
   digits can look like an EPSG code. Each state has its own source bit and attribution in `SOURCES` (wording per
   state still to be checked against the states' terms, years missing – OPEN). Saarland publishes INSPIRE
-  `bu-core3d` (GML 3.2, EPSG:7423) and sells the CityGML; Thüringen's downloads are off (notice of 2026-11-20).
+  `bu-core3d` (GML 3.2, EPSG:7423) and sells the CityGML; Thüringen's downloads were off from 2026-11-20 to 2026-12-14.
   `birdokulo-map-prep lod2-check --lod2 …` only reads and counts. UTM → lon/lat with the Krüger series on GRS80 (zone 32 or 33 from `srsName`); checked against PROJ (`cs2cs`,
   7 points in zones 32 and 33, within 1e-8°, test `utm_inverse`).
   Each surface gets its Newell normal and is triangulated with earcut in the plane of its two largest axes; roofs
@@ -2211,7 +2211,7 @@ centre, and documents outside every box are not read.
 
 ## OPEN / next
 
-- **LoD2 everywhere, next steps:** Thüringen (downloads off, checked 2026-12-11) and Saarland (INSPIRE GML 3.2 via
+- **LoD2 everywhere, next steps:** Thüringen (downloads back 2026-12-14, fetched; not yet built into a map) and Saarland (INSPIRE GML 3.2 via
   WFS only – a reader of its own); towers that OSM models without parts still show the LoD2
   shaft. (Black roofs in Essen from `roof:colour` are gone with format 7: roofs take the building's colour.)
 - **Landmarks (concept, not started):** hand-made models of a few dozen landmarks (Fernsehturm, Brandenburger

@@ -5,7 +5,7 @@ directory and prints the file to give `birdokulo build --hk`:
     python3 -I scripts/fetch-official.py hh data/hh            # prints data/hh/Adressen.gml
     python3 -I scripts/fetch-official.py hh data/hh --zip x.zip  # the same from a download you already have
 
-States: be bw hb he hh mv ni nw rp sl sn st. Most are one ZIP; Hamburg and Hessen are looked up first (their file
+States: be bw hb he hh mv ni nw rp sl sn st th. Most are one ZIP; Hamburg and Hessen are looked up first (their file
 names carry a date). Saarland and Niedersachsen serve their addresses only through a web service: they are fetched
 page by page and written in the layout of HK-DE (26 fields, semicolons), so `birdokulo build --hk` reads them like any
 other delivery.
@@ -189,6 +189,7 @@ ZIPS = {
            r"^hk_sn_adressen_\d+\.txt$"),
     "st": ("https://www.lvermgeo.sachsen-anhalt.de/datei/anzeigen/id/258997,501/gebaeudereferenzen.zip",
            r"^Gebaeudereferenzen_adressen-st.*\.txt$"),
+    "th": ("https://opengeodata.thueringen.de/hausko_umr/HK-TH.zip", r"^adressen-th\.txt$"),
 }
 # Of the members unpacked, the one to read.
 READ = {"hb": r"\.shp$"}

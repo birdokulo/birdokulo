@@ -54,7 +54,7 @@ until then the state is covered by OpenStreetMap alone.
 | Hessen | dl-de/zero-2.0 | shipped (the link carries the day's date; CI asks the portal for it) | read |
 | Brandenburg | dl-de/by-2.0 | yourself: free account | read |
 | Schleswig-Holstein | CC BY 4.0 | yourself: download job (CI: OPEN) | read |
-| Thüringen | CC BY 4.0, `© GDI-Th` | yourself: CAPTCHA; **downloads off since 2026-11-20** | probably read – OPEN |
+| Thüringen | CC BY 4.0, `© GDI-Th` | shipped (downloads back since 2026-12-14, no CAPTCHA on the file) | read |
 | Bayern | house coordinates sold; 3D buildings (LoD2) with addresses open, CC BY 4.0 | yourself: order and pay, or LoD2 | HK: probably read; LoD2: planned |
 
 Which sources birdokulo passes on is a decision of falkOSS; until it is made, *shipped* is the plan, not a promise
@@ -68,10 +68,9 @@ serves: `GET /api/v1/data` lists per state its addresses, how many have an offic
 
 | State | Official house coordinates in birdokulo's index files | Why |
 |---|---|---|
-| Baden-Württemberg, Berlin, Bremen, Hamburg, Hessen, Mecklenburg-Vorpommern, Niedersachsen, Nordrhein-Westfalen, Rheinland-Pfalz, Saarland, Sachsen, Sachsen-Anhalt | yes, beside OpenStreetMap | open licence, downloadable without an account; CI fetches them (*What CI fetches*, below) |
+| Baden-Württemberg, Berlin, Bremen, Hamburg, Hessen, Mecklenburg-Vorpommern, Niedersachsen, Nordrhein-Westfalen, Rheinland-Pfalz, Saarland, Sachsen, Sachsen-Anhalt, Thüringen | yes, beside OpenStreetMap | open licence, downloadable without an account; CI fetches them (*What CI fetches*, below) |
 | Brandenburg | only if you get them yourself; otherwise OpenStreetMap only | a free account at the LGB is needed; how CI could get them: **OPEN** |
 | Schleswig-Holstein | only if you get them yourself; otherwise OpenStreetMap only | a download job on the state's portal; CI does not run it yet: **OPEN** |
-| Thüringen | no – OpenStreetMap only | the state switched its downloads off on 2026-11-20; before, a CAPTCHA kept CI out |
 | Bayern | no – OpenStreetMap only | the state sells its house coordinates (0.15 € a house, at least 100 €); its open 3D buildings carry addresses, a reader for them is planned |
 
 Two things are still to be decided, so *yes* above is the plan, not a promise: whether combining OpenStreetMap (ODbL)
@@ -80,7 +79,7 @@ passes on at all. Until then the project publishes no index files (decided 2026-
 hand only, into a draft release, and the table says what an index file **you build** holds
 ([building the data](build-data.md)).
 
-**What `quality` means where OpenStreetMap is all** (Bayern, Thüringen, and Brandenburg or Schleswig-Holstein without
+**What `quality` means where OpenStreetMap is all** (Bayern, and Brandenburg or Schleswig-Holstein without
 their own files):
 
 - `exact` – OpenStreetMap has an object with that house number: a node, or a building whose coordinate is the mean
@@ -95,9 +94,10 @@ their own files):
 
 How complete OpenStreetMap is can be seen where both exist (Germany, 2026-12-12, `/api/v1/data`): of all addresses
 of a state, OpenStreetMap had 70.5 % in Schleswig-Holstein, 72.2 % in Sachsen-Anhalt, 82–84 % in Bremen,
-Baden-Württemberg and Niedersachsen, 90–96 % in the others. For Bayern (2,445,082 addresses from OpenStreetMap) and
-Thüringen (449,055) there is no official count to compare with (**OPEN**); expect a similar range – one address in ten
-to one in four answered as `interpolated` or `street` instead of `exact`.
+Baden-Württemberg and Niedersachsen, 90–96 % in the others. For Bayern (2,445,082 addresses from OpenStreetMap) there
+is no official count to compare with (**OPEN**); expect a similar range – one address in ten to one in four answered as
+`interpolated` or `street` instead of `exact`. Thüringen: OpenStreetMap had 449,055, the official file (2026-12-14)
+623,757 – about 72 % by count; the share as `/api/v1/data` measures it is **OPEN** (not yet built together).
 
 **How far OpenStreetMap's address points lie from the official ones** (2026-12-13, `scripts/measure.py offset`): for
 every official address that OpenStreetMap has too – the same municipality key, street key and house number, once in
@@ -127,7 +127,7 @@ state puts the house. Berlin's are much closer (median 0.9 m); whether OpenStree
 data there is **OPEN**. About one in 700 is more than 100 m off – a wrong number or street in one of the two, or a
 large site, are the likely causes, not checked one by one (**OPEN**). "Matched" is not how complete OpenStreetMap is
 (above): a street written differently in the two, or a district instead of the municipality, is no match here. Bayern
-and Thüringen have no official data to compare with; that their OpenStreetMap points are as close is likely, not
+has no official data to compare with, Thüringen's is not compared yet (2026-12-14); that their OpenStreetMap points are as close is likely, not
 measured (**OPEN**).
 
 ### What CI fetches
@@ -222,12 +222,13 @@ under CC BY 4.0, no account needed:
 
 ### Thüringen
 
-The Geoportal Thüringen offers *Hauskoordinaten* (ASCII, UTM 32, without postcodes; CC BY 4.0, attribution
-`© GDI-Th`) under `geoportal.thueringen.de/gdi-th/download-offene-geodaten`, behind a CAPTCHA – so only a person can
-download them, never the birdokulo CI. **Since 2026-11-20 the downloads are switched off** (security warnings of the
-BSI, as the page says); steps follow when they are back. Until then Thüringen is covered by OpenStreetMap. An older
-INSPIRE file without a CAPTCHA exists (`geoproxy.geoportal-th.de/download-service/inspire/annex1/ad/ad_25832.zip`,
-GML, as of 2023–2025); reading it is OPEN.
+The Geoportal Thüringen offers *Hauskoordinaten* under `geoportal.thueringen.de/gdi-th/download-offene-geodaten`:
+one ZIP, `https://opengeodata.thueringen.de/hausko_umr/HK-TH.zip` (11 MB, as of 2026-03-26), with `adressen-th.txt` –
+HK-DE with semicolons and a byte-order mark, UTM 32, 624,960 house coordinates, the postal fields empty. CC BY 4.0,
+attribution `© GDI-Th`. The downloads were off from 2026-11-20 (security warnings of the BSI) and are back since
+2026-12-14; the file itself needs no CAPTCHA, so CI fetches it (`scripts/fetch-official.py th`). Read 2026-12-14:
+624,958 addresses (one house number without a usable number skipped in the index, `1023/GA`), Frauenplan 1 in Weimar
+and Anger 1 in Erfurt where they belong.
 
 ### Bayern
 

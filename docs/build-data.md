@@ -158,9 +158,9 @@ places, 234,750 skipped – a 1.7 GB intermediate; `index` 151 s, 5.7 GB, a 1.1 
 addresses in 1,139,196 streets. `serve` with it started in 0.5 s and held 0.3 GB after its first queries (the houses stay in the file, `--memory disk`). All in one file instead – every state's file and OpenStreetMap in one `build` and one
 `index` – took about 9 GB and 10 minutes (2026-12-11); one file per source keeps each step small.
 
-`scripts/fetch-official.py <state> <directory>` fetches the open states (`be bw hb he hh mv ni nw rp sl sn st`) and
+`scripts/fetch-official.py <state> <directory>` fetches the open states (`be bw hb he hh mv ni nw rp sl sn st th`) and
 prints the file to give `--hk`; `--zip <file>` unpacks a download you already have instead. Brandenburg, Schleswig-
-Holstein, Thüringen and Bayern need a person ([below](#official-house-coordinates-by-state)). Where a state's own file
+Holstein and Bayern need a person ([below](#official-house-coordinates-by-state)). Where a state's own file
 is missing, OpenStreetMap answers alone ([what that means](data.md#what-is-delivered-per-state)).
 
 ## (b) The map
@@ -329,7 +329,7 @@ covers and names the state in the tiles' attribution.
 | Sachsen-Anhalt | `geodatenportal.sachsen-anhalt.de` – the state in 4 ZIPs | dl-de/by-2.0, `© GeoBasis-DE / LVermGeo ST` | 4 ZIPs, 4.5 GB |
 | Schleswig-Holstein | GeoJSON list `geodaten.schleswig-holstein.de/gaialight-sh/_apps/dladownload/single.php?file=LOD2_SH_Massendownload.geojson&id=4` (the server builds each file, 30–50 s) | CC BY 4.0, `©GeoBasis-DE/LVermGeo SH/CC BY 4.0` | 13,805 XML, 35.3 GB |
 | Saarland | INSPIRE WFS only (GML 3.2 – not read); the CityGML is sold | dl-de/by-2.0 | – |
-| Thüringen | Geoportal Thüringen, downloads off since 2026-11-20 (OPEN whether back) | CC BY 4.0, `© GDI-Th` | – |
+| Thüringen | `opengeodata.thueringen.de/3dgebaeude/LoD2/LoD2_32_<E>_<N>_2_TH.zip`; the list from the download client (`gaialight-th/_apps/dladownload/_ajax/overview.php?bbox[]=…&crs=EPSG:25832&type[]=geb3d`, at most 200 tiles a box) | CC BY 4.0, `© GDI-Th` | 4,390 ZIPs (2026-12-14; total size OPEN) |
 
 These are hundreds of thousands of files: fetch them with a script that resumes and keeps a log, one state after the
 other, gently. The states' attribution texts in birdokulo (`birdokulo_map_format::SOURCES`) are still to be checked
@@ -357,7 +357,7 @@ Checked 2026-12-13 on the pages named (no dataset was downloaded for this check)
 | Sachsen | `https://www.geodaten.sachsen.de/downloadbereich-hauskoordinaten-4172.html` → `hk_sn_ascii.zip` on `geocloud.landesvermessung.sachsen.de` | dl-de/by-2.0, `Quelle: GeoSN, dl-de/by-2-0` | open | quarterly (file of 2026-10-30), 22 MB | read, fetch |
 | Sachsen-Anhalt | `https://www.lvermgeo.sachsen-anhalt.de/de/gdp-open-data.html` → `gebaeudereferenzen.zip` | dl-de/by-2.0 (text OPEN; birdokulo names `© GeoBasis-DE / LVermGeo ST`) | open; *Gebäudereferenzen* (no postal fields). Full HK-DE only on request, for a fee | 09/2026, 17 MB | read, fetch |
 | Schleswig-Holstein | `https://geodaten.schleswig-holstein.de/gaialight-sh/_apps/dladownload/dl-hk_alkis.html` | CC BY 4.0, `©GeoBasis-DE/LVermGeo SH/CC BY 4.0` (with changes: `(Quelle verändert)`; `…/dladownload/lizenz.html`) | free, no account; a **download job** the server prepares | OPEN | read |
-| Thüringen | `https://geoportal.thueringen.de/gdi-th/download-offene-geodaten` | CC BY 4.0, `© GDI-Th` (2026-12-11) | **not available**: downloads off since 2026-11-20; on 2026-12-13 the portal answered with a CAPTCHA page, so whether they are back is OPEN | – | OpenStreetMap only |
+| Thüringen | `https://opengeodata.thueringen.de/hausko_umr/HK-TH.zip` (page `geoportal.thueringen.de/gdi-th/download-offene-geodaten`) | CC BY 4.0, `© GDI-Th` (2026-12-14) | open, no CAPTCHA on the file; off from 2026-11-20 to 2026-12-14 | 2026-03-26, 11 MB | read, fetch |
 
 No state publishes a checksum for these files (checked where a `.md5` or `.sha256` beside the file would be: none);
 keep your own (`sha256sum`) to know whether a new download changed.
@@ -378,9 +378,8 @@ the server builds the archive, then the ZIP comes. Use `adressen-sh.txt` inside 
 own birdokulo; without them Bayern is answered from OpenStreetMap. Its open LoD2 models carry addresses; reading
 them as an address source is planned.
 
-**Thüringen (not available).** Until the downloads are back, Thüringen is answered from OpenStreetMap. An older
-INSPIRE file exists (`geoproxy.geoportal-th.de/download-service/inspire/annex1/ad/ad_25832.zip`, GML, 2023–2025);
-reading it is OPEN.
+**Thüringen.** Back since 2026-12-14, fetched like the other open states (`scripts/fetch-official.py th`); no
+postcodes in the file.
 
 More on each state – formats, fields, what birdokulo makes of them: [getting the data](data.md) and
 [sources](sources.md).
