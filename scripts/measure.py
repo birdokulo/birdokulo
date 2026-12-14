@@ -5,6 +5,8 @@
 #
 #   scripts/measure.py sample <intermediate.csv> <out.json>   the 200 largest places and 1,000 random addresses
 #   scripts/measure.py places <sample.json>                   is the place itself first? – typed in full and as starts
+#   scripts/measure.py typos <sample.json>                    the 200 largest places with one typing error (a letter
+#                                                             left out, a letter changed): is the place itself first?
 #   scripts/measure.py typing <sample.json>                   every start from three characters of 100 addresses
 #   scripts/measure.py load <sample.json> --pid=PID           1,000,000 mixed queries on 4 threads; the server's RSS
 #   scripts/measure.py reverse <sample.json>                  reverse geocoding at 1,000 points near addresses
@@ -112,6 +114,53 @@ def places(path):
                 found[kind][0] += ok
                 found[kind][1] += 1
                 if not ok and kind != "starts":
+                    misses.append((kind, q, label))
+    for kind, (ok, n) in found.items():
+        print(f"{kind}: the place first in {ok} of {n} ({100 * ok / max(n, 1):.1f} %)")
+    for kind, q, label in misses:
+        print(f"  {kind}: {q!r} → {label}")
+
+
+def typo_variants(name):
+    """Two misspellings of a name, each one typing error: the middle letter of its longest word left out, and changed
+    to the next letter of the alphabet. Words of fewer than five letters are left alone (no tolerance there)."""
+    word = max(name.split(), key=len)
+    if len(word) < 5:
+        return []
+    start = name.index(word)
+    at = start + len(word) // 2
+    if not name[at].isalpha():
+        return []
+    changed = "a" if name[at].lower() == "z" else chr(ord(name[at].lower()) + 1)
+    return [name[:at] + name[at + 1:], name[:at] + changed + name[at + 1:]]
+
+
+def typos(path):
+    """For each of the 200 largest places, two misspellings (`typo_variants`), asked as free text, as free text typed
+    so far (complete=true) and as the structured place: how often is the place itself the first answer?"""
+    client = Client()
+    found = {"search": [0, 0], "search, complete": [0, 0], "structured": [0, 0]}
+    misses = []
+    for p in load_sample(path)["places"]:
+        name, area = p["place"], p["area"]
+
+        def first_is_it(route, **params):
+            _, hits, _ = client.get(route, limit=5, **params)
+            if not hits:
+                return False, "nothing"
+            h = hits[0]
+            ok = h["quality"] == "place" and h["place"] == name and not h.get("district") \
+                and (not area or h.get("municipality_key") in (None, area))
+            return ok, h["label"]
+
+        for q in typo_variants(name):
+            for kind, route, params in (("search", "search", {"q": q}),
+                                        ("search, complete", "search", {"q": q, "complete": "true"}),
+                                        ("structured", "search/structured", {"place": q})):
+                ok, label = first_is_it(route, **params)
+                found[kind][0] += ok
+                found[kind][1] += 1
+                if not ok:
                     misses.append((kind, q, label))
     for kind, (ok, n) in found.items():
         print(f"{kind}: the place first in {ok} of {n} ({100 * ok / max(n, 1):.1f} %)")
@@ -290,8 +339,8 @@ def offset(official, osm):
 
 if __name__ == "__main__":
     commands = {"sample": lambda: sample(args[1], args[2]), "places": lambda: places(args[1]),
-                "typing": lambda: typing(args[1]), "search": lambda: search(args[1]), "load": lambda: load(args[1]),
-                "reverse": lambda: reverse(args[1]), "offset": lambda: offset(args[1], args[2])}
+                "typos": lambda: typos(args[1]), "typing": lambda: typing(args[1]), "search": lambda: search(args[1]),
+                "load": lambda: load(args[1]), "reverse": lambda: reverse(args[1]), "offset": lambda: offset(args[1], args[2])}
     if not args or args[0] not in commands:
-        sys.exit(__doc__ or "usage: scripts/measure.py sample|places|typing|search|load|reverse|offset …")
+        sys.exit(__doc__ or "usage: scripts/measure.py sample|places|typos|typing|search|load|reverse|offset …")
     commands[args[0]]()

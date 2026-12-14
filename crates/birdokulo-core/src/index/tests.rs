@@ -632,6 +632,49 @@ fn with_sights_and_stations() -> Index {
     index
 }
 
+/// G-10 (0.2.4): a place typed with one error is the place, not the named places that carry its name – and the
+/// order of exact answers holds with one error: a street typed exactly, the place, a named place, a street.
+#[test]
+fn a_place_typed_with_an_error_comes_before_named_places_in_it() {
+    let mut index = with_sights_and_stations();
+    let mut add = |street: &str, place: &str, lon: f64, name: &str, category: &str, importance: u8| {
+        let mut r = record(street, "", place, "");
+        (r.lon, r.lat, r.name, r.category, r.importance) = (lon, 52.0, name.into(), category.into(), importance);
+        assert!(index.add(&r), "{r:?}");
+    };
+    add("Babelsberger Straße", "Potsdam", 13.0670, "Potsdam Hauptbahnhof", "railway=station", 90);
+    add("Am Neuen Palais", "Potsdam", 13.0150, "Universität Potsdam", "amenity=university", 80);
+    add("Bahnhofsplatz", "Frankfurt (Oder)", 14.5468, "Frankfurt (Oder)", "railway=station", 90);
+    add("Pariser Platz", "Berlin", 13.3777, "Brandenburger Tor", "tourism=attraction", 90);
+    for (street, place, lon) in [
+        ("Breite Straße", "Potsdam", 13.05),
+        ("Potsdam", "Klein Bennebek", 9.4),
+        ("Karl-Marx-Straße", "Frankfurt (Oder)", 14.55),
+        ("Hauptbahnhof", "Stuttgart", 9.18),
+    ] {
+        let mut r = record(street, "1", place, "");
+        r.lon = lon;
+        assert!(index.add(&r));
+    }
+    let frozen = crate::frozen::Frozen::open(index.to_bytes()).unwrap();
+    for store in [&index as &dyn Geocoder, &frozen] {
+        let first = |query: &str| {
+            let hit = store.search(query, 5).into_iter().next().unwrap();
+            (hit.quality, hit.label)
+        };
+        // A word of a longer name typed with an error: the place first (0.2.3: the station and the university).
+        assert_eq!(first("Potsdm"), (Quality::Place, "Potsdam".into()));
+        // The place split in two by a word of its own name.
+        assert_eq!(first("Frankfrt Oder"), (Quality::Place, "Frankfurt (Oder)".into()));
+        // A whole name typed with an error still finds the named place before a street of that name with errors.
+        assert_eq!(first("Brandenburger Tro"), (Quality::Name, "Brandenburger Tor, Pariser Platz, Berlin".into()));
+        assert_eq!(first("Hauptbahnhf").0, Quality::Name);
+        let hits = store.search("Potsdm", 5);
+        assert!(hits[0].score < 0.75, "below a street typed exactly");
+        assert!(hits.iter().skip(1).all(|h| h.score < hits[0].score), "{hits:?}");
+    }
+}
+
 #[test]
 fn sights_before_stations_and_the_biggest_main_station() {
     let index = with_sights_and_stations();

@@ -1324,6 +1324,11 @@ impl PlaceSum {
 /// The reading index of place answers in [`Matched`]: apart from every reading of a street.
 pub(crate) const PLACE_READING: usize = usize::MAX;
 
+/// What a typing error costs a place answer: one error (0.74) stays below a street typed exactly (0.75) – "Harkensee"
+/// is the street, not Falkensee – and above everything else typed with one error: a named place (at most 0.73), a
+/// street (0.70) (spec § 5.4; 0.15 before 0.2.4, which put every named place with an error before the place, G-10).
+pub(crate) const PLACE_TYPO: f64 = 0.11;
+
 /// At most this many streets of a place give its centre and sources – enough for a mean, quick for Berlin.
 const PLACE_SAMPLE: usize = 1000;
 
@@ -1439,7 +1444,7 @@ fn places(store: &impl Store, query: &str, unfinished: bool) -> Vec<Hit> {
                 lat: lat / n,
                 lon: lon / n,
                 quality: Quality::Place,
-                score: ((base - errors as f64 * 0.15) * 100.0_f64).round().max(0.0) / 100.0,
+                score: ((base - errors as f64 * PLACE_TYPO) * 100.0_f64).round().max(0.0) / 100.0,
                 attribution: crate::attribution::attributions(&sources),
                 sources,
                 municipality_key: None,

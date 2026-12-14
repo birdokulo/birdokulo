@@ -133,7 +133,7 @@ Every result carries one of:
 
 Results are ranked by quality – `street` and `place` as one step, ordered by score among each other: an exact place
 name scores 0.85, above a street without a house number (0.75), so "Potsdam" is the city before a street called
-Potsdam in a village; with one typing error a place scores 0.70 (added 2026-12-11; OPEN: an OSM place node or the
+Potsdam in a village; with one typing error a place scores 0.74 (added 2026-12-11, 0.70 until 0.2.3; OPEN: an OSM place node or the
 municipality's official centre instead of the mean of its addresses) –, then by how much of the query was used, then by typing errors, then by the size of the
 place (addresses in it) – without a place, the street in the city comes before its namesake in a village. With a
 **focus** (`lat`/`lon`, 0.2) the closer of two equally good answers comes before the bigger place: for namesake
@@ -141,6 +141,22 @@ streets, the one near the user. A **box** (`bbox`) keeps only answers whose coor
 within one place (Berlin has several Wilhelmstraßen) stay in label order: how many houses a street has says nothing
 about which one is meant (OPEN: an importance, e.g. from the road class). A score between 0 and 1 is shown, but the
 quality is what a client should check.
+
+**A place typed with an error** (0.2.4). With one typing error the exact order holds: a street typed exactly (0.75),
+the place (0.74), a named place (at most 0.73), a street (0.70). A named place pays for an error in its whole name –
+"Brandenburger Tro", or "Hauptbahnhf" for Berlin Hauptbahnhof – 0.05, as a street does; for an error in only a word
+of a longer name 0.15, as a place does: "Potsdm" is Potsdam, not Potsdam Hauptbahnhof. A name that is itself a word of
+its place's name ("Oder" of Frankfurt (Oder)) only splits the place in two, and an error in that place costs it 0.15.
+Until 0.2.3 a place with an error scored 0.70 and every named place carrying its name (0.76) came first. Measured
+2026-12-14 on Germany (index of 0.2.3, the 200 largest places, two misspellings each – the middle letter of the
+longest word left out and changed –, 378 queries, `scripts/measure.py typos`): the place itself first in free text
+345 times (0.2.3: 4), with `complete=true` 301 (0.2.3: 289), as the structured place 366 (unchanged). Most of the
+rest are real names: "Kasel", "Rhene", "Heideberg" are places of their own, "Chemitz" is a shop's own spelling. With
+`complete=true` a misspelled last word ranks with the completions (below) and named places in the place often still
+come first (OPEN). Against 0.2.3, 7 of 4,098 queries (the 200 places in full and every start, 300 addresses with and
+without a typing error, starts of 60 addresses typed) gave a different first answer: "Brehmsweg" now gives the
+street rather than a school in Brehmweg, and two-letter starts such as "Am " a place one letter away instead of a
+motorway.
 
 **Whole names before completions** (0.2.1). Within one quality, an answer found by a whole name – exactly or with
 typing errors – comes before one reached by completing an unfinished word (§ 5.5), whatever the score or size; and a
@@ -241,7 +257,8 @@ a bus station, restaurants and kiosks; "Fernsehturm" a dozen towers and bars. Th
    Wikipedia's links).
 3. **Score and order.** Prominence adds up to 0.04 to the score (a whole name 0.80–0.84, a part 0.78–0.82; never a
    place's 0.85), so a prominent named place found by a part of its name comes before an obscure one of exactly that
-   name; a part found only in brackets loses 0.02 – "Ruhbank (Fernsehturm)" is a stop named after the tower. Between
+   name; a part found only in brackets loses 0.02 – "Ruhbank (Fernsehturm)" is a stop named after the tower. A typing
+   error costs 0.05 in the whole name and 0.15 in a word of a longer one, at most 0.73 with an error (§ 5.4, 0.2.4). Between
    equal scores the more prominent comes first, then the closer to a focus, then the bigger place. So `Hauptbahnhof`
    alone is the main station of the most prominence and, among equals, of the biggest place: Berlin's (category 1,
    Wikidata and Wikipedia: importance 90, prominence 85, as Hamburg's – Berlin is bigger).

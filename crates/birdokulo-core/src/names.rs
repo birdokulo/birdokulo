@@ -93,6 +93,32 @@ const CANDIDATES_ANYWHERE: usize = 200;
 /// (0.75), below a place (0.85) – "Berlin" is the city, not a shop called Berlin.
 const WHOLE: f64 = 0.8;
 const PART: f64 = 0.78;
+/// What a typing error costs a named place (spec § 5.4), so that the order of exact answers holds with one error too:
+/// a street typed exactly (0.75), a place with an error (0.74, `index::PLACE_TYPO`), a named place with an error (at
+/// most [`TYPED_MOST`]), a street with an error (0.70). In its whole name – "Brandenburger Tro", or the name without its
+/// place's name, "Hauptbahnhf" for Berlin Hauptbahnhof – an error costs 0.05, as before; in only a word of a longer
+/// name 0.15:
+/// "Potsdm" is the city of Potsdam typed with an error, not Potsdam Hauptbahnhof (G-10). An error in the place the
+/// named place lies in costs what it costs a street (0.05) – unless the name is itself a word of that place's name
+/// ("Oder" of Frankfurt (Oder)), which only splits the place typed in two. A name completed from the start typed
+/// counts as one error (spec § 5.5) and costs 0.05, as before 0.2.4.
+const WHOLE_ERROR: f64 = 0.05;
+const PART_ERROR: f64 = 0.15;
+const PLACE_ERROR: f64 = 0.05;
+const COMPLETION: f64 = 0.05;
+/// The most a named place typed with an error in its name scores: below a place typed with one (0.74).
+const TYPED_MOST: f64 = 0.73;
+
+/// Whether a name is the words asked for, within `errors` typing errors, on its own or beside its place's name.
+fn whole_within(name: &str, wanted: &str, errors: usize, named: &NamedView) -> bool {
+    distance(wanted, name, errors).is_some()
+        || [named.place_key, named.short_key, named.district_key]
+            .iter()
+            .filter(|k| k.chars().count() >= COMPLETE_MIN)
+            .filter_map(|k| name.strip_prefix(*k).or_else(|| name.strip_suffix(*k)))
+            .any(|rest| !rest.is_empty() && distance(wanted, rest, errors).is_some())
+}
+
 /// What a name found only in its brackets loses: "Ruhbank (Fernsehturm)" is a stop named after the tower, not the tower.
 const IN_BRACKETS: f64 = 0.02;
 
@@ -245,10 +271,24 @@ pub(crate) fn find(store: &impl Store, reading: &Reading, unfinished: Option<&st
         let natural = if reading.natural { 0.0 } else { 0.05 };
         let prominence = prominence(named.category);
         let brackets = if !whole && only_in_brackets(named.name, &wanted) { IN_BRACKETS } else { 0.0 };
-        let score = (if whole { WHOLE } else { PART }) - natural - brackets - (errors + place_errors) as f64 * 0.05
+        let error = if completed {
+            COMPLETION
+        } else if whole || whole_within(&name, &wanted, errors, &named) {
+            WHOLE_ERROR
+        } else {
+            PART_ERROR
+        };
+        let splits_place = [named.place_key, named.short_key].iter().any(|k| !k.is_empty() && k.contains(&wanted));
+        let place_error = if splits_place { PART_ERROR } else { PLACE_ERROR };
+        let score = (if whole { WHOLE } else { PART })
+            - natural
+            - brackets
+            - errors as f64 * error
+            - place_errors as f64 * place_error
             + PROMINENT * f64::from(prominence) / 100.0;
         let mut hit = answer(&named, store);
-        hit.score = (score * 100.0).round().clamp(0.0, 84.0) / 100.0;
+        let most = if errors > 0 && !completed { TYPED_MOST } else { 0.84 };
+        hit.score = (score * 100.0).round().clamp(0.0, most * 100.0) / 100.0;
         hit.prominence = prominence;
         // While its name is being typed, a named place ranks with the completions: an abbreviation like "Hamb." or a
         // shop called "Frankf" must not hide the place the typed letters start (§ 5.5, § 5.6).
