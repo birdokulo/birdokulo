@@ -8,6 +8,65 @@ nav_order: 10
 What changed from release to release – newest first. A release (`.github/workflows/release.yml`) takes its notes from
 its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the code has (`scripts/release-version.py`).
 
+## [0.2.3] – 2026-12-14
+
+A server that stays small, the right stadium, maps without a copy on every Flutter platform, and a guide to building
+the data yourself.
+
+The project publishes no index files or tile sets for now: you build them from the sources, with the new guide
+"Building the data" (`docs/build-data.md`) – exact sources, commands, time and memory. Ready index files will follow once
+their licence is settled.
+
+Geocoder:
+
+- Typing errors are found by a walk that builds and keeps nothing (no cached automata). A server for Germany stays at
+  0.39 GB after 100,000 to 300,000 queries with `--memory disk` (0.2.2: 0.86–1.1 GB) and at 1.27 GB with
+  `--memory full` (0.2.2: 1.6–2.1 GB); answers are unchanged (0 of 3,217 test queries differ), search as you type
+  is faster.
+- Named places: a name together with its own place counts as a whole match ("Olympiastadion" gives the stadium in
+  Berlin before the station); stadiums rank before stations; `railway:station_category` raises importance
+  ("Hauptbahnhof" alone gives Berlin Hauptbahnhof); `landuse=recreation_ground` is read ("Tempelhofer Feld"); a
+  relation and its own outer way are one place. Build the intermediate format and the index again to get these.
+- Photon-shaped endpoints: `/status`, and Photon's wording for a missing `q` and a bad `bbox`.
+- Nominatim-shaped endpoints: `/nominatim/status`, `limit` up to 50, `place_rank` in every format, Nominatim's
+  message for `q` together with structured parameters.
+- CI runs the index store's tests on Windows, including a new index file renamed over an open one.
+
+Map engine (C ABI 1.4):
+
+- Flutter without a copy: on iOS and macOS `MapView` draws into IOSurfaces that Flutter shows as a texture (macOS,
+  1600 × 1200: 5.2–5.7 ms per frame instead of 11.3–11.5 ms); on Android into a `SurfaceProducer`'s surface through
+  the package's new Kotlin plugin. Both fall back to RGBA; `zeroCopy: false` keeps it. C ABI:
+  `birdokulo_map_new_for_iosurfaces`, `_set_iosurfaces`, `_present_iosurface`, and `birdokulo_map_set_surface`,
+  which gives a surface map a new surface (or none) keeping its tiles and settings.
+- Drawing without a GPU: `birdokulo_map_adapter_type` and `_context_adapter_type` say whether the adapter is a
+  software rasteriser, `birdokulo_map_context_new_software` makes a context on one; WASM and TypeScript
+  `adapterType()`, Flutter `MapEngine.adapterType`.
+- On the web several maps share one WebGL 2 context (`WebContext.create_webgl()`, TypeScript `shareDevice` without
+  WebGPU): 20 maps all draw instead of the browser dropping the oldest four, at about half the GPU memory. Maps of a
+  context share one shadow map; a lost WebGL context is reported as a lost device.
+- Styles: `color` and `casing` take stops by zoom; `"italic": true` slants labels.
+- Theme **amtlich** redrawn after the colours of basemap.de's web vector map (`bm_web_col`) – sources in
+  `docs/map.md`.
+- `examples/hosts/`: a XAML SwapChainPanel host for Windows (OPEN: not yet compiled); the Linux GL and Android
+  emulator jobs, which passed, may no longer fail unnoticed.
+
+Map data:
+
+- `birdokulo-map-prep` streams LoD2 documents: Germany's 3D add-on peaks at 1.8 GB instead of 16.8 GB, with the same
+  output. `--buildings-bbox` now limits LoD2 models too.
+- Less memory while reading the extract (Germany 7.3 GB instead of 8.8 GB); the Germany base peaks at 8.0–8.5 GB, or
+  7.7 GB with `--building-bands 32` (0.2.2: 8.8 GB).
+- Raster tiles are drawn as 2 × 2 metatiles, so labels across inner edges are whole.
+- Linux programs of `birdokulo-map-prep` built against glibc (2.35 or newer) with raster images, and a container image
+  `ghcr.io/birdokulo/birdokulo-map-prep` with Mesa lavapipe.
+- Corrupted ZIP entries in LoD2 downloads are reported (size and CRC checked while streaming).
+- The workflows *Data* and *Map data* run by hand only; Geofabrik's new address for Germany.
+
+Breaking:
+
+- The Flutter package needs a native library with C ABI 1.4; on iOS, macOS and Android it is now a plugin.
+
 ## [0.2.2] – 2026-12-13
 
 A quarter of the memory, the right place for a name, and the map split into a base and a 3D add-on.

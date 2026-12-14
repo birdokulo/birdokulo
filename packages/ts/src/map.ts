@@ -356,6 +356,15 @@ export class BirdokuloMap extends EventTarget {
     return this.#map.is_2d();
   }
 
+  /**
+   * The kind of adapter the map draws on, as the C ABI's `birdokulo_map_adapter_type` (1.4): 0 other or unknown,
+   * 1 integrated GPU, 2 discrete GPU, 3 virtual GPU, 4 CPU – a software rasteriser, where a page may prefer the
+   * server's raster tiles (`serve --raster`). Browsers may hide it: then 0.
+   */
+  adapterType(): number {
+    return this.#map.adapterType();
+  }
+
   /** The sources of what the last frame showed, OpenStreetMap first – show them with their licence and link. */
   sources(): Source[] {
     return this.#map.sources() as Source[];

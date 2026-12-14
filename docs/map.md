@@ -302,7 +302,7 @@ New in ABI 1.3 (0.2.2): `birdokulo_map_addon_add`, `_addon_remove`, `_addon_requ
 `_addon_missing` – 3D add-ons over a base map (see "Split maps: base and 3D add-on").
 
 New in ABI 1.4 (0.2.3, raster): `birdokulo_map_adapter_type`, `_context_adapter_type`, `_context_new_software` –
-drawing without a GPU (see "When the GPU cannot draw"). WASM: `WebMap.adapterType()`; Flutter: `MapEngine.adapterType`.
+drawing without a GPU (see "When the GPU cannot draw"). WASM: `WebMap.adapterType()`; TypeScript: `BirdokuloMap.adapterType()`; Flutter: `MapEngine.adapterType`.
 
 ## Using the WASM module directly
 
@@ -2192,7 +2192,7 @@ centre, and documents outside every box are not read.
   example is not run there).
 - **Raster fallback:** the server draws raster tiles (`serve --raster`, metatiles since 0.2.3); the engine reports
   a software adapter and offers a software context (C ABI 1.4) but switches to raster tiles only when the host does.
-  OPEN: the TypeScript SDK's `adapterType` (the WASM module has it), render times on a CPU, labels placed across
+  OPEN: render times on a CPU, labels placed across
   metatile edges by one rule (today each metatile places its own).
 - **Memory of the preparation** (0.2.3: base 8.0–8.5 GB peak footprint with 16 building bands, 7.7 GB with 32; add-on 1.8 GB; see "Memory of the preparation, 0.2.3") and incremental
   updates (OSM diffs).
