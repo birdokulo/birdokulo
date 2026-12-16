@@ -8,7 +8,10 @@ nav_order: 10
 What changed from release to release – newest first. A release (`.github/workflows/release.yml`) takes its notes from
 its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the code has (`scripts/release-version.py`).
 
-## [0.2.6] – unreleased
+## [0.2.6] – 2026-12-16
+
+The base map of Germany in under 6 GB, host layers hidden by hills, labels that fade, the map's state without
+wgpu, and the terminal map asks the terminal for what it needs.
 
 Terminal interface:
 
@@ -63,6 +66,17 @@ Map preparation:
 - **Deterministic:** the same extract gives the same tiles, byte for byte (the line joining varied by a few hundred
   lines between runs before).
 - `--strips` applies to every zoom level (it halved level by level, which made z11 and z12 the peak).
+
+Geocoder:
+
+- **Official data first, whatever the order of the files:** with OpenStreetMap given before the official house
+  coordinates, an official address whose district OpenStreetMap lacked started a second street; Germany with Berlin,
+  NRW and Hessen held 551,061 addresses twice. Every order of `--data` files now gives the same index file, byte for
+  byte – rebuild indexes made with OpenStreetMap first.
+
+Release:
+
+- `release.yml` accepts an npm version already staged by an earlier run of the same tag.
 
 ## [0.2.5] – 2026-12-16
 
