@@ -15,6 +15,9 @@
 #include <windows.ui.xaml.hosting.desktopwindowxamlsource.h>
 #include <windows.ui.xaml.media.dxinterop.h>
 
+// windows.h defines GetCurrentTime as a macro; the XAML projection has a method of that name (warning C4002).
+#undef GetCurrentTime
+
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Hosting.h>

@@ -51,9 +51,20 @@ call :skipped IDCompositionVisual DirectComposition
 exit /b
 
 :swapchainpanel
-rem C++/WinRT projection headers from the installed SDK's metadata (cppwinrt.exe ships with the SDK).
-if not exist "%OUT%\winrt\winrt\Windows.UI.Xaml.h" (
-  cppwinrt -in sdk -out "%OUT%\winrt" || (set STATUS=1& exit /b)
+rem C++/WinRT projection headers from the installed SDK's metadata (cppwinrt.exe ships with the SDK). Not from
+rem `-in sdk`: that reads only the UAP platform's contracts, and the XAML island's classes (WindowsXamlManager,
+rem DesktopWindowXamlSource) are in Windows.UI.Xaml.Hosting.HostingContract, a desktop extension contract - the
+rem first CI run failed with "'WindowsXamlManager': is not a member of 'winrt::Windows::UI::Xaml::Hosting'". The
+rem SDK's UnionMetadata Windows.winmd holds every contract; where it is missing, `sdk+` (the SDK with its extension
+rem SDKs). The marker file says which headers are there, so headers made by `-in sdk` are not reused.
+set "UNION=%WindowsSdkDir%UnionMetadata\%WindowsSDKVersion%Windows.winmd"
+if not exist "%OUT%\winrt\union.txt" (
+  if exist "%UNION%" (
+    cppwinrt -in "%UNION%" -out "%OUT%\winrt" || (set STATUS=1& exit /b)
+  ) else (
+    cppwinrt -in sdk+ -out "%OUT%\winrt" || (set STATUS=1& exit /b)
+  )
+  echo union>"%OUT%\winrt\union.txt"
 )
 cl /nologo /std:c++20 /permissive- /EHsc /W3 /O2 /D_CRT_SECURE_NO_WARNINGS %INC% /I "%OUT%\winrt" ^
   /Fo"%OUT%\\" /Fe"%OUT%\swapchainpanel.exe" "%ROOT%\examples\hosts\windows\swapchainpanel.cpp" "%OUT%\common.obj" ^
