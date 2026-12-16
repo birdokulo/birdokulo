@@ -3,6 +3,7 @@
 //! and wide roads in block characters from a raster of 2 × 4 dots per cell, thin lines in Braille, names as text – in
 //! the colours of the engine's themes. Flat and north up.
 
+pub mod ask;
 pub mod cells;
 pub mod colour;
 mod glyphs;
@@ -39,6 +40,8 @@ pub struct MapView {
     pub names: bool,
     /// The block characters cells are drawn with.
     pub glyphs: Glyphs,
+    /// Choose `glyphs` at start: the finest the terminal draws itself (`Glyphs::drawn_by`).
+    pub glyphs_auto: bool,
     /// Blocks or text (`v` switches).
     pub look: Look,
     colour: ColourMode,
@@ -79,6 +82,7 @@ impl MapView {
             zoom,
             names: true,
             glyphs: Glyphs::default(),
+            glyphs_auto: false,
             look: Look::default(),
             colour,
             aspect: aspect.clamp(1.0, 4.0),

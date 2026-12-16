@@ -15,12 +15,13 @@ its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the cod
   their own, first the terminal interface ([TUI](tui.md)). Nothing changes for the C ABI, WASM and the SDKs.
 - **A map in the terminal:** `birdokulo tui --map <tiles>` shows a map beside the results, drawn from the tiles on the
   CPU: everything into a raster of 2 × 4 dots per cell first – areas, buildings, roads as wide as the theme makes
-  them with their casings – and each cell becomes the block character for its two colours: quadrants (default),
-  sextants or octants (`--glyphs`, `g`; sextants and octants only where the terminal draws them one cell wide,
-  which it is asked at start); or, with `--look text` (`v`), as a drawn map in characters: patterns on the areas
+  them with their casings – and each cell becomes the block character for its two colours: quadrants,
+  sextants or octants (`--glyphs`, `g`; by default the finest the terminal draws itself, by its name and version,
+  and only where it draws them one cell wide, which it is asked at start); or, with `--look text` (`v`), as a drawn map in characters: patterns on the areas
   (`~` water, `♣` forest, `▒` buildings) and box-drawing roads, double, heavy, light and dashed by class; or, with `--look pixels`,
   as an image in the terminal's own pixels with smoothed edges, by the Kitty graphics protocol (also through tmux, by
-  Unicode placeholders), iTerm2's inline images or Sixel – found at start, or named with `--pixels`; names as text. In true colour, 256 or 16 colours or none (`--color`), with
+  Unicode placeholders), iTerm2's inline images or Sixel (also in tmux) – found at start, or named with `--pixels`,
+  the cell size from the terminal (`TIOCGWINSZ`, else `CSI 16 t`); names as text. In true colour, 256 or 16 colours or none (`--color`), with
   the themes cigno, korvo and amtlich (`--theme`, `t`). Results are marked on it and a selected one centred; Tab
   focuses it (arrows or `hjkl` move, `+`/`-` and the wheel zoom, drag moves), a click searches the addresses near
   that point, F4 hides it; in a window narrower than 100 columns it sits below the results (from 32 rows) or is hidden. The attribution of the tile set is shown below it. See

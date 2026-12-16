@@ -85,14 +85,14 @@ impl View {
 }
 
 /// The block characters a cell is drawn with: how finely an area's edge is shown.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Glyphs {
     /// 2 × 2 (`▘ ▚ ▟ …`): in every font.
     #[default]
     Quadrants,
     /// 2 × 3 (Unicode 13): in most terminals that draw block characters themselves, and many fonts.
     Sextants,
-    /// 2 × 4 (Unicode 16): the full resolution; in few terminals yet (**OPEN** which).
+    /// 2 × 4 (Unicode 16): the full resolution; drawn by few terminals yet (`drawn_by`).
     Octants,
 }
 
@@ -103,6 +103,44 @@ impl Glyphs {
             "sextants" | "sextant" | "6" => Some(Glyphs::Sextants),
             "octants" | "octant" | "8" => Some(Glyphs::Octants),
             _ => None,
+        }
+    }
+
+    /// The finest a terminal draws itself, independent of its font, by its answer to XTVERSION (`ask::version`) –
+    /// from each terminal's source and changelog, checked 2026-12-16: octants kitty from 0.40, Ghostty from 1.1.1,
+    /// foot from 1.20, VTE from 0.78, Rio; sextants kitty from 0.19, Ghostty, WezTerm, foot from 1.7, iTerm2,
+    /// Konsole, VTE from 0.60, contour. Others (xterm, xterm.js, tmux, which answers for itself; Alacritty and Windows
+    /// Terminal, which do not answer) quadrants, which every font has.
+    pub fn drawn_by(version: &str) -> Glyphs {
+        // The first run of digits and dots after `from`, as numbers: "kitty(0.40.1)" → [0, 40, 1].
+        let numbers = |from: usize| -> Vec<u32> {
+            let rest = &version[from..];
+            let start = rest.find(|c: char| c.is_ascii_digit()).unwrap_or(rest.len());
+            rest[start..]
+                .split(|c: char| !c.is_ascii_digit() && c != '.')
+                .next()
+                .unwrap_or("")
+                .split('.')
+                .map_while(|n| n.parse().ok())
+                .collect()
+        };
+        let lower = version.to_ascii_lowercase();
+        let name_len = lower.find(['(', ' ']).unwrap_or(lower.len());
+        let (name, v) = (&lower[..name_len], numbers(name_len));
+        let at_least = |want: &[u32]| v.as_slice() >= want;
+        match name {
+            "kitty" if at_least(&[0, 40]) => Glyphs::Octants,
+            "kitty" if at_least(&[0, 19]) => Glyphs::Sextants,
+            "ghostty" if at_least(&[1, 1, 1]) => Glyphs::Octants,
+            "ghostty" => Glyphs::Sextants,
+            "foot" if at_least(&[1, 20]) => Glyphs::Octants,
+            "foot" if at_least(&[1, 7]) => Glyphs::Sextants,
+            // VTE(n): n = (major · 100 + minor) · 100 + micro.
+            "vte" if at_least(&[7800]) => Glyphs::Octants,
+            "vte" if at_least(&[6000]) => Glyphs::Sextants,
+            "rio" => Glyphs::Octants,
+            "wezterm" | "iterm2" | "konsole" | "contour" => Glyphs::Sextants,
+            _ => Glyphs::Quadrants,
         }
     }
 
@@ -1222,6 +1260,30 @@ mod tests {
         assert!(grid.iter().all(|c| !('\u{2800}'..='\u{28FF}').contains(&c.ch)));
         // Away from the road: the map's background.
         assert_eq!(row[2].bg, rgb(theme.background()));
+    }
+
+    #[test]
+    fn glyphs_by_the_terminals_name_and_version() {
+        for (version, glyphs) in [
+            ("kitty(0.40.1)", Glyphs::Octants),
+            ("kitty(0.36.4)", Glyphs::Sextants),
+            ("kitty(0.18.0)", Glyphs::Quadrants),
+            ("ghostty 1.1.1", Glyphs::Octants),
+            ("ghostty 1.1.0", Glyphs::Sextants),
+            ("WezTerm 20240203-110809-5046fc22", Glyphs::Sextants),
+            ("foot(1.20.2)", Glyphs::Octants),
+            ("foot(1.16.0-5-g0e2ed4c9)", Glyphs::Sextants),
+            ("VTE(8002)", Glyphs::Octants),
+            ("VTE(7600)", Glyphs::Sextants),
+            ("iTerm2 3.5.10", Glyphs::Sextants),
+            ("Rio 0.2.10", Glyphs::Octants),
+            ("XTerm(398)", Glyphs::Quadrants),
+            ("tmux 3.5a", Glyphs::Quadrants),
+            ("xterm.js(5.5.0)", Glyphs::Quadrants),
+            ("", Glyphs::Quadrants),
+        ] {
+            assert_eq!(Glyphs::drawn_by(version), glyphs, "{version}");
+        }
     }
 
     #[test]

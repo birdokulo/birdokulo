@@ -54,7 +54,7 @@ which needs the GPU; moving them into the part without it, so that the terminal 
 | `--map <file or directory>` | a tile archive (`.bmap`) or a tile directory (`z/x/y.bmt` and `meta.json`) |
 | `--theme <id>` | the theme to start with: `cigno` (default), `korvo`, `amtlich` |
 | `--color true\|256\|16\|none` | the colours (below); guessed when not given |
-| `--glyphs quadrants\|sextants\|octants` | the block characters (below; default quadrants) |
+| `--glyphs auto\|quadrants\|sextants\|octants` | the block characters (below; default auto) |
 | `--look blocks\|text\|pixels` | colour fields in block characters, patterns and box-drawing lines, or an image (below) |
 | `--pixels auto\|kitty\|iterm2\|sixel` | how the image reaches the terminal (default: asked at start) |
 | `--cell-aspect <n>` | how much higher a cell is than wide (default 2) |
@@ -95,16 +95,21 @@ cell** and only then turned into characters. A dot counts as 4 logical pixels (a
 
 | `--glyphs` | Characters | Resolution | Where they show |
 |---|---|---|---|
-| `quadrants` (default) | `▘ ▝ ▀ ▖ ▌ ▞ ▛ …` | 2 × 2 | every font |
-| `sextants` | `U+1FB00…U+1FB3B` (Unicode 13) | 2 × 3 | terminals that draw block characters themselves, fonts with *Symbols for Legacy Computing* (**OPEN**: which) |
-| `octants` | `U+1CD00…U+1CDE5` (Unicode 16) and the blocks Unicode has for the other patterns | 2 × 4, the full raster | few terminals yet (**OPEN**: which) |
+| `quadrants` | `▘ ▝ ▀ ▖ ▌ ▞ ▛ …` | 2 × 2 | every font |
+| `sextants` | `U+1FB00…U+1FB3B` (Unicode 13) | 2 × 3 | drawn by kitty (0.19), Ghostty, WezTerm, foot (1.7), iTerm2, Konsole, VTE (0.60), Rio, contour, Alacritty (0.13.2), Windows Terminal (1.25); elsewhere fonts with *Symbols for Legacy Computing* |
+| `octants` | `U+1CD00…U+1CDE5` (Unicode 16) and the blocks Unicode has for the other patterns | 2 × 4, the full raster | drawn by kitty (0.40), Ghostty (1.1.1), foot (1.20), VTE (0.78), Rio |
 
    With fewer rows than the raster, a part is set where any of its dots is. `g` switches; the map's title names
    the set. Sextants and octants lie outside Unicode's Basic Multilingual Plane, and a terminal whose font lacks
    them may draw a fallback two cells wide, which breaks every line of the map. So at start the TUI writes one of
    each and asks where the cursor went (`CSI 6n`); what is not one cell wide, or gets no answer, is left out of `g`,
    and a map asked for in it starts in quadrants, saying so. A character one cell wide can still be drawn as an
-   empty box where the font lacks it; that the TUI cannot see. The table of characters is generated from the Unicode names (`scripts/block-glyphs.py`). Without
+   empty box where the font lacks it, which no answer shows; so `auto` (the default) takes only what the terminal
+   draws itself, independent of its font: it asks the terminal's name and version (XTVERSION, `CSI > 0 q`) and
+   takes the finest of the table that terminal draws (the versions in brackets; each terminal's source and
+   changelog, checked 2026-12-16), quadrants where it does not say (tmux answers for itself; Alacritty and Windows
+   Terminal do not answer). Answers crossterm does not read are read from the terminal directly, each question
+   followed by one for the cursor, so reading never waits for an answer that does not come (Unix only). The table of characters is generated from the Unicode names (`scripts/block-glyphs.py`). Without
    colours (`--color none`) block characters show nothing, so areas stay empty and thin lines are Braille dots.
 5. **Labels and symbols** last, as text (below), on the cell's background.
 
@@ -125,7 +130,7 @@ cell** and only then turned into characters. A dot counts as 4 logical pixels (a
 The characters are in the Basic Multilingual Plane; `♣` needs a font that has it (**OPEN** which lack it).
 
 A terminal cell is about twice as high as it is wide. The projection counts with a cell aspect of 1 : 2 by default;
-`--cell-aspect` changes it; reading the cell size from the terminal (`CSI 16 t`) where it answers: **OPEN**. A cell
+`--cell-aspect` changes it (reading it from the terminal: **OPEN**; the image of `--look pixels` does). A cell
 counts as 8 logical pixels wide, so a 256-pixel tile is 32 columns wide.
 
 ### Labels
@@ -192,20 +197,21 @@ terminal, gone with it, 2026-12-16).
 
 At start each protocol in turn places a small image at the top left by a sequence that moves the cursor past it
 where it is shown and is ignored where not, and the cursor is asked for: the first that moved it is used. In tmux
-the cursor is tmux's own, so nothing is asked: `--pixels kitty` there sends through tmux. `--pixels
+Kitty images pass through tmux unseen and its cursor is its own, so there only Sixel is asked for (tmux 3.4 and
+later draws it itself where built with images) and `--pixels kitty` sends Kitty images through tmux. `--pixels
 kitty|iterm2|sixel` names the protocol (and tries only it); the title shows the one in use. The size of a cell comes
-from the terminal's size in pixels (`TIOCGWINSZ`; in tmux, where it may be missing, 10 × 20 pixels – placeholders
-scale the image to their cells). Without either, `v` leaves pixels out and `--look pixels` falls back to blocks with
+from the terminal's size in pixels (`TIOCGWINSZ`), else from asking the terminal (`CSI 16 t`, answered
+`CSI 6 ; height ; width t`); in tmux, where both may be missing, 10 × 20 pixels for placeholders, which scale the
+image to their cells anyway. Without either, `v` leaves pixels out and `--look pixels` falls back to blocks with
 a note.
 
 Measured with `frame … pixels` and `frame … sixel` (1000 × 800 pixels, M-series Mac): drawn in 95 to 145 ms,
 150 to 250 ms with the PNG (450 to 950 kB) or Sixel (850 kB to 1.9 MB) – Berlin z12 and z16, Weimar z14. Smoothed
 edges make the PNG about four times as large as without (110 to 270 kB).
 
-**OPEN:** confirmed by the maintainer in one terminal with Kitty images (2026-12-16); iTerm2, Sixel and tmux tested
-only through the unit tests and a Sixel decoder of our own – not yet in a terminal; whether each draws `z=-1` under
-the text; the cell size where `TIOCGWINSZ` gives no pixels (`CSI 16 t`); finding images through tmux without
-`--pixels`; Sixel in tmux (built with images, 3.4 and later).
+Tested by the maintainer (2026-12-16): Kitty, iTerm2 and Sixel and the smoothed edges. **OPEN:** whether each
+terminal draws `z=-1` under the text; Kitty images through tmux without `--pixels` (tmux does not pass the answer
+on); the questions to the terminal on Windows.
 
 ## Interaction
 
@@ -260,5 +266,5 @@ cargo run --release -p birdokulo-tui --example frame -- de-base.bmap 50.9795 11.
 - Moving the engine's camera, tile cache and label placement out of `Map` (feature `gpu`) so the terminal shares them.
 - Point symbols and their characters; slanted street names; areas in 16 colours; halo behind names.
 - Fewer names at low zoom: at zoom 7 the towns of the GPU map crowd the terminal (its letters are larger).
-- Dashed lines (railways); which terminals show sextants and octants; choosing the block characters by the terminal.
-- Cell size from the terminal; the key for the full attribution; a tile server as source.
+- Dashed lines (railways); the block characters in Alacritty and Windows Terminal, which do not say who they are.
+- The cell aspect from the terminal; the key for the full attribution; a tile server as source.

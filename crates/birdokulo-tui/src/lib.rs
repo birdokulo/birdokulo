@@ -450,6 +450,14 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
             .and_then(|p| map::image::cell_pixels().or((p == map::image::Protocol::KittyTmux).then_some((10, 20))));
         // Not `terminal.clear()`, which asks the terminal for the cursor too; the screen is blank as ratatui assumes.
         execute!(std::io::stdout(), terminal::Clear(terminal::ClearType::All))?;
+        // Auto: the finest the terminal draws itself, so no font lacks them (which no answer would show).
+        if let Some(map) = app.map.as_mut().filter(|m| m.glyphs_auto) {
+            let drawn = map::ask::version().map_or(map::Glyphs::Quadrants, |v| map::Glyphs::drawn_by(&v));
+            map.glyphs = [map::Glyphs::Octants, map::Glyphs::Sextants]
+                .into_iter()
+                .find(|g| *g <= drawn && app.glyphs.contains(g))
+                .unwrap_or(map::Glyphs::Quadrants);
+        }
         if let Some(map) = app.map.as_mut().filter(|m| !app.glyphs.contains(&m.glyphs)) {
             app.message = format!("{} drawn two cells wide here – quadrants instead", map.glyphs.name());
             map.glyphs = map::Glyphs::Quadrants;

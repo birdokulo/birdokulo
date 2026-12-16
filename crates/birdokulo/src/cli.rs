@@ -125,12 +125,12 @@ enum Command {
         /// Colours: true, 256, 16 or none (default: guessed from NO_COLOR, COLORTERM and TERM).
         #[arg(long)]
         color: Option<String>,
-        /// Block characters for the map: quadrants (every font), sextants (Unicode 13) or octants (Unicode 16; the
-        /// finest). g switches.
-        #[arg(long, default_value = "quadrants")]
+        /// Block characters for the map: auto (the finest the terminal draws itself, found at start), quadrants
+        /// (every font), sextants (Unicode 13) or octants (Unicode 16; the finest). g switches.
+        #[arg(long, default_value = "auto")]
         glyphs: String,
         /// How the map is drawn: blocks (colour fields), text (patterns and box-drawing lines) or pixels (an image, where
-        /// the terminal shows Kitty images). v switches.
+        /// the terminal shows images). v switches.
         #[arg(long, default_value = "blocks")]
         look: String,
         /// How images reach the terminal for --look pixels: auto (asked at start), kitty, iterm2 or sixel. In tmux
@@ -222,8 +222,13 @@ pub fn main() -> anyhow::Result<()> {
                         .ok_or_else(|| anyhow::anyhow!("--pixels {p}: auto, kitty, iterm2 or sixel"))?,
                 ),
             };
-            let glyphs = Glyphs::parse(&glyphs)
-                .ok_or_else(|| anyhow::anyhow!("--glyphs {glyphs}: one of quadrants, sextants, octants"))?;
+            let glyphs_auto = glyphs == "auto";
+            let glyphs = if glyphs_auto {
+                Glyphs::Quadrants
+            } else {
+                Glyphs::parse(&glyphs)
+                    .ok_or_else(|| anyhow::anyhow!("--glyphs {glyphs}: one of auto, quadrants, sextants, octants"))?
+            };
             let map = match map {
                 Some(path) => {
                     let colour = match color.as_deref() {
@@ -233,6 +238,7 @@ pub fn main() -> anyhow::Result<()> {
                     };
                     let mut view = MapView::new(TileSource::open(&path)?, &theme, colour, cell_aspect);
                     view.glyphs = glyphs;
+                    view.glyphs_auto = glyphs_auto;
                     view.look = look;
                     view.protocol = protocol;
                     Some(view)

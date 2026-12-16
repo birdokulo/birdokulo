@@ -335,13 +335,15 @@ pub fn sixel(w: usize, h: usize, pixels: &[[u8; 3]]) -> Vec<u8> {
 
 /// Which protocol the terminal shows images by, tried in turn – Kitty, iTerm2, Sixel: each places a small image at
 /// the top left by a sequence that moves the cursor past it where it is shown and is ignored where not, then asks
-/// for the cursor (`crossterm::cursor::position`). In tmux, where the cursor is tmux's own, only `wanted` (from the
-/// command line) counts. `None` where nothing moved or no answer came.
+/// for the cursor (`crossterm::cursor::position`). In tmux, whose cursor is its own, Kitty images pass through it
+/// unseen, so they are used only where `wanted` (from the command line) names them; Sixel tmux draws itself (where
+/// built with it) and moves its cursor, so that is asked. `None` where nothing moved or no answer came.
 pub fn detect(wanted: Option<Protocol>) -> Option<Protocol> {
     use ratatui::crossterm::{cursor, execute, style::Print, terminal};
-    if in_tmux() {
+    if in_tmux() && wanted.is_some_and(|w| w != Protocol::Sixel) {
         return wanted;
     }
+    let tmux = in_tmux();
     let one_pixel = base64(&png(1, 1, &[[0, 0, 0]]));
     let probes = [
         (Protocol::Kitty, format!("\x1b_Ga=T,f=24,t=d,s=1,v=1,i={},q=2,c=2,r=1;AAAA\x1b\\", IDS[0])),
@@ -351,7 +353,8 @@ pub fn detect(wanted: Option<Protocol>) -> Option<Protocol> {
     ];
     let mut out = io::stdout();
     let mut found = None;
-    for (protocol, probe) in probes.iter().filter(|(p, _)| wanted.is_none_or(|w| w == *p)) {
+    let tried = probes.iter().filter(|(p, _)| wanted.is_none_or(|w| w == *p) && (!tmux || *p == Protocol::Sixel));
+    for (protocol, probe) in tried {
         let clear = terminal::Clear(terminal::ClearType::All);
         if execute!(out, clear, cursor::MoveTo(0, 0), Print(probe)).is_err() {
             break;
@@ -369,12 +372,14 @@ pub fn detect(wanted: Option<Protocol>) -> Option<Protocol> {
     found
 }
 
-/// The size of a cell in pixels, from the terminal's size in pixels (`TIOCGWINSZ`); `None` where it is not known.
+/// The size of a cell in pixels, from the terminal's size in pixels (`TIOCGWINSZ`), else asked of the terminal
+/// (`CSI 16 t`); `None` where neither says.
 pub fn cell_pixels() -> Option<(u16, u16)> {
-    let size = ratatui::crossterm::terminal::window_size().ok()?;
-    (size.width > 0 && size.height > 0 && size.columns > 0 && size.rows > 0)
-        .then(|| (size.width / size.columns, size.height / size.rows))
+    let size = ratatui::crossterm::terminal::window_size().ok();
+    size.filter(|s| s.width > 0 && s.height > 0 && s.columns > 0 && s.rows > 0)
+        .map(|s| (s.width / s.columns, s.height / s.rows))
         .filter(|&(w, h)| w > 0 && h > 0)
+        .or_else(super::ask::cell_size)
 }
 
 /// Standard base64 with padding (RFC 4648, section 4).
