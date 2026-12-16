@@ -125,6 +125,10 @@ enum Command {
         /// Colours: true, 256, 16 or none (default: guessed from NO_COLOR, COLORTERM and TERM).
         #[arg(long)]
         color: Option<String>,
+        /// Block characters for the map: quadrants (every font), sextants (Unicode 13) or octants (Unicode 16; the
+        /// finest). g switches.
+        #[arg(long, default_value = "quadrants")]
+        glyphs: String,
         /// How much higher a terminal cell is than wide.
         #[arg(long, default_value_t = 2.0)]
         cell_aspect: f64,
@@ -200,8 +204,10 @@ pub fn main() -> anyhow::Result<()> {
             eprintln!("birdokulo: {} results in {:.1?}", hits.len(), started.elapsed());
             println!("{}", serde_json::to_string_pretty(&hits)?);
         }
-        Command::Tui { data, map, theme, color, cell_aspect } => {
-            use birdokulo_tui::map::{ColourMode, MapView, TileSource};
+        Command::Tui { data, map, theme, color, glyphs, cell_aspect } => {
+            use birdokulo_tui::map::{ColourMode, Glyphs, MapView, TileSource};
+            let glyphs = Glyphs::parse(&glyphs)
+                .ok_or_else(|| anyhow::anyhow!("--glyphs {glyphs}: one of quadrants, sextants, octants"))?;
             let map = match map {
                 Some(path) => {
                     let colour = match color.as_deref() {
@@ -209,7 +215,9 @@ pub fn main() -> anyhow::Result<()> {
                             .ok_or_else(|| anyhow::anyhow!("--color {c}: one of true, 256, 16, none"))?,
                         None => ColourMode::guess(|name| std::env::var(name).ok()),
                     };
-                    Some(MapView::new(TileSource::open(&path)?, &theme, colour, cell_aspect))
+                    let mut view = MapView::new(TileSource::open(&path)?, &theme, colour, cell_aspect);
+                    view.glyphs = glyphs;
+                    Some(view)
                 }
                 None => None,
             };

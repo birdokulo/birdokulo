@@ -54,6 +54,7 @@ which needs the GPU; moving them into the part without it, so that the terminal 
 | `--map <file or directory>` | a tile archive (`.bmap`) or a tile directory (`z/x/y.bmt` and `meta.json`) |
 | `--theme <id>` | the theme to start with: `cigno` (default), `korvo`, `amtlich` |
 | `--color true\|256\|16\|none` | the colours (below); guessed when not given |
+| `--glyphs quadrants\|sextants\|octants` | the block characters (below; default quadrants) |
 | `--cell-aspect <n>` | how much higher a cell is than wide (default 2) |
 
 ```sh
@@ -72,29 +73,34 @@ and then only to an address the user gives.
 
 ### Cells and dots
 
-The map is a grid of the terminal's cells. Each cell is drawn one of three ways:
-
-| Cell | Resolution | Used for |
-|---|---|---|
-| upper half block `▀` with foreground and background colour | 1 × 2 per cell | areas (fills) |
-| Braille pattern `U+2800…U+28FF`, one foreground colour on the area's colour as background | 2 × 4 dots per cell | lines |
-| a character of a name, in the label colour | one character per cell | labels, symbols |
-
-A cell has one foreground and one background colour, so the layers are merged per cell, in this order:
+As in [drawland](https://github.com/piLeoni/drawland), the map is first drawn into a raster of **2 × 4 dots per
+cell** and only then turned into characters. A dot counts as 4 logical pixels (a cell is 8 wide).
 
 1. **Areas:** the background colour, then the fill classes in their order (land use first, water last, as the
-   engine draws them). Each fill triangle is rasterised to the 1 × 2 grid by the centre of each half cell.
-2. **Lines** over the areas: a cell crossed by a line becomes a Braille cell; its background is the colour of the
-   area that covers its upper half, its foreground the colour of the line class drawn last in it – the line's colour
-   or its casing's, whichever stands out more from that area (a dot cannot show both: on a light map white roads with
-   grey casings are drawn grey). Lines are drawn from
-   their centre line – a line vertex is stored twice, extruded to either side (see the
-   [tile format](map.md#tile-format-bmt-version-8)), so the centre is the middle of each pair – with Bresenham's
-   algorithm on the dot grid. Where a line's width in the theme at the current zoom is at least one cell (8 logical
-   pixels) it is drawn as an area of its own colour in half blocks instead.
-3. **Buildings** (only in z14 tiles, so from zoom 14 on) as footprints in their class colour, flat, after the areas and
-   before the lines.
-4. **Labels and symbols** last, as text (below).
+   engine draws them), each triangle filled by the centre of each dot.
+2. **Buildings** (only in z14 tiles, so from zoom 14 on) as footprints in their class colour, flat.
+3. **Lines**, from their centre line (a line vertex is stored twice, extruded to either side – see the
+   [tile format](map.md#tile-format-bmt-version-8) – so the centre is the middle of each pair), in class order, all
+   casings first and then all lines, so crossings join as on the GPU map. A line as wide as the theme makes it at
+   the zoom (with its casing at least 1.5 dots) is a band with round ends. A thinner one is one dot wide, mixed in by
+   its width (a line of 1 pixel covers a quarter of a dot), in its colour or its casing's, whichever stands out more
+   from what lies under it (a dot cannot show both: on a light map white roads with grey casings are drawn grey).
+   Dashes are not drawn (**OPEN**).
+4. **Each cell** then becomes one character with a foreground and a background colour: the background is the colour
+   that covers most of its 8 dots; the foreground a line's colour if a line crosses the cell (so roads stay where
+   three colours meet), else the next most common colour; each dot goes to the nearer of the two, and the pattern
+   picks the block character:
+
+| `--glyphs` | Characters | Resolution | Where they show |
+|---|---|---|---|
+| `quadrants` (default) | `▘ ▝ ▀ ▖ ▌ ▞ ▛ …` | 2 × 2 | every font |
+| `sextants` | `U+1FB00…U+1FB3B` (Unicode 13) | 2 × 3 | terminals that draw block characters themselves, fonts with *Symbols for Legacy Computing* (**OPEN**: which) |
+| `octants` | `U+1CD00…U+1CDE5` (Unicode 16) and the blocks Unicode has for the other patterns | 2 × 4, the full raster | few terminals yet (**OPEN**: which) |
+
+   With fewer rows than the raster, a part is set where any of its dots is. `g` switches; the map's title names
+   the set. The table of characters is generated from the Unicode names (`scripts/block-glyphs.py`). Without
+   colours (`--color none`) block characters show nothing, so areas stay empty and thin lines are Braille dots.
+5. **Labels and symbols** last, as text (below), on the cell's background.
 
 A terminal cell is about twice as high as it is wide. The projection counts with a cell aspect of 1 : 2 by default;
 `--cell-aspect` changes it; reading the cell size from the terminal (`CSI 16 t`) where it answers: **OPEN**. A cell
@@ -132,18 +138,17 @@ the set. Decoded tiles stay in a cache of 64 MB, least recently used out first. 
 (a key, the mouse, a resize, a search result).
 
 Measured 2026-12-16 (Apple M1 Max, release build, the example `frame` of `birdokulo-tui`, the Germany base map of
-0.2.3, 200 × 60 cells, theme cigno, one run each; "first" reads and decodes the tiles, "again" finds them in the
-cache):
+0.2.3, 200 × 60 cells, theme cigno, one run each, the 2 × 4 raster; quadrants and octants take the same time;
+"first" reads and decodes the tiles, "again" finds them in the cache):
 
 | View | Tiles | First | Again |
 |---|---|---|---|
-| Weimar, zoom 14 | 35 of z14 | 56 ms | 20 ms |
-| Berlin, zoom 12 | 35 of z12 | 70 ms | 34 ms |
-| Germany, zoom 7 | 19 of z7 | 20 ms | 8 ms |
+| Weimar, zoom 14 | 35 of z14 | 55 ms | 27 ms |
+| Berlin, zoom 12 | 35 of z12 | 65 ms | 44 ms |
+| Germany, zoom 7 | 19 of z7 | 21 ms | 13 ms |
 
-The target of under 50 ms for a 200 × 60 frame at zoom 14 holds once the tiles are read; the first frame of a new
-place takes longer. (Measured before names were deduplicated and casings chosen; a later run at 160 × 50: 17, 23 and
-7 ms again.)
+The target of under 50 ms for a 200 × 60 frame holds once the tiles are read; the first frame of a new place takes
+longer.
 
 ## Interaction
 
@@ -160,6 +165,7 @@ columns the map is hidden.
 | selecting a result | centres the map on it and marks it in the theme's search-marker colour |
 | `t` | the next theme |
 | `n` | names on or off |
+| `g` | the next block characters: quadrants, sextants, octants |
 | `m` (map focused), F4 | the map off; F4 also on again |
 | F2, F3, Esc | as today: the mouse, nearby, quit |
 
@@ -197,5 +203,6 @@ cargo run --release -p birdokulo-tui --example frame -- de-base.bmap 50.9795 11.
 
 - Moving the engine's camera, tile cache and label placement out of `Map` (feature `gpu`) so the terminal shares them.
 - Point symbols and their characters; slanted street names; areas in 16 colours; halo behind names.
-- Fewer lines at low zoom: at zoom 6 the road network fills most cells with dots.
+- Fewer names at low zoom: at zoom 7 the towns of the GPU map crowd the terminal (its letters are larger).
+- Dashed lines (railways); which terminals show sextants and octants; choosing the block characters by the terminal.
 - Cell size from the terminal; the key for the full attribution; a tile server as source.

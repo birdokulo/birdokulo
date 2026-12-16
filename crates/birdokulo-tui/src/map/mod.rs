@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The terminal map (`docs/tui.md`): birdokulo's own tiles drawn into character cells on the CPU – areas in half
-//! blocks, lines in Braille, names as text – in the colours of the engine's themes. Flat and north up.
+//! The terminal map (`docs/tui.md`): birdokulo's own tiles drawn into character cells on the CPU – areas, buildings
+//! and wide roads in block characters from a raster of 2 × 4 dots per cell, thin lines in Braille, names as text – in
+//! the colours of the engine's themes. Flat and north up.
 
 pub mod cells;
 pub mod colour;
+mod glyphs;
 pub mod source;
 
 use birdokulo_map::Theme;
@@ -11,7 +13,7 @@ use birdokulo_map_format::{lon_lat_to_world, world_to_lon_lat};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
-pub use cells::{Marker, View};
+pub use cells::{Glyphs, Marker, View};
 pub use colour::ColourMode;
 pub use source::{SourceError, TileSource};
 
@@ -32,6 +34,8 @@ pub struct MapView {
     zoom: f64,
     /// Names on or off.
     pub names: bool,
+    /// The block characters cells are drawn with.
+    pub glyphs: Glyphs,
     colour: ColourMode,
     aspect: f64,
     /// Where it was drawn last, for the mouse.
@@ -62,6 +66,7 @@ impl MapView {
             y,
             zoom,
             names: true,
+            glyphs: Glyphs::default(),
             colour,
             aspect: aspect.clamp(1.0, 4.0),
             area: Rect::default(),
@@ -172,7 +177,13 @@ impl MapView {
                 Marker { x, y, strong }
             })
             .collect();
-        let grid = cells::draw(&refs, &self.themes[self.theme], &view, cells::Options { names: self.names }, &markers);
+        let grid = cells::draw(
+            &refs,
+            &self.themes[self.theme],
+            &view,
+            cells::Options { names: self.names, glyphs: self.glyphs, braille: self.colour == ColourMode::None },
+            &markers,
+        );
         for (at, cell) in grid.iter().enumerate() {
             let (col, row) = ((at % usize::from(area.width)) as u16, (at / usize::from(area.width)) as u16);
             let Some(target) = buf.cell_mut((area.x + col, area.y + row)) else { continue };
@@ -182,7 +193,7 @@ impl MapView {
                 }
                 // No colours: areas left empty, lines and names as they are.
                 _ => {
-                    target.set_char(if cell.ch == '▀' { ' ' } else { cell.ch });
+                    target.set_char(if cells::is_block(cell.ch) { ' ' } else { cell.ch });
                 }
             }
         }

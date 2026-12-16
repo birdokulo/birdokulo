@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Tiles into character cells (`docs/tui.md`, "Drawing"): areas as upper half blocks (1 × 2 per cell), lines as
-//! Braille dots (2 × 4 per cell), names as text. No I/O and no terminal here: tiles and a view in, a grid of cells
-//! out – so it is tested on its own.
+//! Tiles into character cells (`docs/tui.md`, "Drawing"). Everything is first drawn into a raster of 2 × 4 dots per
+//! cell – areas, buildings, and lines as wide as the theme makes them, with their casings – and each cell then
+//! becomes a character: the two colours that matter most in it and the block character for their pattern
+//! (quadrants, sextants or octants); without colours thin lines are Braille dots. Names are text over it.
+//! No I/O and no terminal here: tiles and a view in, a grid of cells out – so it is tested on its own.
 
 use birdokulo_map::Theme;
 use birdokulo_map::style::label_priority;
 use birdokulo_map_format::{Class, EXTENT, Tile, TileId};
 use unicode_width::UnicodeWidthStr;
+
+use super::glyphs::{OCTANTS, SEXTANTS};
 
 /// Logical pixels across one cell: a 256-pixel tile is 32 columns wide, so a zoom level shows about as much as the
 /// GPU map does on a screen of the terminal's size.
@@ -80,11 +84,69 @@ impl View {
     }
 }
 
+/// The block characters a cell is drawn with: how finely an area's edge is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Glyphs {
+    /// 2 × 2 (`▘ ▚ ▟ …`): in every font.
+    #[default]
+    Quadrants,
+    /// 2 × 3 (Unicode 13): in most terminals that draw block characters themselves, and many fonts.
+    Sextants,
+    /// 2 × 4 (Unicode 16): the full resolution; in few terminals yet (**OPEN** which).
+    Octants,
+}
+
+impl Glyphs {
+    pub fn parse(s: &str) -> Option<Glyphs> {
+        match s {
+            "quadrants" | "quadrant" | "4" => Some(Glyphs::Quadrants),
+            "sextants" | "sextant" | "6" => Some(Glyphs::Sextants),
+            "octants" | "octant" | "8" => Some(Glyphs::Octants),
+            _ => None,
+        }
+    }
+
+    /// The next, for a key that switches them.
+    pub fn next(self) -> Glyphs {
+        match self {
+            Glyphs::Quadrants => Glyphs::Sextants,
+            Glyphs::Sextants => Glyphs::Octants,
+            Glyphs::Octants => Glyphs::Quadrants,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Glyphs::Quadrants => "quadrants",
+            Glyphs::Sextants => "sextants",
+            Glyphs::Octants => "octants",
+        }
+    }
+
+    /// The character for a pattern of 2 × 4 dots (bit `row * 2 + column`).
+    fn char(self, mask: u8) -> char {
+        // Rows of the 2 × 4 dots joined into fewer rows: a part is set where any of its dots is (the pattern is the
+        // smaller of a cell's two colours, so thin things stay).
+        let row = |r: u8| (mask >> (2 * r)) & 0b11;
+        match self {
+            Glyphs::Octants => OCTANTS[usize::from(mask)],
+            Glyphs::Sextants => SEXTANTS[usize::from(row(0) | (row(1) | row(2)) << 2 | row(3) << 4)],
+            Glyphs::Quadrants => QUADRANTS[usize::from(row(0) | row(1) | (row(2) | row(3)) << 2)],
+        }
+    }
+}
+
+/// 2 × 2 patterns (bit `row * 2 + column`).
+const QUADRANTS: [char; 16] = [' ', '▘', '▝', '▀', '▖', '▌', '▞', '▛', '▗', '▚', '▐', '▜', '▄', '▙', '▟', '█'];
+
 /// What to draw besides areas and lines.
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     /// Names and house numbers.
     pub names: bool,
+    pub glyphs: Glyphs,
+    /// Thin lines as Braille dots instead of blocks: for a terminal without colours, where blocks show nothing.
+    pub braille: bool,
 }
 
 /// A point to mark on the map: where (world) and whether it is the selected one.
@@ -133,20 +195,43 @@ fn contrast(a: Rgb, b: Rgb) -> u32 {
     (0..3).map(|i| (i32::from(a[i]) - i32::from(b[i])).pow(2) as u32).sum()
 }
 
-/// A grid of the given resolution per cell that triangles are filled into, by the centre of each sub-cell.
+/// Dots across and down one cell.
+const DOTS: (usize, usize) = (2, 4);
+/// A line whose width with its casings is less than this many dots is drawn one dot thin (as blocks, or in Braille
+/// without colours).
+const THIN_DOTS: f64 = 1.5;
+
+/// What drew a dot last: it decides which colours a cell keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ink {
+    Area,
+    Line,
+    Thin,
+}
+
+/// The raster of dots everything is drawn into, with what drew each dot.
 struct Raster {
     w: usize,
     h: usize,
     px: Vec<Rgb>,
+    ink: Vec<Ink>,
 }
 
 impl Raster {
     fn new(w: usize, h: usize, bg: Rgb) -> Raster {
-        Raster { w, h, px: vec![bg; w * h] }
+        Raster { w, h, px: vec![bg; w * h], ink: vec![Ink::Area; w * h] }
     }
 
-    /// Fills a triangle given in raster units.
-    fn triangle(&mut self, p: [(f64, f64); 3], colour: [f32; 4]) {
+    fn put(&mut self, i: usize, j: usize, colour: [f32; 4], ink: Ink) {
+        if i < self.w && j < self.h {
+            let at = j * self.w + i;
+            self.px[at] = blend(self.px[at], colour);
+            self.ink[at] = ink;
+        }
+    }
+
+    /// Fills a triangle given in dots, by the centre of each dot.
+    fn triangle(&mut self, p: [(f64, f64); 3], colour: [f32; 4], ink: Ink) {
         let area = (p[1].0 - p[0].0) * (p[2].1 - p[0].1) - (p[2].0 - p[0].0) * (p[1].1 - p[0].1);
         if area.abs() < 1e-12 {
             return;
@@ -167,26 +252,56 @@ impl Raster {
                 let inside =
                     if area > 0.0 { e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0 } else { e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0 };
                 if inside {
-                    let at = j * self.w + i;
-                    self.px[at] = blend(self.px[at], colour);
+                    self.put(i, j, colour, ink);
                 }
             }
         }
     }
 
-    /// A line one sub-cell thick, for roads wider than a cell.
-    fn line(&mut self, a: (f64, f64), b: (f64, f64), colour: [f32; 4]) {
-        let (w, h) = (self.w, self.h);
-        segment(a, b, w as f64, h as f64, |i, j| {
-            if i < w && j < h {
-                let at = j * w + i;
-                self.px[at] = blend(self.px[at], colour);
+    /// A disc of the given radius in dots, by the centre of each dot (joins and ends of wide lines).
+    fn disc(&mut self, c: (f64, f64), r: f64, colour: [f32; 4]) {
+        if c.0 < -r || c.1 < -r || c.0 > self.w as f64 + r || c.1 > self.h as f64 + r {
+            return;
+        }
+        let (x0, x1) = ((c.0 - r).floor().max(0.0) as usize, (c.0 + r).ceil().max(0.0) as usize);
+        let (y0, y1) = ((c.1 - r).floor().max(0.0) as usize, (c.1 + r).ceil().max(0.0) as usize);
+        for j in y0..y1.min(self.h) {
+            for i in x0..x1.min(self.w) {
+                let (dx, dy) = (i as f64 + 0.5 - c.0, j as f64 + 0.5 - c.1);
+                if dx * dx + dy * dy <= r * r {
+                    self.put(i, j, colour, Ink::Line);
+                }
             }
-        });
+        }
+    }
+
+    /// A line of the given width in dots: a band with round ends, so segments join without gaps.
+    fn wide(&mut self, a: (f64, f64), b: (f64, f64), width: f64, colour: [f32; 4]) {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let len = (dx * dx + dy * dy).sqrt();
+        let r = width / 2.0;
+        if len > 1e-9 {
+            let (nx, ny) = (-dy / len * r, dx / len * r);
+            let q = [(a.0 + nx, a.1 + ny), (b.0 + nx, b.1 + ny), (b.0 - nx, b.1 - ny), (a.0 - nx, a.1 - ny)];
+            self.triangle([q[0], q[1], q[2]], colour, Ink::Line);
+            self.triangle([q[0], q[2], q[3]], colour, Ink::Line);
+        }
+        self.disc(a, r, colour);
+        self.disc(b, r, colour);
+    }
+
+    /// A line one dot thin.
+    fn thin(&mut self, a: (f64, f64), b: (f64, f64), colour: [f32; 4]) {
+        let (w, h) = (self.w, self.h);
+        let mut dots = Vec::new();
+        segment(a, b, w as f64, h as f64, |i, j| dots.push((i, j)));
+        for (i, j) in dots {
+            self.put(i, j, colour, Ink::Thin);
+        }
     }
 }
 
-/// Clips a segment to `0..w × 0..h` (Liang–Barsky) and walks its sub-cells (Bresenham).
+/// Clips a segment to `0..w × 0..h` (Liang–Barsky) and walks its dots (Bresenham).
 fn segment(a: (f64, f64), b: (f64, f64), w: f64, h: f64, mut put: impl FnMut(usize, usize)) {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let (mut t0, mut t1) = (0.0f64, 1.0f64);
@@ -234,17 +349,61 @@ fn segment(a: (f64, f64), b: (f64, f64), w: f64, h: f64, mut put: impl FnMut(usi
 /// Braille dot bits by position in the cell (column, row): `U+2800 + bits`.
 const BRAILLE: [[u8; 4]; 2] = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]];
 
+/// Whether a character is one the map draws areas with (block characters and the space): without colours they show
+/// nothing useful and are left blank.
+pub fn is_block(ch: char) -> bool {
+    ch == ' '
+        || ('\u{2580}'..='\u{259F}').contains(&ch)
+        || ('\u{1FB00}'..='\u{1FBFF}').contains(&ch)
+        || ('\u{1CC00}'..='\u{1CEBF}').contains(&ch)
+}
+
+/// One cell from its 2 × 4 dots: Braille where a thin line drew (only if `braille`), else
+/// two colours and the block character for where the second one lies. The first is the colour that covers most of
+/// the cell; the second a line's if one crosses it (roads stay roads where three colours meet), else the next most.
+fn cell(dots: &[(Rgb, Ink); 8], glyphs: Glyphs, braille: bool) -> Cell {
+    // The colours by how many dots they cover, most first, and whether a line drew them.
+    let mut counts: Vec<(Rgb, u8, bool)> = Vec::with_capacity(8);
+    for &(c, ink) in dots {
+        match counts.iter_mut().find(|(k, _, _)| *k == c) {
+            Some(n) => {
+                n.1 += 1;
+                n.2 |= ink != Ink::Area;
+            }
+            None => counts.push((c, 1, ink != Ink::Area)),
+        }
+    }
+    counts.sort_by_key(|c| std::cmp::Reverse(c.1));
+    let thin: u8 = (0..8).filter(|&k| dots[k].1 == Ink::Thin).map(|k| 1u8 << k).sum();
+    if thin != 0 && braille {
+        // A thin line: its dots in its colour on the colour that covers most of the rest.
+        let fg = dots[thin.trailing_zeros() as usize].0;
+        let bg = counts
+            .iter()
+            .map(|c| c.0)
+            .find(|&c| (0..8).any(|k| dots[k].1 != Ink::Thin && dots[k].0 == c))
+            .unwrap_or(fg);
+        let bits: u8 = (0..8).filter(|&k| thin & 1 << k != 0).map(|k| BRAILLE[k % 2][k / 2]).fold(0, |a, b| a | b);
+        return Cell { ch: char::from_u32(0x2800 + u32::from(bits)).unwrap_or(' '), fg, bg };
+    }
+    let bg = counts[0].0;
+    let second = counts[1..].iter().find(|c| c.2).or(counts.get(1));
+    let Some(&(fg, _, _)) = second else { return Cell { ch: ' ', fg: bg, bg } };
+    // Every dot to the nearer of the two colours.
+    let mask: u8 = (0..8).filter(|&k| contrast(dots[k].0, fg) < contrast(dots[k].0, bg)).map(|k| 1u8 << k).sum();
+    Cell { ch: glyphs.char(mask), fg, bg }
+}
+
 /// Draws the tiles into a grid of `view.cols × view.rows` cells, row by row.
 pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Options, markers: &[Marker]) -> Vec<Cell> {
     let (cols, rows) = (usize::from(view.cols), usize::from(view.rows));
     let zoom = view.zoom as f32;
     let background = rgb(theme.background());
-    // Areas and buildings at 1 × 2 per cell.
-    let mut areas = Raster::new(cols, rows * 2, background);
-    let to_half = |id: TileId, x: i16, y: i16| {
+    let mut raster = Raster::new(cols * DOTS.0, rows * DOTS.1, background);
+    let to_dots = |id: TileId, x: i16, y: i16| {
         let (ox, oy, s) = tile_frame(id);
         let (c, r) = view.to_cell(ox + f64::from(x) * s, oy + f64::from(y) * s);
-        (c, r * 2.0)
+        (c * DOTS.0 as f64, r * DOTS.1 as f64)
     };
     let mut fills: Vec<(u8, TileId, [u32; 3])> = Vec::new();
     for &(id, tile) in tiles {
@@ -263,9 +422,9 @@ pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Opti
             continue;
         }
         let tile = by_id[&id];
-        let p = t.map(|i| tile.fill_vertices.get(i as usize).map(|v| to_half(id, v.x, v.y)));
+        let p = t.map(|i| tile.fill_vertices.get(i as usize).map(|v| to_dots(id, v.x, v.y)));
         if let [Some(a), Some(b), Some(c)] = p {
-            areas.triangle([a, b, c], look.color_at(zoom));
+            raster.triangle([a, b, c], look.color_at(zoom), Ink::Area);
         }
     }
     for &(id, tile) in tiles {
@@ -274,15 +433,17 @@ pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Opti
             let [Some(a), Some(b), Some(c)] = p else { continue };
             let look = theme.look(a.class);
             if look.shown(zoom) {
-                areas.triangle(
-                    [to_half(id, a.x, a.y), to_half(id, b.x, b.y), to_half(id, c.x, c.y)],
+                raster.triangle(
+                    [to_dots(id, a.x, a.y), to_dots(id, b.x, b.y), to_dots(id, c.x, c.y)],
                     look.color_at(zoom),
+                    Ink::Area,
                 );
             }
         }
     }
-    // Lines: centre lines (both vertices of a pair share the point), in class order. Wider than a cell: an area of
-    // its own colour; else Braille dots.
+    // Lines: centre lines (both vertices of a pair share the point), in class order; all casings first, then the
+    // lines, so crossings join as on the GPU map. Logical pixels to dots: a dot is a cell's width over 2.
+    let px_to_dots = DOTS.0 as f64 / CELL_PIXELS;
     let mut segments: Vec<(u8, TileId, u32, u32)> = Vec::new();
     for &(id, tile) in tiles {
         for q in tile.line_indices.as_chunks::<6>().0 {
@@ -291,56 +452,65 @@ pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Opti
         }
     }
     segments.sort_by_key(|s| s.0);
-    let mut dots = vec![0u8; cols * rows];
-    let mut ink: Vec<Option<Rgb>> = vec![None; cols * rows];
-    for (class, id, a, b) in segments {
-        let Some(class) = Class::from_u8(class) else { continue };
-        let look = theme.look(class);
-        if !look.shown(zoom) {
-            continue;
-        }
-        let tile = by_id[&id];
-        let (Some(va), Some(vb)) = (tile.line_vertices.get(a as usize), tile.line_vertices.get(b as usize)) else {
-            continue;
-        };
-        let (pa, pb) = (to_half(id, va.x, va.y), to_half(id, vb.x, vb.y));
-        let colour = look.color_at(zoom);
-        if colour[3] <= 0.0 {
-            continue;
-        }
-        if f64::from(width_at(&look.width, zoom)) >= CELL_PIXELS {
-            areas.line(pa, pb, colour);
-            continue;
-        }
-        // Half-cell units to dots: 2 across and 2 down per half cell. A dot is too small for a line and its casing,
-        // so each cell takes whichever of the two stands out more from the area under it (a white road with a grey
-        // casing on a light map: the casing).
-        let (da, db) = ((pa.0 * 2.0, pa.1 * 2.0), (pb.0 * 2.0, pb.1 * 2.0));
-        let line = rgb(colour);
-        let casing = look.casing_at(zoom);
-        let casing = (casing[3] > 0.0 && f64::from(width_at(&look.casing_width, zoom)) > 0.0).then(|| rgb(casing));
-        segment(da, db, (cols * 2) as f64, (rows * 4) as f64, |i, j| {
-            let (c, r) = (i / 2, j / 4);
-            if c < cols && r < rows {
-                let under = areas.px[(2 * r) * cols + c];
-                let pick = match casing {
-                    Some(casing) if contrast(casing, under) > contrast(line, under) => casing,
-                    _ => line,
-                };
-                dots[r * cols + c] |= BRAILLE[i % 2][j % 4];
-                ink[r * cols + c] = Some(pick);
+    let mut thin = Vec::new();
+    for casing_pass in [true, false] {
+        for &(class, id, a, b) in &segments {
+            let Some(class) = Class::from_u8(class) else { continue };
+            let look = theme.look(class);
+            if !look.shown(zoom) {
+                continue;
             }
-        });
+            let tile = by_id[&id];
+            let (Some(va), Some(vb)) = (tile.line_vertices.get(a as usize), tile.line_vertices.get(b as usize)) else {
+                continue;
+            };
+            let (pa, pb) = (to_dots(id, va.x, va.y), to_dots(id, vb.x, vb.y));
+            let colour = look.color_at(zoom);
+            let casing = look.casing_at(zoom);
+            let width = f64::from(width_at(&look.width, zoom)) * px_to_dots;
+            // No casing stops: no casing (not the 1 pixel `width_at` gives a line without stops).
+            let extra = if casing[3] > 0.0 && !look.casing_width.is_empty() {
+                f64::from(width_at(&look.casing_width, zoom)) * px_to_dots
+            } else {
+                0.0
+            };
+            if width + 2.0 * extra < THIN_DOTS {
+                if !casing_pass && colour[3] > 0.0 {
+                    thin.push((pa, pb, colour, (extra > 0.0).then_some(casing), width + 2.0 * extra));
+                }
+                continue;
+            }
+            if casing_pass {
+                if extra > 0.0 {
+                    raster.wide(pa, pb, width + 2.0 * extra, casing);
+                }
+            } else if colour[3] > 0.0 {
+                raster.wide(pa, pb, width.max(1.0), colour);
+            }
+        }
+    }
+    // Thin lines last, over everything: a dot is too small for a line and its casing, so each takes whichever of
+    // the two stands out more from what lies under its middle (a white road with a grey casing on a light map: the
+    // casing). A line thinner than a dot covers it only in part, so it is mixed in by its width (as smoothed edges
+    // do): at low zoom the road network stays as light as on the GPU map.
+    for (pa, pb, colour, casing, width) in thin {
+        let mid = (((pa.0 + pb.0) / 2.0) as usize, ((pa.1 + pb.1) / 2.0) as usize);
+        let under = if mid.0 < raster.w && mid.1 < raster.h { raster.px[mid.1 * raster.w + mid.0] } else { background };
+        let mut pick = match casing {
+            Some(c) if contrast(rgb(c), under) > contrast(rgb(colour), under) => c,
+            _ => colour,
+        };
+        pick[3] *= width.min(1.0) as f32;
+        raster.thin(pa, pb, pick);
     }
     let mut grid: Vec<Cell> = (0..cols * rows)
         .map(|at| {
             let (c, r) = (at % cols, at / cols);
-            let (top, bottom) = (areas.px[(2 * r) * cols + c], areas.px[(2 * r + 1) * cols + c]);
-            match ink[at] {
-                Some(fg) => Cell { ch: char::from_u32(0x2800 + u32::from(dots[at])).unwrap_or(' '), fg, bg: top },
-                None if top == bottom => Cell { ch: ' ', fg: top, bg: top },
-                None => Cell { ch: '▀', fg: top, bg: bottom },
-            }
+            let dots: [(Rgb, Ink); 8] = std::array::from_fn(|k| {
+                let (i, j) = (c * DOTS.0 + k % 2, r * DOTS.1 + k / 2);
+                (raster.px[j * raster.w + i], raster.ink[j * raster.w + i])
+            });
+            cell(&dots, options.glyphs, options.braille)
         })
         .collect();
     if options.names {
@@ -495,7 +665,13 @@ mod tests {
 
     fn render(tile: &Tile, cols: u16, rows: u16, names: bool) -> Vec<Cell> {
         let theme = Theme::builtin("cigno").unwrap();
-        draw(&[(TileId::new(1, 0, 0), tile)], &theme, &view(cols, rows), Options { names }, &[])
+        draw(
+            &[(TileId::new(1, 0, 0), tile)],
+            &theme,
+            &view(cols, rows),
+            Options { names, glyphs: Glyphs::Quadrants, braille: true },
+            &[],
+        )
     }
 
     #[test]
@@ -566,6 +742,64 @@ mod tests {
         let off = render(&tile, 64, 32, false);
         let row: String = off[16 * 64..17 * 64].iter().map(|c| c.ch).collect();
         assert!(!row.contains("Erfurt"), "names off: {row:?}");
+    }
+
+    #[test]
+    fn patterns_map_to_the_block_characters() {
+        // Bit `row * 2 + column`: rows 0 and 1 are the upper half.
+        assert_eq!(Glyphs::Octants.char(0b0000_1111), '▀');
+        assert_eq!(Glyphs::Quadrants.char(0b0000_1111), '▀');
+        assert_eq!(Glyphs::Quadrants.char(0b0101_0101), '▌');
+        assert_eq!(Glyphs::Quadrants.char(0b1000_0001), '▚');
+        assert_eq!(Glyphs::Sextants.char(0b0101_0101), '▌');
+        // A dot in the top left: one octant, a sextant, a quadrant.
+        assert_eq!(Glyphs::Octants.char(0b1), '\u{1CEA8}');
+        assert_eq!(Glyphs::Sextants.char(0b1), '\u{1FB00}');
+        assert_eq!(Glyphs::Quadrants.char(0b1), '▘');
+        assert_eq!(Glyphs::Octants.char(0), ' ');
+        assert_eq!(Glyphs::Octants.char(0xFF), '█');
+        assert!(OCTANTS.iter().all(|&c| c == ' ' || is_block(c)));
+        assert!(SEXTANTS.iter().all(|&c| c == ' ' || is_block(c)));
+        assert_eq!(Glyphs::parse("6"), Some(Glyphs::Sextants));
+        assert_eq!(Glyphs::Octants.next(), Glyphs::Quadrants);
+    }
+
+    #[test]
+    fn a_wide_road_is_a_band_of_blocks_in_its_colour() {
+        let e = EXTENT as i16;
+        let road = |y, ex| LineVertex { x: 0, y, ex, ey: 0, class: Class::Motorway as u8 };
+        let tile = Tile {
+            // A motorway down the middle of tile 14/0/0, seen at zoom 17: wide, with its casing.
+            line_vertices: vec![
+                LineVertex { x: e / 2, ..road(0, 63) },
+                LineVertex { x: e / 2, ..road(0, -63) },
+                LineVertex { x: e / 2, ..road(e, 63) },
+                LineVertex { x: e / 2, ..road(e, -63) },
+            ],
+            line_indices: vec![0, 1, 2, 1, 3, 2],
+            ..Tile::default()
+        };
+        let theme = Theme::builtin("cigno").unwrap();
+        let look = theme.look(Class::Motorway);
+        if !look.shown(17.0) {
+            return;
+        }
+        let n = f64::from(1u32 << 14);
+        let view = View { x: 0.5 / n, y: 0.5 / n, zoom: 17.0, cols: 40, rows: 10, aspect: 2.0 };
+        let grid = draw(
+            &[(TileId::new(14, 0, 0), &tile)],
+            &theme,
+            &view,
+            Options { names: false, glyphs: Glyphs::Octants, braille: false },
+            &[],
+        );
+        let line = rgb(look.color_at(17.0));
+        let row = &grid[5 * 40..6 * 40];
+        // The middle columns carry the line's colour, as background or foreground; no Braille anywhere.
+        assert!(row[18..22].iter().any(|c| c.bg == line || c.fg == line), "{row:?}");
+        assert!(grid.iter().all(|c| !('\u{2800}'..='\u{28FF}').contains(&c.ch)));
+        // Away from the road: the map's background.
+        assert_eq!(row[2].bg, rgb(theme.background()));
     }
 
     #[test]

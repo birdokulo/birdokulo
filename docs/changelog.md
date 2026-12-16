@@ -13,12 +13,14 @@ its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the cod
 - **`birdokulo-map`: feature `gpu`** (on by default). Without it (`default-features = false`) the crate builds without
   wgpu and keeps what needs no GPU: themes and styles, the camera's arithmetic, text and PNG – for hosts that draw on
   their own, first the terminal interface ([TUI](tui.md)). Nothing changes for the C ABI, WASM and the SDKs.
-- **A map in the terminal:** `birdokulo tui --map <tiles>` shows a map beside the results, drawn from the tiles into
-  character cells on the CPU – areas in half blocks, lines in Braille dots, names as text – in true colour, 256 or 16
-  colours or none (`--color`), with the themes cigno, korvo and amtlich (`--theme`, `t`). Results are marked on it and
-  a selected one centred; Tab focuses it (arrows or `hjkl` move, `+`/`-` and the wheel zoom, drag moves), a click
-  searches the addresses near that point, F4 hides it, below 100 columns it is hidden. The attribution of the tile
-  set is shown below it. See [TUI](tui.md).
+- **A map in the terminal:** `birdokulo tui --map <tiles>` shows a map beside the results, drawn from the tiles on the
+  CPU: everything into a raster of 2 × 4 dots per cell first – areas, buildings, roads as wide as the theme makes
+  them with their casings – and each cell becomes the block character for its two colours: quadrants (default),
+  sextants or octants (`--glyphs`, `g`); names as text. In true colour, 256 or 16 colours or none (`--color`), with
+  the themes cigno, korvo and amtlich (`--theme`, `t`). Results are marked on it and a selected one centred; Tab
+  focuses it (arrows or `hjkl` move, `+`/`-` and the wheel zoom, drag moves), a click searches the addresses near
+  that point, F4 hides it, below 100 columns it is hidden. The attribution of the tile set is shown below it. See
+  [TUI](tui.md).
 
 ## [0.2.4] – 2026-12-14
 
