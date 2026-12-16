@@ -17,10 +17,11 @@ use crate::{Target, WebMap, js_error};
 /// native library of the same release, so a host binding the module directly can check it. 1.3 (0.2.2) added
 /// `birdokulo_map_present_read` for native surfaces; on the web a canvas is read back with `capture` as before. 1.4
 /// (0.2.3) added the adapter's kind (`WebMap.adapterType`, `v14.rs`).
-/// Drawing into IOSurfaces (iOS, macOS), also 1.4, has no counterpart on the web.
+/// Drawing into IOSurfaces (iOS, macOS), also 1.4, has no counterpart on the web. 1.5 (0.2.6) added labels that fade
+/// (`WebMap.set_label_fade`, `v15.rs`).
 #[wasm_bindgen]
 pub fn abi_version() -> u32 {
-    (1 << 16) | 4
+    (1 << 16) | 5
 }
 
 /// One GPU device for several maps on a page: WebGPU (`create`), or one WebGL 2 context (`create_webgl`, 0.2.3)

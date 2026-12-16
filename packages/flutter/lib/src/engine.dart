@@ -268,6 +268,10 @@ external Pointer<Uint8> _mapScreenshotPng(Pointer<Void> a0, Pointer<Size> a1);
 @Native<Int32 Function(Pointer<Void>, Int32)>(symbol: 'birdokulo_map_set_label_occlusion')
 external int _mapSetLabelOcclusion(Pointer<Void> a0, int a1);
 
+// C ABI 1.5 (birdokulo 0.2.6).
+@Native<Double Function(Pointer<Void>, Double)>(symbol: 'birdokulo_map_set_label_fade')
+external double _mapSetLabelFade(Pointer<Void> a0, double a1);
+
 // C ABI 1.3 (birdokulo 0.2.2).
 @Native<Pointer<Uint8> Function(Pointer<Void>, Pointer<Uint32>, Pointer<Uint32>)>(symbol: 'birdokulo_map_present_read')
 external Pointer<Uint8> _mapPresentRead(Pointer<Void> a0, Pointer<Uint32> a1, Pointer<Uint32> a2);
@@ -364,7 +368,7 @@ class MapEngine {
 
   /// The C ABI version this binding is written for; [create] refuses a library of another major version or an
   /// older minor one.
-  static const abiMajor = 1, abiMinor = 4;
+  static const abiMajor = 1, abiMinor = 5;
 
   /// The library's C ABI version as (major, minor).
   static (int, int) get abiVersion {
@@ -562,6 +566,10 @@ class MapEngine {
 
   /// Leave out labels hidden behind buildings and hills (true, the default) or draw them anyway; returns the setting.
   bool setLabelOcclusion(bool on) => _mapSetLabelOcclusion(_map, on ? 1 : 0) != 0;
+
+  /// Labels fade in and out over [ms] milliseconds (0: at once; default 200; C ABI 1.5); returns the duration in
+  /// effect. While they fade the map needs frames ([needsRedraw]); a jump ([setView], a resize) shows them at once.
+  double setLabelFade(double ms) => _mapSetLabelFade(_map, ms);
 
   /// Of the last frame: labels hidden by buildings or hills, and milliseconds placing labels.
   ({int hidden, double placeMs}) get labelOcclusionStats =>

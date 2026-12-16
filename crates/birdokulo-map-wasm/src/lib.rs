@@ -7,6 +7,7 @@
 mod addons;
 mod v12;
 mod v14;
+mod v15;
 
 use birdokulo_map::format::{Source, TileId};
 use birdokulo_map::{Map, MapError, Theme};

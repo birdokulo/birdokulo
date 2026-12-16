@@ -62,11 +62,28 @@ pub(crate) struct Motion {
     clock: Option<f64>,
     /// The host advances animations itself ([`Map::tick`]); frames do not.
     manual: bool,
+    /// Labels are fading ([`Map::set_label_fade`]); the milliseconds passed since the last frame placed them, and the
+    /// clock of the last step for them (kept when a direct move stops flights: labels go on fading while dragging).
+    fading: bool,
+    fade_ms: f64,
+    fade_clock: Option<f64>,
 }
 
 impl Motion {
     pub(crate) fn active(&self) -> bool {
-        self.flight.is_some() || self.fling.is_some()
+        self.flight.is_some() || self.fling.is_some() || self.fading
+    }
+
+    /// The milliseconds labels have to fade by in this frame.
+    pub(crate) fn take_fade_ms(&mut self) -> f64 {
+        std::mem::take(&mut self.fade_ms)
+    }
+
+    pub(crate) fn set_fading(&mut self, on: bool) {
+        self.fading = on;
+        if !on {
+            self.fade_clock = None;
+        }
     }
 
     /// Ends any animation (the clock starts afresh with the next one).
@@ -185,7 +202,7 @@ impl Map {
         duration_ms: f64,
     ) -> f64 {
         let (camera, revision, dirty) = (self.camera, self.revision, self.dirty);
-        let zoom = self.fit_bounds(west, south, east, north, padding);
+        let zoom = self.fit(west, south, east, north, padding);
         let (lon, lat) = world_to_lon_lat(self.camera.x, self.camera.y);
         (self.camera, self.revision, self.dirty) = (camera, revision, dirty);
         let (pitch, bearing) = (camera.pitch, camera.bearing);
@@ -207,12 +224,21 @@ impl Map {
     /// frames no longer advance animations on their own: the host's clock rules.
     pub fn tick(&mut self, dt_ms: f64) -> bool {
         self.motion.manual = true;
+        if self.motion.fading && dt_ms.is_finite() {
+            self.motion.fade_ms += dt_ms.max(0.0);
+        }
         self.step(dt_ms)
     }
 
     /// Advances animations to the host's clock `now_ms` (any monotonic milliseconds; the first call after an
     /// animation starts only sets the clock). Returns whether one is still running.
     pub fn advance_to(&mut self, now_ms: f64) -> bool {
+        if self.motion.fading {
+            if let Some(last) = self.motion.fade_clock {
+                self.motion.fade_ms += (now_ms - last).max(0.0);
+            }
+            self.motion.fade_clock = Some(now_ms);
+        }
         let dt = self.motion.clock.map_or(0.0, |last| (now_ms - last).max(0.0));
         let running = self.step(dt);
         if running {

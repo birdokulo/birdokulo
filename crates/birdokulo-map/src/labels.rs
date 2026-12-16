@@ -6,8 +6,12 @@
 //! Names along lines are laid out glyph by glyph on the projected line, turned to its direction, kept upright, and
 //! left out where the line bends too sharply. They repeat along long lines at anchors fixed in tile units (so they
 //! do not wander while panning), and a tile places only the anchors inside its own square.
+//!
+//! Labels fade in and out (since 0.2.6, [`Fades`]): placement starts afresh every frame, but each placed label has a
+//! key (class, name, place in the world), and its opacity follows it from frame to frame.
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 use birdokulo_map_format::{Class, EXTENT, Icon, LabelView, LineLabelView, TerrainGrid, TileId};
 
@@ -100,8 +104,8 @@ impl Grid {
 pub type TileLabels<'a> = (TileId, &'a [LabelView], &'a [LineLabelView], Option<&'a TerrainGrid>);
 
 enum Candidate<'a> {
-    /// A label, where it is on the screen and in the world.
-    Point(&'a LabelView, f32, f32, (f64, f64)),
+    /// A label, where it is on the screen and in the world (with its height, exaggerated metres).
+    Point(&'a LabelView, f32, f32, (f64, f64, f64)),
     Line(TileId, &'a LineLabelView, Option<&'a TerrainGrid>),
 }
 
@@ -129,6 +133,126 @@ struct Placer<'a> {
     surface: Option<&'a crate::occlusion::Surface<'a>>,
     /// Labels left out because something hides them.
     hidden: u32,
+    /// The labels placed, for fading.
+    placed: Vec<Placed>,
+}
+
+/// A label placed in a frame: its key, its quads in the frame's output, and its anchor in the world (and where that
+/// was on the screen) – so that it can fade out where it was when it is no longer placed.
+#[derive(Clone, Debug)]
+pub struct Placed {
+    key: u64,
+    range: std::ops::Range<usize>,
+    world: (f64, f64, f64),
+    at: (f32, f32),
+}
+
+/// A label's key: its class, its name and its place in the world (to about 2 m; the same label from tiles of
+/// different levels gets the same key).
+fn key(class: Class, name: &str, (x, y): (f64, f64)) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::mem::discriminant(&class).hash(&mut h);
+    name.hash(&mut h);
+    ((x * (1u64 << 24) as f64).round() as i64).hash(&mut h);
+    ((y * (1u64 << 24) as f64).round() as i64).hash(&mut h);
+    h.finish()
+}
+
+/// Opacity of a label across frames.
+#[derive(Clone, Debug)]
+struct Fade {
+    alpha: f32,
+    /// Its quads in the last frame's output, and its anchor.
+    range: std::ops::Range<usize>,
+    world: (f64, f64, f64),
+    at: (f32, f32),
+    placed: bool,
+}
+
+/// Fading labels in and out ([`crate::Map::set_label_fade`]): the state of each label of the last frames, and the
+/// last frame's output, from which labels that are no longer placed are drawn while they fade out (moved with
+/// their anchor, not laid out again).
+#[derive(Debug, Default)]
+pub struct Fades {
+    /// Milliseconds a label takes to fade in or out (0: none).
+    pub duration_ms: f64,
+    states: HashMap<u64, Fade>,
+    /// The last frame's labels.
+    pub last: Vec<TextVertex>,
+    /// The next frame shows its labels at once (the first frame, and after a jump: `set_view`, a resize, a theme).
+    fresh: bool,
+}
+
+/// Scales the opacity of quads (text and halo) by `k`.
+fn fade_quads(quads: &mut [TextVertex], k: f32) {
+    for v in quads {
+        v.color[3] = (v.color[3] as f32 * k).round().clamp(0.0, 255.0) as u8;
+        v.halo[3] = (v.halo[3] as f32 * k).round().clamp(0.0, 255.0) as u8;
+    }
+}
+
+impl Fades {
+    pub fn new(duration_ms: f64) -> Fades {
+        Fades { duration_ms, fresh: true, ..Default::default() }
+    }
+
+    /// The next frame shows its labels at once, without fading.
+    pub fn reset(&mut self) {
+        self.fresh = true;
+    }
+
+    /// Fades this frame's labels: the placed ones in (from where they were), the others out – drawn from the last
+    /// frame's quads, moved with their anchor – after `dt_ms` milliseconds. Returns whether any label is still
+    /// fading (the host keeps drawing frames).
+    pub fn apply(&mut self, camera: &Camera, placed: Vec<Placed>, out: &mut Vec<TextVertex>, dt_ms: f64) -> bool {
+        if self.duration_ms <= 0.0 {
+            self.states.clear();
+            self.fresh = false;
+            return false;
+        }
+        let step = (dt_ms.max(0.0) / self.duration_ms) as f32;
+        if self.fresh {
+            self.states.clear();
+        }
+        for f in self.states.values_mut() {
+            f.placed = false;
+        }
+        let mut fading = false;
+        for p in placed {
+            let alpha = match self.states.get(&p.key) {
+                _ if self.fresh => 1.0,
+                Some(f) => (f.alpha + step).min(1.0),
+                None => step.min(1.0),
+            };
+            if alpha < 1.0 {
+                fade_quads(&mut out[p.range.clone()], alpha);
+                fading = true;
+            }
+            self.states.insert(p.key, Fade { alpha, range: p.range, world: p.world, at: p.at, placed: true });
+        }
+        let last = std::mem::take(&mut self.last);
+        self.states.retain(|_, f| {
+            if f.placed {
+                return true;
+            }
+            let before = f.alpha;
+            f.alpha -= step;
+            let Some(range) = last.get(f.range.clone()) else { return false };
+            let Some((x, y)) = camera.to_screen_at(f.world.0, f.world.1, f.world.2) else { return false };
+            if f.alpha <= 0.0 || before <= 0.0 {
+                return false;
+            }
+            let (dx, dy) = (x as f32 - f.at.0, y as f32 - f.at.1);
+            let start = out.len();
+            out.extend(range.iter().map(|v| TextVertex { pos: [v.pos[0] + dx, v.pos[1] + dy], ..*v }));
+            fade_quads(&mut out[start..], f.alpha / before);
+            (f.range, f.at) = (start..out.len(), (x as f32, y as f32));
+            fading = true;
+            true
+        });
+        self.fresh = false;
+        fading
+    }
 }
 
 /// A label of the host's layers ([`crate::layers`]): two places to try (right of its point, then left), whether
@@ -155,7 +279,7 @@ pub fn place(
     max_labels: usize,
     host: &mut [HostBox],
     surface: Option<&crate::occlusion::Surface<'_>>,
-) -> (Vec<TextVertex>, u32, u32) {
+) -> (Vec<TextVertex>, u32, u32, Vec<Placed>) {
     let r = camera.pixel_ratio as f32;
     let (w, h) = (camera.width as f32, camera.height as f32);
     let zoom10 = (camera.zoom * 10.0 + 1e-6) as u32;
@@ -173,7 +297,7 @@ pub fn place(
             let (x, y) = (x as f32, y as f32);
             if x > -200.0 && y > -50.0 && x < w + 200.0 && y < h + 50.0 {
                 let key = (style::label_priority(l.class), std::cmp::Reverse(l.population));
-                candidates.push((key, Candidate::Point(l, x, y, (wx, wy))));
+                candidates.push((key, Candidate::Point(l, x, y, (wx, wy, metres))));
             }
         }
         for l in lines.iter().filter(|l| shown(l.class, l.min_zoom)) {
@@ -194,6 +318,7 @@ pub fn place(
         pad: 3.0 * r,
         surface: surface.filter(|s| s.can_hide()),
         hidden: 0,
+        placed: Vec::new(),
     };
     // The marker first, so labels keep clear of it.
     if let Some((sx, sy)) = marker.and_then(|(mx, my)| camera.to_screen(mx, my)) {
@@ -221,7 +346,7 @@ pub fn place(
     for b in host.iter_mut().filter(|b| !b.over) {
         p.host(b);
     }
-    (p.out, count, p.hidden)
+    (p.out, count, p.hidden, p.placed)
 }
 
 impl Placer<'_> {
@@ -249,6 +374,12 @@ impl<'a> Placer<'a> {
         self.seen.get(&(class, name)).is_some_and(|v| v.iter().any(|(a, b)| (a - x).hypot(b - y) < min * self.ratio))
     }
 
+    /// A point label placed: its quads from `start` on, for fading.
+    fn record(&mut self, class: Class, name: &str, world: (f64, f64, f64), at: (f32, f32), start: usize) {
+        let range = start..self.out.len();
+        self.placed.push(Placed { key: key(class, name, (world.0, world.1)), range, world, at });
+    }
+
     fn remember(&mut self, class: Class, name: &'a str, at: (f32, f32)) {
         self.seen.entry((class, name)).or_default().push(at);
     }
@@ -261,7 +392,7 @@ impl<'a> Placer<'a> {
     }
 
     /// A label at a point (with its symbol, if any); whether it was placed.
-    fn point(&mut self, l: &'a LabelView, x: f32, y: f32, world: (f64, f64)) -> bool {
+    fn point(&mut self, l: &'a LabelView, x: f32, y: f32, world: (f64, f64, f64)) -> bool {
         let (w, h) = (self.camera.width as f32, self.camera.height as f32);
         let r = self.ratio;
         let Some(look) = self.theme.label(l.class, self.camera.zoom as f32) else { return false };
@@ -280,11 +411,13 @@ impl<'a> Placer<'a> {
             }
             let (quads, bbox) =
                 text::layout_slanted(self.atlas, &name, px, spacing, x, y, look.color, look.halo, slant(look));
-            if self.grid.hits(&bbox, self.pad) || self.hides(world) {
+            if self.grid.hits(&bbox, self.pad) || self.hides((world.0, world.1)) {
                 return false;
             }
             self.grid.insert(bbox);
+            let start = self.out.len();
             self.out.extend(quads);
+            self.record(l.class, &l.name, world, (x, y), start);
             self.remember(l.class, &l.name, (x, y));
             return true;
         }
@@ -310,7 +443,7 @@ impl<'a> Placer<'a> {
         else {
             return false;
         };
-        if self.hides(world) {
+        if self.hides((world.0, world.1)) {
             return false;
         }
         let (Some(bg), Some(symbol)) = (
@@ -330,6 +463,7 @@ impl<'a> Placer<'a> {
             look.halo,
             slant(look),
         );
+        let start = self.out.len();
         for (g, color, halo) in [(bg, icon.background, icon.halo.unwrap_or(look.halo)), (symbol, icon.symbol, [0; 4])] {
             let rect = [x + g.dx, y + g.dy, x + g.dx + g.w as f32, y + g.dy + g.h as f32];
             text::quad(&mut self.out, rect, g, color, halo);
@@ -337,6 +471,7 @@ impl<'a> Placer<'a> {
         self.out.extend(quads);
         self.grid.insert(icon_box);
         self.grid.insert(bbox);
+        self.record(l.class, &l.name, world, (x, y), start);
         self.remember(l.class, &l.name, (x, y));
         true
     }
@@ -402,7 +537,18 @@ impl<'a> Placer<'a> {
                 continue;
             }
             if let Some(quads) = self.along(&screen, &arc, centre, &glyphs, width, px, look, l) {
+                let start = self.out.len();
                 self.out.extend(quads);
+                let world = ((id.x as f64 + au as f64 / e) / n, (id.y as f64 + av as f64 / e) / n);
+                let metres = height(camera, terrain, au as f64, av as f64);
+                if let Some((x, y)) = camera.to_screen_at(world.0, world.1, metres) {
+                    self.placed.push(Placed {
+                        key: key(l.class, &l.name, world),
+                        range: start..self.out.len(),
+                        world: (world.0, world.1, metres),
+                        at: (x as f32, y as f32),
+                    });
+                }
                 placed += 1;
             }
         }
@@ -508,6 +654,73 @@ mod tests {
         // Boxes reaching outside the screen go into the border cells.
         g.insert([-50.0, -50.0, 10.0, 10.0]);
         assert!(g.hits(&[-10.0, -10.0, 0.0, 0.0], 0.0));
+    }
+
+    /// A label fades in over frames, then out where it was (moved with its anchor), then is gone; the first frame
+    /// and a reset show labels at once.
+    #[test]
+    fn labels_fade_in_and_out() {
+        let camera = Camera {
+            x: 0.5,
+            y: 0.5,
+            zoom: 10.0,
+            pitch: 0.0,
+            bearing: 0.0,
+            width: 400,
+            height: 300,
+            pixel_ratio: 1.0,
+            elevation: 0.0,
+            exaggeration: 1.0,
+        };
+        let quad = |x: f32| {
+            vec![TextVertex { pos: [x, 150.0], uv: [0.0; 2], color: [0, 0, 0, 255], halo: [255, 255, 255, 200] }; 6]
+        };
+        let placed = |out: &[TextVertex]| {
+            let world = (0.5, 0.5, 0.0);
+            let (x, y) = camera.to_screen_at(world.0, world.1, world.2).unwrap();
+            vec![Placed {
+                key: key(Class::City, "A", (0.5, 0.5)),
+                range: 0..out.len(),
+                world,
+                at: (x as f32, y as f32),
+            }]
+        };
+        let mut fades = Fades::new(200.0);
+        // First frame: at once.
+        let mut out = quad(200.0);
+        assert!(!fades.apply(&camera, placed(&out), &mut out, 0.0));
+        assert_eq!(out[0].color[3], 255);
+        fades.last = out;
+        // Gone from the placement: fades out at its anchor.
+        let mut out = Vec::new();
+        assert!(fades.apply(&camera, Vec::new(), &mut out, 50.0));
+        assert_eq!(out.len(), 6);
+        assert!((out[0].color[3] as i32 - 191).abs() <= 1 && (out[0].halo[3] as i32 - 150).abs() <= 1);
+        assert_eq!(out[0].pos, [200.0, 150.0]);
+        fades.last = out;
+        // Back again: fades in from where it was (0.75 + 0.25: done).
+        let mut out = quad(200.0);
+        assert!(!fades.apply(&camera, placed(&out), &mut out, 50.0));
+        assert_eq!(out[0].color[3], 255);
+        fades.last = out;
+        let mut out = Vec::new();
+        assert!(fades.apply(&camera, Vec::new(), &mut out, 100.0));
+        fades.last = out;
+        let mut out = Vec::new();
+        assert!(!fades.apply(&camera, Vec::new(), &mut out, 150.0));
+        assert!(out.is_empty());
+        // New after the first frame: from nothing; after a reset: at once.
+        let mut out = quad(200.0);
+        assert!(fades.apply(&camera, placed(&out), &mut out, 0.0));
+        assert_eq!(out[0].color[3], 0);
+        fades.reset();
+        let mut out = quad(200.0);
+        assert!(!fades.apply(&camera, placed(&out), &mut out, 0.0));
+        assert_eq!(out[0].color[3], 255);
+        // Off: nothing fades.
+        fades.duration_ms = 0.0;
+        let mut out = Vec::new();
+        assert!(!fades.apply(&camera, Vec::new(), &mut out, 10.0));
     }
 
     #[test]

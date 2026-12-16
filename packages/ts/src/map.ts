@@ -66,6 +66,8 @@ export interface MapOptions {
   inertia?: boolean;
   /** Leave out labels hidden behind buildings and hills (default `true`). */
   labelOcclusion?: boolean;
+  /** Milliseconds labels take to fade in and out (default 200; 0: at once). Since 0.2.6 (C ABI 1.5). */
+  labelFade?: number;
 }
 
 /** Where an animated move ends; what is left out stays as it is. */
@@ -211,6 +213,7 @@ export class BirdokuloMap extends EventTarget {
     if (options.terrain !== undefined) map.set_terrain(options.terrain);
     if (options.twoD) map.set_2d(true);
     if (options.labelOcclusion === false) map.set_label_occlusion(false);
+    if (options.labelFade !== undefined) map.set_label_fade(options.labelFade);
     const m = new BirdokuloMap(host, canvas, map, source, meta.version ?? 0, options);
     // A lost WebGL 2 context shows in the next frame: draw one at once, so an idle map tells the page too.
     (context?.canvas() ?? canvas).addEventListener("webglcontextlost", () => m.redraw(),
@@ -299,6 +302,16 @@ export class BirdokuloMap extends EventTarget {
   setLabelOcclusion(on: boolean): void {
     this.#map.set_label_occlusion(on);
     this.redraw();
+  }
+
+  /**
+   * Labels fade in and out over `ms` milliseconds (0: at once; default 200; C ABI 1.5). A jump (`setView` without
+   * a duration, `fitBounds`, a resize) shows them at once. Returns the duration in effect.
+   */
+  setLabelFade(ms: number): number {
+    const d = this.#map.set_label_fade(ms);
+    this.redraw();
+    return d;
   }
 
   /** `[lon, lat, zoom, pitch, bearing]`. */

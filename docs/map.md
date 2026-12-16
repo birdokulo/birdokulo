@@ -288,10 +288,10 @@ function (CI checks that it compiles as C99 and matches the library's symbols). 
 and byte buffers; strings the library returns stay valid until the next call of the same function on the same map;
 the library owns its buffers (tile bytes, points), so a host needs no allocator. One map is used from one thread.
 
-**ABI version:** `birdokulo_map_abi_version()` returns `major << 16 | minor` – today **1.4** (`BIRDOKULO_MAP_ABI_MAJOR`,
+**ABI version:** `birdokulo_map_abi_version()` returns `major << 16 | minor` – today **1.5** (`BIRDOKULO_MAP_ABI_MAJOR`,
 `_MINOR` in the header). A minor version only adds functions; a major version changes or removes one. Check it
 before the first call: the same major and at least the minor the host was written for. The ABI version is separate
-from the release version (0.2.0 ships ABI 1.1, 0.2.1 ABI 1.2, 0.2.2 ABI 1.3, 0.2.3 ABI 1.4). The header declares its functions
+from the release version (0.2.0 ships ABI 1.1, 0.2.1 ABI 1.2, 0.2.2 ABI 1.3, 0.2.3 to 0.2.5 ABI 1.4, 0.2.6 ABI 1.5). The header declares its functions
 `extern "C"` for C++ hosts (since 0.2.2; before, a C++ host had to wrap the `#include` itself).
 
 **Errors are values:** `birdokulo_map_new` returns NULL when the GPU cannot draw; `birdokulo_map_error(NULL)` then
@@ -420,6 +420,10 @@ into IOSurfaces"; on platforms other than iOS and macOS they exist and fail with
 `birdokulo_map_set_surface`: a surface map's surface taken away (handle NULL) and given again – the map keeps its
 size, tiles and settings, `present` returns 1 in between (see "Flutter without a copy", Android). The WASM module's
 `abi_version()` says 1.4; the web has nothing like them.
+
+New in ABI 1.5 (0.2.6): `birdokulo_map_set_label_fade` and `_label_fade` – labels that fade in and out (see
+"Labels"). The WASM module has them as `set_label_fade` and `label_fade`, and its `abi_version()` says 1.5; the
+TypeScript SDK as `labelFade` and `setLabelFade`, the Flutter package as `MapEngine.setLabelFade`.
 
 ## Embedding
 
@@ -1757,7 +1761,21 @@ already taken, so a test costs a few boxes, not all of them.
   a label whose ray hits something is left out. Measured (Berlin Mitte z16.5, pitch 60°, bearing 20°, 1600 × 1000 at
   ratio 2, M1 Max, snapshot): 63 labels left out (63 placed instead of 74), label placement 1.20–1.25 ms with the test
   against 1.09–1.31 ms without (≈ 0.1–0.2 ms, within noise); `birdokulo_map_stat` 8/9 report both per frame.
-  Labels are left out, not faded (fading needs state across frames; OPEN).
+  Labels hidden so are left out; since 0.2.6 they fade out (below).
+- **Fading** (since 0.2.6; `set_label_fade(ms)`, default 200 ms, 0 as before): placement still starts afresh every
+  frame, but each placed label has a key – its class, its name and its place in the world (to about 2 m, so the
+  same label from tiles of different levels keeps it) – and an opacity that follows it across frames. A label that
+  is placed fades in from where it was (new ones from nothing); one that is no longer placed – pushed out by
+  another, hidden, out of the view, its tile gone – fades out, drawn from the last frame's quads, moved with its
+  anchor (not laid out again) and without taking room from others. Text and halo fade together. Time passes as
+  for every animation: with the frames, or with `tick` where the host ticks; while labels fade the map counts as
+  animating (`is_animating`, `needs_redraw`), so hosts that draw on demand keep drawing until it settles. A jump
+  (`set_view`, `fit_bounds`, a resize, `set_2d`) and the first frame show the labels at once, so snapshots, raster
+  tiles and screenshots after `set_view` are as before; an animated move (`ease_to`, `fit_bounds_animated`, a
+  fling) fades. The cost: one hash per placed label and a copy of the fading ones' quads (a few hundred vertices);
+  not measured separately, within the noise of label placement (OPEN). Street names along lines change their
+  anchors at integer zoom levels (see "Along lines"), so there they cross-fade. Host labels and the marker do not
+  fade (OPEN).
 - **Style:** size, colour (by zoom, since 0.2.3), halo, capitals, italic (since 0.2.3) and zoom range per class
   from the theme (`Theme::label`); the symbols' background, symbol and halo colours (by zoom, since 0.2.4) from the
   theme too (`Theme::symbol`), and the marker takes the theme's colours.
