@@ -50,6 +50,8 @@ pub const MAP_MIN_HEIGHT: u16 = 32;
 const SEARCH_ROWS: u16 = 16;
 /// The zoom a selected result is shown at, at least.
 const RESULT_ZOOM: f64 = 16.0;
+/// How long a frame of the map's flights waits for input (about 30 frames a second).
+const FLIGHT_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
 
 /// Where the keys go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,7 +127,7 @@ impl<'a> App<'a> {
     /// Centres the map on the selected result.
     fn follow(&mut self) {
         if let (Some(map), Some(hit)) = (self.map.as_mut(), self.selected.and_then(|at| self.hits.get(at))) {
-            map.centre_on(hit.lat, hit.lon, RESULT_ZOOM);
+            map.fly_to(hit.lat, hit.lon, RESULT_ZOOM);
         }
     }
 
@@ -524,8 +526,13 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
         }
     }
     let mut mouse = false;
+    let clock = std::time::Instant::now();
     let result = (|| -> Result<(), TuiError> {
         while !app.quit {
+            // A flight of the map (to a selected result) goes on with the clock.
+            if let Some(map) = app.map.as_mut() {
+                map.animate(clock.elapsed().as_secs_f64() * 1e3);
+            }
             if app.mouse != mouse {
                 mouse = app.mouse;
                 if mouse {
@@ -547,6 +554,10 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
             }
             if images {
                 execute!(std::io::stdout(), terminal::EndSynchronizedUpdate)?;
+            }
+            // While the map flies, a frame every `FLIGHT_FRAME` unless a key or the mouse comes first.
+            if app.map.as_ref().is_some_and(|m| m.is_animating()) && !event::poll(FLIGHT_FRAME)? {
+                continue;
             }
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => app.key(key),

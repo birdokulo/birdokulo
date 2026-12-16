@@ -26,13 +26,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sixel = style == "sixel";
     let look = if sixel { Look::Pixels } else { Look::parse(style).unwrap_or(Look::Blocks) };
     let glyphs = if look == Look::Blocks { Glyphs::parse(style).ok_or("unknown glyphs")? } else { Glyphs::Quadrants };
-    let mut source = TileSource::open(std::path::Path::new(path))?;
+    let source = TileSource::open(std::path::Path::new(path))?;
+    let mut cache = birdokulo_map::TileCache::default();
     let (x, y) = lon_lat_to_world(lon, lat);
     let view = View { x, y, zoom, cols, rows, aspect: 2.0 };
     let z = (zoom.floor() as u8).min(source.max_zoom());
-    for pass in ["cold", "warm"] {
+    for (clock, pass) in [(1, "cold"), (2, "warm")] {
         let started = std::time::Instant::now();
-        let tiles: Vec<_> = view.tiles(z).into_iter().filter_map(|id| source.tile(id).map(|t| (id, t))).collect();
+        let tiles: Vec<_> =
+            view.tiles(z).into_iter().filter_map(|id| source.tile(&mut cache, clock, id).map(|t| (id, t))).collect();
         let read = started.elapsed();
         let refs: Vec<_> = tiles.iter().map(|(id, t)| (*id, t.as_ref())).collect();
         if look == Look::Pixels {
