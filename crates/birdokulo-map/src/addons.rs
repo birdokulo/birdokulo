@@ -171,7 +171,7 @@ impl Map {
             let (x1, y1) = format::lon_lat_to_world(e, s);
             [x0, y0, x1, y1]
         });
-        let max_zoom = meta.max_zoom.unwrap_or(self.max_zoom);
+        let max_zoom = meta.max_zoom.unwrap_or(self.state.max_zoom);
         self.addons.list.push(Addon { id, meta, bounds, max_zoom });
         self.reload_for_addons();
         Ok(id)
@@ -231,13 +231,13 @@ impl Map {
             None => Ok(()),
             Some(Ok(Some(bytes))) => self.install(id, &bytes),
             Some(Ok(None)) => {
-                self.tiles.insert(id, crate::Slot::Empty);
-                self.dirty = true;
+                self.state.tiles.slots.insert(id, crate::Slot::Empty);
+                self.state.dirty = true;
                 Ok(())
             }
             Some(Err(e)) => {
-                self.tiles.insert(id, crate::Slot::Empty);
-                self.dirty = true;
+                self.state.tiles.slots.insert(id, crate::Slot::Empty);
+                self.state.dirty = true;
                 Err(e)
             }
         }
@@ -245,8 +245,8 @@ impl Map {
 
     /// After add-ons change: tiles drawn so far are dropped (fetched again); tiles under way wait for the add-ons.
     fn reload_for_addons(&mut self) {
-        self.tiles.retain(|_, s| matches!(s, crate::Slot::Requested));
-        let under_way: Vec<TileId> = self.tiles.keys().copied().collect();
+        self.state.tiles.slots.retain(|_, s| matches!(s, crate::Slot::Requested));
+        let under_way: Vec<TileId> = self.state.tiles.slots.keys().copied().collect();
         for id in under_way {
             let covering: Vec<u32> = self.addons.list.iter().filter(|a| a.covers(id)).map(|a| a.id).collect();
             let p = self.addons.pending.entry(id).or_insert(Pending { base: None, parts: Vec::new() });
@@ -257,7 +257,7 @@ impl Map {
                 }
             }
         }
-        self.dirty = true;
+        self.state.dirty = true;
     }
 }
 

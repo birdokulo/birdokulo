@@ -158,7 +158,7 @@ fn refuses_what_does_not_fit() {
     assert!(m.raster_loaded(r, TileId::new(1, 0, 0), &[0; 12], 2, 2).is_err());
     assert!(m.raster_loaded(l, TileId::new(1, 0, 0), &[0; 16], 2, 2).is_err());
     m.raster_loaded(r, TileId::new(1, 0, 0), &[0; 16], 2, 2).unwrap();
-    assert!((m.metres_per_pixel() - m.camera.pixel_ratio / m.camera.pixels_per_metre()).abs() < 1e-12);
+    assert!((m.metres_per_pixel() - m.state.camera.pixel_ratio / m.state.camera.pixels_per_metre()).abs() < 1e-12);
 }
 
 /// Points not clustered are projected on the GPU (since 0.2.6): each is drawn where `project` puts it, tilted and

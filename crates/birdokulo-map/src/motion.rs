@@ -7,7 +7,10 @@
 
 use birdokulo_map_format::{lon_lat_to_world, world_to_lon_lat};
 
-use crate::{Camera, Map};
+use crate::Camera;
+#[cfg(feature = "gpu")]
+use crate::Map;
+use crate::state::{CachedTile, MapState};
 
 /// Inertia: the velocity falls by `e` every this many milliseconds (exponential decay; a drag released at
 /// 1000 px/s glides on for 250 px).
@@ -128,7 +131,7 @@ impl Arc {
     }
 }
 
-impl Map {
+impl<T: CachedTile> MapState<T> {
     /// Turns the map by `bearing` and tilts it by `pitch` degrees around a screen point (logical pixels): the ground
     /// under that point stays where it is (a twist of two fingers turns around their middle). Ignored in 2D.
     pub fn rotate_tilt_around(&mut self, bearing: f64, pitch: f64, x: f64, y: f64) {
@@ -307,6 +310,70 @@ impl Map {
     }
 }
 
+#[cfg(feature = "gpu")]
+impl Map {
+    /// Turns the map by `bearing` and tilts it by `pitch` degrees around a screen point (logical pixels): the ground
+    /// under that point stays where it is (a twist of two fingers turns around their middle). Ignored in 2D.
+    pub fn rotate_tilt_around(&mut self, bearing: f64, pitch: f64, x: f64, y: f64) {
+        self.state.rotate_tilt_around(bearing, pitch, x, y);
+    }
+
+    /// Lets the map glide on after a drag: `vx`, `vy` the pointer's velocity in logical pixels per second when it
+    /// was lifted. The velocity decays exponentially ([`FLING_TIME_CONSTANT_MS`]); advanced like every animation.
+    pub fn fling(&mut self, vx: f64, vy: f64) {
+        self.state.fling(vx, vy);
+    }
+
+    /// Moves the camera to `target` in `duration_ms` (0: at once; below 0: a duration from the distance). Short moves
+    /// ease in and out; moves of more than 1.5 viewports (at the lower zoom) zoom out and in again along a fly-to
+    /// arc. Zoom within the zoom range; in 2D pitch and bearing stay 0. A direct move of the camera cancels it.
+    pub fn ease_to(&mut self, target: CameraTarget, duration_ms: f64) {
+        self.state.ease_to(target, duration_ms);
+    }
+
+    /// [`Map::ease_to`] the view of [`Map::fit_bounds`] (at the current pitch and bearing). Returns the zoom it
+    /// will end at.
+    pub fn fit_bounds_animated(
+        &mut self,
+        west: f64,
+        south: f64,
+        east: f64,
+        north: f64,
+        padding: f64,
+        duration_ms: f64,
+    ) -> f64 {
+        self.state.fit_bounds_animated(west, south, east, north, padding, duration_ms)
+    }
+
+    /// Stops a running flight or fling where it is.
+    pub fn cancel_animation(&mut self) {
+        self.state.cancel_animation();
+    }
+
+    /// Whether a flight or a fling is running (hosts keep drawing frames while it is).
+    pub fn is_animating(&self) -> bool {
+        self.state.is_animating()
+    }
+
+    /// Advances animations by `dt_ms` milliseconds; returns whether one is still running. Once a host calls this,
+    /// frames no longer advance animations on their own: the host's clock rules.
+    pub fn tick(&mut self, dt_ms: f64) -> bool {
+        self.state.tick(dt_ms)
+    }
+
+    /// Advances animations to the host's clock `now_ms` (any monotonic milliseconds; the first call after an
+    /// animation starts only sets the clock). Returns whether one is still running.
+    pub fn advance_to(&mut self, now_ms: f64) -> bool {
+        self.state.advance_to(now_ms)
+    }
+
+    /// What a frame does: advances animations to `now_ms` unless the host ticks them itself ([`Map::tick`]).
+    /// Native frames call it with the monotonic clock; the web binding with the page's clock.
+    pub fn advance_with_frame(&mut self, now_ms: f64) {
+        self.state.advance_with_frame(now_ms);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,14 +398,22 @@ mod tests {
         assert!(a.at(a.s / 2.0).0 > w0);
     }
 
-    fn map() -> Option<Map> {
-        match crate::offscreen::device() {
-            Ok((d, q, _)) => Some(Map::new(d, q, crate::offscreen::FORMAT, 800, 600, 2.0, 14)),
-            Err(e) => {
-                eprintln!("skipped: {e}");
-                None
-            }
+    /// A tile of a host that keeps none.
+    struct NoTile;
+
+    impl CachedTile for NoTile {
+        fn bytes(&self) -> u64 {
+            0
         }
+        fn last_used(&self) -> u64 {
+            0
+        }
+        fn set_last_used(&mut self, _: u64) {}
+    }
+
+    /// The camera's state alone: animations need no GPU.
+    fn map() -> Option<MapState<NoTile>> {
+        Some(MapState::new(800, 600, 2.0, 14))
     }
 
     #[test]

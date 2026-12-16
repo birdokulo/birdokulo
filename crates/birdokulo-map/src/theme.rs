@@ -994,7 +994,7 @@ impl Map {
     /// Switches to another theme; the next frame draws with it (no tiles are fetched again).
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
-        self.dirty = true;
+        self.state.dirty = true;
     }
 
     pub fn theme(&self) -> &Theme {

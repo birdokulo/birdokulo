@@ -3,7 +3,8 @@
 //! (`docs/map.md`, "Memory"). The defaults are those of 0.2: 400 tiles in the cache, 160 drawn at once, no byte
 //! limit.
 
-use crate::{Map, Slot};
+#[cfg(feature = "gpu")]
+use crate::Map;
 
 /// Tiles kept before the least recently used go (the default of [`Limits::cache_tiles`]).
 pub const DEFAULT_CACHE_TILES: usize = 400;
@@ -52,39 +53,28 @@ pub mod trim {
     pub const EVERYTHING: u32 = 2;
 }
 
+#[cfg(feature = "gpu")]
 impl Map {
     /// Sets the cache and drawing limits (values out of range are clamped; see [`Limits`]). Takes effect with the
     /// next tile loaded or frame drawn; returns the limits in effect.
     pub fn set_limits(&mut self, limits: Limits) -> Limits {
-        self.limits = Limits {
-            cache_tiles: limits.cache_tiles.max(16),
-            cache_bytes: limits.cache_bytes,
-            max_tiles: limits.max_tiles.clamp(16, 1024),
-        };
-        self.dirty = true;
-        self.evict();
-        self.limits
+        self.state.set_limits(limits)
     }
 
     pub fn limits(&self) -> Limits {
-        self.limits
+        self.state.limits()
     }
 
     /// What the map holds now.
     pub fn memory(&self) -> MemoryReport {
-        let mut r =
-            MemoryReport { fixed_bytes: self.gpu.fixed_bytes() + self.atlas.pixels.len() as u64, ..Default::default() };
-        for slot in self.tiles.values() {
-            match slot {
-                Slot::Ready(t) => {
-                    r.tiles_loaded += 1;
-                    r.tile_bytes += t.bytes;
-                }
-                Slot::Empty => r.tiles_empty += 1,
-                Slot::Requested => r.tiles_in_flight += 1,
-            }
+        let (tiles_loaded, tiles_empty, tiles_in_flight) = self.state.tiles.counts();
+        MemoryReport {
+            tiles_loaded,
+            tiles_empty,
+            tiles_in_flight,
+            tile_bytes: self.state.tiles.bytes(),
+            fixed_bytes: self.gpu.fixed_bytes() + self.atlas.pixels.len() as u64,
         }
-        r
     }
 
     /// Gives memory back ([`trim::UNUSED_TILES`] or [`trim::EVERYTHING`]); returns the bytes freed (as
@@ -94,24 +84,15 @@ impl Map {
             return 0;
         }
         let before = self.memory();
-        let frame = self.frame;
-        self.tiles.retain(|_, slot| match slot {
-            Slot::Requested => true,
-            Slot::Empty => level < trim::EVERYTHING,
-            Slot::Ready(t) => level < trim::EVERYTHING && t.last_used >= frame,
-        });
-        self.dirty = true;
+        let frame = self.state.frame;
+        self.state.tiles.trim(level, frame);
+        self.state.dirty = true;
         let after = self.memory();
         (before.tile_bytes + before.fixed_bytes).saturating_sub(after.tile_bytes + after.fixed_bytes)
     }
-
-    /// Bytes of the loaded tiles.
-    pub(crate) fn tile_bytes(&self) -> u64 {
-        self.tiles.values().map(|s| if let Slot::Ready(t) = s { t.bytes } else { 0 }).sum()
-    }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(all(test, feature = "gpu", not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 

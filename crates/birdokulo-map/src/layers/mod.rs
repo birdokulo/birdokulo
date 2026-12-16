@@ -519,7 +519,7 @@ impl Map {
         self.host.next_id += 1;
         let id = self.host.next_id;
         self.host.layers.push(Layer::new(id, kind));
-        self.dirty = true;
+        self.state.dirty = true;
         id
     }
 
@@ -535,7 +535,7 @@ impl Map {
     pub fn layer_remove(&mut self, layer: u32) -> bool {
         let before = self.host.layers.len();
         self.host.layers.retain(|l| l.id != layer);
-        self.dirty = true;
+        self.state.dirty = true;
         self.host.layers.len() < before
     }
 
@@ -554,7 +554,7 @@ impl Map {
         let l = self.host.layers.remove(i);
         let at = position.min(self.host.layers.len());
         self.host.layers.insert(at, l);
-        self.dirty = true;
+        self.state.dirty = true;
         true
     }
 
@@ -665,14 +665,14 @@ impl Map {
             });
         }
         l.changed();
-        self.dirty = true;
+        self.state.dirty = true;
         Ok(())
     }
 
     /// Removes the features with these ids; returns how many went.
     pub fn layer_remove_features(&mut self, layer: u32, ids: &[u64]) -> Result<usize, LayerError> {
         let gone = self.host.layer(layer)?.remove_ids(ids);
-        self.dirty = true;
+        self.state.dirty = true;
         Ok(gone)
     }
 
@@ -684,7 +684,7 @@ impl Map {
         if let Some(r) = &mut l.raster {
             r.clear();
         }
-        self.dirty = true;
+        self.state.dirty = true;
         Ok(())
     }
 
@@ -703,7 +703,7 @@ impl Map {
             l.heights.clear();
         }
         l.style_rev += 1;
-        self.dirty = true;
+        self.state.dirty = true;
         Ok(())
     }
 
@@ -719,7 +719,7 @@ impl Map {
         let l = self.host.layer(layer)?;
         l.style.colors = rgba.iter().map(|c| style::rgba(*c)).collect();
         l.style_rev += 1;
-        self.dirty = true;
+        self.state.dirty = true;
         Ok(())
     }
 
@@ -728,13 +728,13 @@ impl Map {
         let l = self.host.layer(layer)?;
         l.selected = ids.iter().copied().collect();
         l.style_rev += 1;
-        self.dirty = true;
+        self.state.dirty = true;
         Ok(())
     }
 
     pub fn layer_set_visible(&mut self, layer: u32, visible: bool) -> Result<(), LayerError> {
         self.host.layer(layer)?.style.visible = visible;
-        self.dirty = true;
+        self.state.dirty = true;
         Ok(())
     }
 
@@ -752,7 +752,7 @@ impl Map {
                 l.labels.insert(*id, t);
             }
         }
-        self.dirty = true;
+        self.state.dirty = true;
         Ok(())
     }
 
@@ -783,7 +783,7 @@ impl Map {
             l.clusters_stale = true;
             l.heights.clear();
         }
-        self.dirty = true;
+        self.state.dirty = true;
         Ok(true)
     }
 
@@ -811,7 +811,7 @@ impl Map {
         ratio: f32,
     ) -> Result<(), LayerError> {
         self.host.symbols.add_image(id, rgba, width, height, ratio).map_err(LayerError::Input)?;
-        self.dirty = true;
+        self.state.dirty = true;
         Ok(())
     }
 
@@ -830,29 +830,29 @@ impl Map {
             .symbols
             .add_shape(id, shape, size, style::rgba(fill), style::rgba(stroke), stroke_width)
             .map_err(LayerError::Input)?;
-        self.dirty = true;
+        self.state.dirty = true;
         Ok(())
     }
 
     pub fn symbol_remove(&mut self, id: u32) -> bool {
-        self.dirty = true;
+        self.state.dirty = true;
         self.host.symbols.remove(id)
     }
 
     /// Metres per logical pixel at the centre of the view (across the screen: in a tilted view, distances up the
     /// screen are foreshortened). For a scale bar.
     pub fn metres_per_pixel(&self) -> f64 {
-        self.camera.pixel_ratio / self.camera.pixels_per_metre()
+        self.state.camera.pixel_ratio / self.state.camera.pixels_per_metre()
     }
 
     /// Height of the ground at a world point (true metres) for host features, from the loaded tile of the highest
     /// level up to the camera's (tiles above it are rarely there).
     fn host_ground(&self, x: f64, y: f64) -> f32 {
-        let top = (self.camera.zoom.ceil().max(0.0) as u8).min(self.max_zoom);
+        let top = (self.state.camera.zoom.ceil().max(0.0) as u8).min(self.state.max_zoom);
         for z in (0..=top).rev() {
             let n = (1u64 << z) as f64;
             let id = TileId::new(z, (x * n).floor() as u32, (y * n).floor() as u32);
-            if let Some(crate::Slot::Ready(t)) = self.tiles.get(&id)
+            if let Some(crate::Slot::Ready(t)) = self.state.tiles.slots.get(&id)
                 && let Some(g) = &t.terrain
             {
                 let e = EXTENT as f64;
@@ -865,7 +865,7 @@ impl Map {
     /// Raster tiles to fetch now, nearest first: `(layer, tile)`. Answer each with [`Map::raster_loaded`] or
     /// [`Map::raster_missing`].
     pub fn raster_requests(&mut self) -> Vec<(u32, TileId)> {
-        let zoom = self.camera.zoom;
+        let zoom = self.state.camera.zoom;
         let mut out = Vec::new();
         let wanted: Vec<(u32, Vec<TileId>)> = self
             .host
@@ -939,13 +939,13 @@ impl Map {
         );
         let p = &self.gpu.layers;
         let group = draw::Pipelines::image_group(device, &p.texture_layout, &p.sampler, &texture);
-        let frame = self.frame;
+        let frame = self.state.frame;
         let l = self.host.layer(layer)?;
         let Some(r) = &mut l.raster else { return Err(LayerError::Kind(l.kind)) };
         r.settle(id);
         r.tiles.insert(id, raster::Slot::Ready { group, last_used: frame });
         r.evict(frame);
-        self.dirty = true;
+        self.state.dirty = true;
         Ok(())
     }
 
@@ -955,19 +955,19 @@ impl Map {
         let Some(r) = &mut l.raster else { return Err(LayerError::Kind(l.kind)) };
         r.settle(id);
         r.tiles.insert(id, raster::Slot::Missing);
-        self.dirty = true;
+        self.state.dirty = true;
         Ok(())
     }
 
     /// The tiles of a raster source covering the screen, nearest first (as the map's own, at the source's levels).
     fn raster_tiles(&self, r: &raster::Raster) -> Vec<TileId> {
-        let poly = self.footprint();
+        let poly = self.state.footprint();
         if poly.len() < 3 {
             return Vec::new();
         }
-        let top = (self.camera.zoom.floor().max(0.0) as u8).min(r.max_level);
-        let (cx, cy, ch) = self.camera.position();
-        let near = self.camera.distance() / self.camera.world_pixels();
+        let top = (self.state.camera.zoom.floor().max(0.0) as u8).min(r.max_level);
+        let (cx, cy, ch) = self.state.camera.position();
+        let near = self.state.camera.distance() / self.state.camera.world_pixels();
         let mut out: Vec<(f64, TileId)> = Vec::new();
         let mut stack = vec![TileId::new(0, 0, 0)];
         while let Some(t) = stack.pop() {
@@ -978,7 +978,7 @@ impl Map {
             }
             let (dx, dy) = (cx.clamp(rect[0], rect[2]) - cx, cy.clamp(rect[1], rect[3]) - cy);
             let dist = (dx * dx + dy * dy + ch * ch).sqrt();
-            let wanted = self.camera.zoom - (dist / (near * 1.5)).max(1.0).log2();
+            let wanted = self.state.camera.zoom - (dist / (near * 1.5)).max(1.0).log2();
             let level = (wanted.floor().max(0.0) as u8).min(top);
             if t.z >= level {
                 if t.z >= r.min_level {
@@ -997,16 +997,16 @@ impl Map {
 
     /// Whether ground heights matter now (terrain shown and the view close enough to see them).
     fn host_heights(&self) -> bool {
-        self.camera.exaggeration > 0.0
+        self.state.camera.exaggeration > 0.0
     }
 
     /// The points and clusters of a point layer this frame shows (on the screen, with their sizes), in drawing
     /// order. With `refresh`, heights older than the terrain are looked up again.
     fn shown_points(&self, l: &Layer, symbols: &symbols::Symbols, heights: &[(u64, f32)]) -> Vec<Shown> {
-        let zoom = self.camera.zoom;
-        let r = self.camera.pixel_ratio as f32;
-        let proj = Projector::new(&self.camera);
-        let (w, h) = (self.camera.width as f32, self.camera.height as f32);
+        let zoom = self.state.camera.zoom;
+        let r = self.state.camera.pixel_ratio as f32;
+        let proj = Projector::new(&self.state.camera);
+        let (w, h) = (self.state.camera.width as f32, self.state.camera.height as f32);
         let all: Vec<u32>;
         let nodes: &[u32] = match l.active_clusters() {
             Some(index) => match index.level(zoom) {
@@ -1070,13 +1070,13 @@ impl Map {
     pub(crate) fn host_prepare(&mut self) -> HostFrame {
         let mut host = std::mem::take(&mut self.host);
         let mut out = HostFrame::default();
-        let zoom = self.camera.zoom;
-        let ratio = self.camera.pixel_ratio as f32;
+        let zoom = self.state.camera.zoom;
+        let ratio = self.state.camera.pixel_ratio as f32;
         host.symbols.set_ratio(ratio);
         let terrain = host.terrain_rev;
         let heights = self.host_heights();
-        let poly = self.footprint();
-        let frame_no = self.frame;
+        let poly = self.state.footprint();
+        let frame_no = self.state.frame;
         let mut labels = 0usize;
         for l in &mut host.layers {
             if !l.style.shown(zoom) {
@@ -1150,13 +1150,13 @@ impl Map {
         if shown.is_empty() {
             return;
         }
-        let r = self.camera.pixel_ratio as f32;
+        let r = self.state.camera.pixel_ratio as f32;
         let tested = l.style.depth_test;
-        let depth = depth_params(&self.camera, tested);
-        let proj = Projector::new(&self.camera);
+        let depth = depth_params(&self.state.camera, tested);
+        let proj = Projector::new(&self.state.camera);
         let n = (1u64 << BUCKET_ZOOM) as f64;
         let max = (1u32 << BUCKET_ZOOM) - 1;
-        let (cx, cy) = (self.camera.x, self.camera.y);
+        let (cx, cy) = (self.state.camera.x, self.state.camera.y);
         let tile = TileId::new(BUCKET_ZOOM, ((cx * n) as u32).min(max), ((cy * n) as u32).min(max));
         let start = (out.frame.points.len() as u64 / draw::POINT_LEN) as u32;
         let text_start = out.frame.text.len() as u32;
@@ -1182,7 +1182,7 @@ impl Map {
             }
         }
         let end = (out.frame.points.len() as u64 / draw::POINT_LEN) as u32;
-        let uniform = out.frame.uniform(&self.camera.tile_matrix(tile), [0.0, r, 1.0, 0.0], [0.0; 4], depth);
+        let uniform = out.frame.uniform(&self.state.camera.tile_matrix(tile), [0.0, r, 1.0, 0.0], [0.0; 4], depth);
         out.frame.items[stage as usize].push(Item::Points { depth: tested, uniform, buffer: None, range: start..end });
         let text_end = out.frame.text.len() as u32;
         if text_end > text_start {
@@ -1205,11 +1205,11 @@ impl Map {
     ) {
         let style = &l.style;
         let Some(text) = l.labels.get(&f.id) else { return };
-        if *labels >= MAX_HOST_LABELS || (self.camera.zoom as f32) < style.label.min_zoom {
+        if *labels >= MAX_HOST_LABELS || (self.state.camera.zoom as f32) < style.label.min_zoom {
             return;
         }
         *labels += 1;
-        let r = self.camera.pixel_ratio as f32;
+        let r = self.state.camera.pixel_ratio as f32;
         let px = style.label.size * r;
         let (_, width) = text::shape(&mut self.atlas, text, px, 0.0);
         let cy = s.y - s.lift;
@@ -1253,12 +1253,12 @@ impl Map {
             l.point_buckets = PointBucket::build(l);
             l.point_buckets_stale = false;
         }
-        let r = self.camera.pixel_ratio as f32;
+        let r = self.state.camera.pixel_ratio as f32;
         let tested = l.style.depth_test;
-        let depth = depth_params(&self.camera, tested);
-        let radius = l.style.radius.at(self.camera.zoom as f32) * r;
+        let depth = depth_params(&self.state.camera, tested);
+        let radius = l.style.radius.at(self.state.camera.zoom as f32) * r;
         // Symbols reach beyond their points: buckets are taken that far around the visible ground.
-        let margin = 128.0 * self.camera.pixel_ratio / self.camera.world_pixels();
+        let margin = 128.0 * self.state.camera.pixel_ratio / self.state.camera.world_pixels();
         let mut buckets = std::mem::take(&mut l.point_buckets);
         for b in &mut buckets {
             let bbox = [b.bbox[0] - margin, b.bbox[1] - margin, b.bbox[2] + margin, b.bbox[3] + margin];
@@ -1305,7 +1305,8 @@ impl Map {
                 }
                 b.written = rev;
             }
-            let uniform = out.frame.uniform(&self.camera.tile_matrix(b.tile), [radius, r, 1.0, 0.0], [0.0; 4], depth);
+            let uniform =
+                out.frame.uniform(&self.state.camera.tile_matrix(b.tile), [radius, r, 1.0, 0.0], [0.0; 4], depth);
             out.frame.items[stage as usize].push(Item::Points {
                 depth: tested,
                 uniform,
@@ -1327,16 +1328,17 @@ impl Map {
         labels: &mut usize,
         terrain: u64,
     ) {
-        if l.labels.is_empty() || *labels >= MAX_HOST_LABELS || (self.camera.zoom as f32) < l.style.label.min_zoom {
+        if l.labels.is_empty() || *labels >= MAX_HOST_LABELS || (self.state.camera.zoom as f32) < l.style.label.min_zoom
+        {
             return;
         }
         l.index();
         let mut order: Vec<u32> = l.labels.keys().filter_map(|id| l.index.get(id)).flatten().copied().collect();
         order.sort_unstable();
-        let proj = Projector::new(&self.camera);
-        let tested = l.style.depth_test && self.camera.exaggeration > 0.0;
-        let r = self.camera.pixel_ratio as f32;
-        let (w, h) = (self.camera.width as f32, self.camera.height as f32);
+        let proj = Projector::new(&self.state.camera);
+        let tested = l.style.depth_test && self.state.camera.exaggeration > 0.0;
+        let r = self.state.camera.pixel_ratio as f32;
+        let (w, h) = (self.state.camera.width as f32, self.state.camera.height as f32);
         let heights = self.host_heights();
         for i in order {
             if *labels >= MAX_HOST_LABELS {
@@ -1359,8 +1361,11 @@ impl Map {
             let Some((sx, sy)) = proj.screen(x, y, metres) else { continue };
             let (sx, sy) = (sx as f32, sy as f32);
             let (half, lift) = point_size(l, f, symbols);
-            let half =
-                if half[0] < 0.0 { [l.style.radius.at(self.camera.zoom as f32) * r; 2] } else { half.map(|v| v * r) };
+            let half = if half[0] < 0.0 {
+                [l.style.radius.at(self.state.camera.zoom as f32) * r; 2]
+            } else {
+                half.map(|v| v * r)
+            };
             let lift = lift * r;
             if sx + half[0] < 0.0 || sx - half[0] > w || sy + half[1] < 0.0 || sy - half[1] - 2.0 * lift > h {
                 continue;
@@ -1390,8 +1395,8 @@ impl Map {
         }
         let device = &self.gpu.device;
         let queue = &self.gpu.queue;
-        let r = self.camera.pixel_ratio as f32;
-        let zoom = self.camera.zoom as f32;
+        let r = self.state.camera.pixel_ratio as f32;
+        let zoom = self.state.camera.zoom as f32;
         let style = &l.style;
         let (width, selected_width) = if polygons {
             (style.stroke_width * r, style.selected.width * r)
@@ -1399,7 +1404,7 @@ impl Map {
             (style.width.at(zoom) * r, style.selected.width * r)
         };
         let tested = style.depth_test;
-        let depth = depth_params(&self.camera, tested);
+        let depth = depth_params(&self.state.camera, tested);
         let mut fills = Vec::new();
         let mut lines = Vec::new();
         for b in &mut l.buckets {
@@ -1501,7 +1506,7 @@ impl Map {
             let heights_rev = b.heights_rev;
             let Some(g) = &mut b.gpu else { continue };
             (g.height_rev, g.style_rev) = (heights_rev, l.style_rev);
-            let matrix = self.camera.tile_matrix(b.tile);
+            let matrix = self.state.camera.tile_matrix(b.tile);
             if let (Some(geometry), Some(colours), Some(index)) = (&g.fill_geometry, &g.fill_style, &g.fill_index) {
                 let uniform = frame.uniform(&matrix, [0.0, 0.0, style.opacity, 0.0], [0.0; 4], depth);
                 fills.push(Item::Fill {
@@ -1533,7 +1538,7 @@ impl Map {
     fn raster_frame(&self, l: &mut Layer, frame: &mut Frame, stage: Stage, terrain: u64, heights: bool, frame_no: u64) {
         let opacity = l.style.opacity;
         let tested = l.style.depth_test;
-        let depth = depth_params(&self.camera, tested);
+        let depth = depth_params(&self.state.camera, tested);
         let Some(r) = &mut l.raster else { return };
         let tiles = self.raster_tiles(r);
         let rev = if heights { terrain } else { u64::MAX - 1 };
@@ -1566,7 +1571,7 @@ impl Map {
                     buffer
                 }
             };
-            let uniform = frame.uniform(&self.camera.tile_matrix(id), [0.0, 0.0, opacity, 0.0], uv, depth);
+            let uniform = frame.uniform(&self.state.camera.tile_matrix(id), [0.0, 0.0, opacity, 0.0], uv, depth);
             frame.items[stage as usize].push(Item::Raster { depth: tested, uniform, mesh, group });
         }
         r.evict(frame_no);
@@ -1599,11 +1604,11 @@ impl Map {
     /// first (layers in reverse drawing order, later features first); for clusters up to `max_leaves` of their
     /// points' ids. As the map is drawn now: tilted and turned views included.
     pub fn pick(&self, x: f64, y: f64, radius: f64, max_leaves: usize) -> Vec<Hit> {
-        let r = self.camera.pixel_ratio;
+        let r = self.state.camera.pixel_ratio;
         let (px, py) = (x * r, y * r);
         let radius = if radius.is_finite() { radius.max(0.0) * r } else { 0.0 };
-        let zoom = self.camera.zoom;
-        let proj = Projector::new(&self.camera);
+        let zoom = self.state.camera.zoom;
+        let proj = Projector::new(&self.state.camera);
         let mut order: Vec<&Layer> = self.host.layers.iter().filter(|l| l.style.shown(zoom)).collect();
         order.sort_by_key(|l| l.stage() as u8);
         let mut out: Vec<Hit> = Vec::new();
@@ -1668,13 +1673,13 @@ impl Map {
                         (px - reach, py + reach),
                     ];
                     let world: Option<Vec<(f64, f64)>> =
-                        corners.iter().map(|&(a, b)| self.camera.to_world(a, b)).collect();
+                        corners.iter().map(|&(a, b)| self.state.camera.to_world(a, b)).collect();
                     let near = world.map(|w| {
                         w.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| {
                             [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]
                         })
                     });
-                    let ground = self.camera.to_world(px, py);
+                    let ground = self.state.camera.to_world(px, py);
                     let mut found: Vec<u32> = Vec::new();
                     // Buckets are built when first drawn; after a change not yet drawn, build them here.
                     let built;
