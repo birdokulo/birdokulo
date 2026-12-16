@@ -54,6 +54,67 @@ Sources (official): AdV product page `adv-online.de/de/produkte/hauskoordinaten-
 `gdz.bkg.bund.de` (HK-DE, terms of use); ZSHH `ldbv.bayern.de/vermessung/zshh/hk-de.html`; the states' pages and
 metadata named in the table, and the GDI-DE catalogue `gdk.gdi-de.org`.
 
+## Publishing index files: the licences and the ODbL
+
+Whether the project may publish index files of its own that hold the official house coordinates ([spec
+§ 7.3](spec.md#73-licences-of-the-data)). Read 2026-12-14 from the licence texts and from OpenStreetMap's own
+assessments; the states' licences are those in the table above. This is no legal advice; a legal review is **OPEN**.
+
+**Facts alone are free, the collection is not.** A street name, a house number or a coordinate belongs to nobody.
+A database of them is protected by the maker's right (§§ 87a ff. UrhG, Directive 96/9/EC), and extracting a
+substantial part counts even after it was processed or moved into another format (CJEU C-304/07, *Directmedia*). An
+index with every address of a state is such a part. And it shows where it came from: the build scripts name the
+sources, the coverage and the spellings are the official ones. So each state's licence decides.
+
+**The three licences, against the ODbL:**
+
+- **dl-de/zero-2.0** (`govdata.de/dl-de/zero-2-0`): any use, without conditions. Fits into an ODbL database.
+- **dl-de/by-2.0** (`govdata.de/dl-de/by-2-0`): any use, also combining with other data into new datasets, if the
+  source note names the provider, the licence and the dataset (URI), and changes are marked. The text says nothing
+  about sublicensing or about downstream users; whether the note must travel with every later use is interpretation.
+  A study of the state of NRW reads it as a downstream duty, and OpenStreetMap's Licensing Working Group agrees and
+  asks for permission before using such data (`osmfoundation.org/wiki/Licence/Licence_Compatibility`; the study
+  itself not read: OPEN). The ODbL cannot pass that duty on: a produced work (a map, an answer) needs only a notice
+  that it comes from the database, not each state's note.
+- **CC BY 4.0**: adapted material may carry another licence if recipients can still comply with CC BY (3(a)(4)). The
+  hard point is 2(a)(5)(B), no effective technological measures on the material; the ODbL allows them if an
+  unrestricted copy is offered too. The Working Group names this clause as the incompatibility and asks for a waiver
+  (`blog.openstreetmap.org/2017/03/17/use-of-cc-by-data/`); the attribution it sees as courtesy rather than law. This
+  holds for any ODbL database, not only OpenStreetMap.
+
+**Per state, for one index file under the ODbL:**
+
+| State | Licence | In an ODbL index file |
+|---|---|---|
+| Berlin, Nordrhein-Westfalen | dl-de/zero-2.0 | yes |
+| Hessen | dl-de/zero-2.0 (free under § 18 HVGG; page not re-read 2026-12-13) | yes, once the licence is confirmed (OPEN) |
+| Baden-Württemberg, Brandenburg, Hamburg, Rheinland-Pfalz, Sachsen, Sachsen-Anhalt | dl-de/by-2.0 | not without permission (downstream attribution) |
+| Saarland | dl-de/by-2.0 or CC BY 4.0 (pages differ) | not without permission; licence OPEN |
+| Bremen, Mecklenburg-Vorpommern, Niedersachsen, Schleswig-Holstein | CC BY 4.0 | not without a waiver (2(a)(5)(B)) |
+| Thüringen | CC BY 4.0 | – (downloads off) |
+| Bayern | contract, paid | no |
+
+Permissions some states gave OpenStreetMap (listed on `wiki.openstreetmap.org/wiki/Contributors`, Germany: e.g.
+Sachsen, Mecklenburg-Vorpommern, Berlin) do not extend to birdokulo. Brandenburg's terms drop the source note where
+its data is only a minor part of a work; in an index for Brandenburg the house coordinates are the main part.
+
+**What follows:**
+
+1. An index file of OpenStreetMap with Berlin, Nordrhein-Westfalen and Hessen can be published under the ODbL.
+2. **One file per source, under its own licence** – the layers of [spec § 7.2](spec.md#72-build): a state's file
+   holds only its own data and is passed on under the state's licence with its note (the licences above allow
+   that); OpenStreetMap's file under the ODbL. They are combined only when searched, and every answer names its
+   sources (`attribution`). Whether this keeps the whole a collective database in the sense of ODbL 4.5 rather than a
+   derived one: OPEN (legal review). A state's file must then take nothing from OpenStreetMap, postcodes included:
+   `birdokulo build --hk` without `--osm` reads the state's file alone (the HK-DE reader uses no OpenStreetMap data),
+   and a missing postcode is taken from the OpenStreetMap layer only when searched.
+3. For a single file with everything: permission from each state with dl-de/by-2.0 and a waiver of 2(a)(5)(B) from
+   each with CC BY 4.0 – OpenStreetMap's templates (`osmfoundation.org/wiki/Licence/Waiver_and_Permission_Templates`,
+   not read) could serve as a model.
+
+Users who build an index for themselves ([building the data](build-data.md)) are not affected by any of this; it
+concerns only files the project passes on.
+
 # 3D building models (LoD2) by state
 
 For the later map with 3D buildings (spec § 12), and in Bayern as a source of addresses. Researched 2026-12-11 from

@@ -13,9 +13,10 @@ download the sources and build both yourself; this page takes you from nothing t
   a smaller area.
 
 Later the project will publish index files of its own, once the licence question (combining OpenStreetMap's ODbL with
-the states' licences in one file, [spec § 11](spec.md)) is settled. The workflows *Data* and *Map data*
-(`.github/workflows/data.yml`, `map-data.yml`) can build the same files, but they run only by hand and only into a
-draft release that nobody publishes until then.
+the states' licences in one file, [spec § 11](spec.md); the assessment so far:
+[sources](sources.md#publishing-index-files-the-licences-and-the-odbl)) is settled. The workflows *Data* and *Map
+data* (`.github/workflows/data.yml`, `map-data.yml`) can build the same files, but they run only by hand and only into
+a draft release that nobody publishes until then.
 
 Every number on this page was measured on one machine – an Apple M1 Max laptop (10 cores, 64 GB, SSD), macOS,
 `/usr/bin/time -l` (*peak footprint* is the memory the system charges the process at its worst, *peak RSS* what was

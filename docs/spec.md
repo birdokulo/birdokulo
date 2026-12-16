@@ -446,10 +446,12 @@ new one replaces it by rename, never in place ([operation](operation.md#changing
 
 ### 7.3 Licences of the data
 
-OpenStreetMap is ODbL with share-alike; official data is mostly under dl-de/by-2.0, dl-de/zero-2.0 or CC BY 4.0
-(per state: OPEN). birdokulo keeps them as **separate layers with their source on every address** and links them only by
-reference, so that an index is a collective database rather than one derived database (OPEN: legal review). Every
-answer and the documentation name the sources as their licences require.
+OpenStreetMap is ODbL with share-alike; official data is under dl-de/by-2.0, dl-de/zero-2.0 or CC BY 4.0, Bayern's
+under contract ([per state and against the ODbL](sources.md#publishing-index-files-the-licences-and-the-odbl),
+2026-12-14: only dl-de/zero-2.0 fits into one ODbL file without permission). birdokulo keeps them as **separate
+layers with their source on every address** and links them only by reference, so that an index is a collective
+database rather than one derived database (OPEN: legal review). Every answer and the documentation name the sources as
+their licences require.
 
 ## 8. Quality and test corpus
 
@@ -670,7 +672,10 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
   and disk suffice is checked on the first run (OPEN); how sources that need an account (Brandenburg via GEOBROKER) or
   a download job (Schleswig-Holstein) get into CI; whether release assets (2 GiB a file on GitHub) carry the index files
   or a download server of our own.
-- Combining ODbL and official licences in one index file (§ 7.3).
+- Combining ODbL and official licences in one index file (§ 7.3): assessed 2026-12-14
+  ([sources](sources.md#publishing-index-files-the-licences-and-the-odbl)) – one ODbL file with OpenStreetMap,
+  Berlin, Nordrhein-Westfalen and Hessen; the other states as files of their own under their licences, or with
+  their permission. Legal review, Hessen's licence and the NRW study on dl-de/by-2.0: OPEN.
 - Whether parser and normalisation become MIT too, for offline apps.
 - Fraction house numbers (`12/1`) vs lists (`72/74`) – check against the data.
 - Target values (§ 9); index size for Berlin/Brandenburg, Germany, Europe, the planet.
