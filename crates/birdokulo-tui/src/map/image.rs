@@ -8,7 +8,9 @@
 //!   whose colour names the image and whose diacritics its row and column – text that tmux keeps in place.
 //! - **iTerm2** (iterm2.com/documentation-images.html): a PNG in the cells, the names written over it again after it.
 //! - **Sixel** (DEC VT330/VT340; as xterm, foot and WezTerm read it): the pixels in at most 256 colours – the most
-//!   frequent ones, the rest the nearest of them –, the names written over it again after it.
+//!   frequent ones, the rest the nearest of them –, the names written over it again after it. In a tmux that does
+//!   not draw Sixel itself, `--pixels sixel` sends it through tmux to the terminal outside (`allow-passthrough on`),
+//!   placed by the pane's position, which tmux is asked for.
 //!
 //! Which one a terminal shows is found at start (`detect`).
 
@@ -69,6 +71,8 @@ pub enum Protocol {
     KittyTmux,
     Iterm2,
     Sixel,
+    /// Sixel sent through tmux to the terminal outside, placed by the pane's position.
+    SixelTmux,
 }
 
 impl Protocol {
@@ -89,12 +93,13 @@ impl Protocol {
             Protocol::KittyTmux => "kitty via tmux",
             Protocol::Iterm2 => "iterm2",
             Protocol::Sixel => "sixel",
+            Protocol::SixelTmux => "sixel via tmux",
         }
     }
 
     /// Whether names have to be written over the image again after it (it covers the cells' text).
     fn covers_text(self) -> bool {
-        matches!(self, Protocol::Iterm2 | Protocol::Sixel)
+        matches!(self, Protocol::Iterm2 | Protocol::Sixel | Protocol::SixelTmux)
     }
 }
 
@@ -126,11 +131,15 @@ pub struct Image {
     hide: Option<Rect>,
     /// Where the image stands.
     area: Option<Rect>,
+    /// Where tmux's pane begins in the terminal outside, in cells (column, row): for Sixel through tmux, which is
+    /// placed there by the terminal's own cursor.
+    pub pane: (u16, u16),
 }
 
 impl Image {
     pub fn new(protocol: Protocol) -> Image {
-        Image { protocol, key: None, pending: None, shown: None, hide: None, area: None }
+        let pane = if protocol == Protocol::SixelTmux { tmux_pane().unwrap_or((0, 0)) } else { (0, 0) };
+        Image { protocol, key: None, pending: None, shown: None, hide: None, area: None, pane }
     }
 
     /// Whether the image for `key` is on the screen or about to be.
@@ -175,7 +184,7 @@ impl Image {
                     }
                 }
                 // Images in the cells go when the cells are written: blank them.
-                Protocol::Iterm2 | Protocol::Sixel => {
+                Protocol::Iterm2 | Protocol::Sixel | Protocol::SixelTmux => {
                     write!(out, "\x1b7\x1b[0m")?;
                     for row in area.y..area.y + area.height {
                         write!(out, "\x1b[{};{}H{:w$}", row + 1, area.x + 1, "", w = usize::from(area.width))?;
@@ -227,6 +236,15 @@ impl Image {
                 )?;
             }
             Protocol::Sixel => out.write_all(&sixel(w, h, &pixels))?,
+            Protocol::SixelTmux => {
+                // tmux's cursor is not the terminal's: the image is placed by a cursor move of its own, inside the
+                // passthrough, and the terminal's cursor put back after it.
+                let (col, row) = (self.pane.0 + area.x + 1, self.pane.1 + area.y + 1);
+                let mut seq = format!("\x1b7\x1b[{row};{col}H").into_bytes();
+                seq.extend_from_slice(&sixel(w, h, &pixels));
+                seq.extend_from_slice(b"\x1b8");
+                out.write_all(&tmux_passthrough(&seq))?;
+            }
         }
         if self.protocol.covers_text() {
             write_cells(out, area, &overlay)?;
@@ -235,14 +253,53 @@ impl Image {
         out.flush()
     }
 
-    /// A Kitty sequence, wrapped for tmux to pass it on (its escape characters doubled) where it goes through tmux.
+    /// A Kitty sequence, wrapped for tmux to pass it on where it goes through tmux.
     fn kitty(&self, out: &mut impl Write, seq: &str) -> io::Result<()> {
         if self.protocol == Protocol::KittyTmux {
-            write!(out, "\x1bPtmux;{}\x1b\\", seq.replace('\x1b', "\x1b\x1b"))
+            out.write_all(&tmux_passthrough(seq.as_bytes()))
         } else {
             out.write_all(seq.as_bytes())
         }
     }
+}
+
+/// A sequence wrapped for tmux to pass it on to the terminal outside: `DCS tmux; … ST`, its escape characters
+/// doubled (tmux's `allow-passthrough`).
+pub fn tmux_passthrough(seq: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(seq.len() + 16);
+    out.extend_from_slice(b"\x1bPtmux;");
+    for &b in seq {
+        if b == 0x1b {
+            out.push(0x1b);
+        }
+        out.push(b);
+    }
+    out.extend_from_slice(b"\x1b\\");
+    out
+}
+
+/// Where the current tmux pane begins in the terminal outside (column, row), asked of tmux
+/// (`display-message -p`): the pane's position in its window, below a status line at the top.
+fn tmux_pane() -> Option<(u16, u16)> {
+    let out = std::process::Command::new("tmux")
+        .args(["display-message", "-p", "#{pane_left} #{pane_top} #{status} #{status-position}"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    parse_tmux_pane(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The answer of `tmux_pane`: `left top status position`, where `status` is `off`, `on` or the number of lines.
+fn parse_tmux_pane(answer: &str) -> Option<(u16, u16)> {
+    let mut parts = answer.split_whitespace();
+    let (left, top) = (parts.next()?.parse().ok()?, parts.next()?.parse::<u16>().ok()?);
+    let lines = match parts.next() {
+        Some("on") => 1,
+        Some(n) => n.parse().unwrap_or(0),
+        None => 0,
+    };
+    let above = if parts.next() == Some("top") { lines } else { 0 };
+    Some((left, top + above))
 }
 
 /// The cells of `overlay` that are not `SEE_THROUGH`, written at their places in true colour.
@@ -337,7 +394,9 @@ pub fn sixel(w: usize, h: usize, pixels: &[[u8; 3]]) -> Vec<u8> {
 /// the top left by a sequence that moves the cursor past it where it is shown and is ignored where not, then asks
 /// for the cursor (`crossterm::cursor::position`). In tmux, whose cursor is its own, Kitty images pass through it
 /// unseen, so they are used only where `wanted` (from the command line) names them; Sixel tmux draws itself (where
-/// built with it) and moves its cursor, so that is asked. `None` where nothing moved or no answer came.
+/// built with it) and moves its cursor, so that is asked; where it does not draw it and `wanted` names Sixel, Sixel
+/// goes through tmux to the terminal outside (`Protocol::SixelTmux`), unasked. `None` where nothing moved or no
+/// answer came.
 pub fn detect(wanted: Option<Protocol>) -> Option<Protocol> {
     use ratatui::crossterm::{cursor, execute, style::Print, terminal};
     if in_tmux() && wanted.is_some_and(|w| w != Protocol::Sixel) {
@@ -369,17 +428,24 @@ pub fn detect(wanted: Option<Protocol>) -> Option<Protocol> {
         }
     }
     let _ = execute!(out, Print(format!("\x1b_Ga=d,d=I,i={},q=2\x1b\\", IDS[0])));
+    if found.is_none() && tmux && wanted == Some(Protocol::Sixel) {
+        return Some(Protocol::SixelTmux);
+    }
     found
 }
 
-/// The size of a cell in pixels, from the terminal's size in pixels (`TIOCGWINSZ`), else asked of the terminal
-/// (`CSI 16 t`); `None` where neither says.
+/// The size of a cell in pixels, from the terminal's size in pixels (`TIOCGWINSZ`), else asked of the terminal:
+/// the cell's (`CSI 16 t`), else the text area's (`CSI 14 t`) divided by the cells; `None` where none says.
 pub fn cell_pixels() -> Option<(u16, u16)> {
+    use super::ask;
     let size = ratatui::crossterm::terminal::window_size().ok();
     size.filter(|s| s.width > 0 && s.height > 0 && s.columns > 0 && s.rows > 0)
-        .map(|s| (s.width / s.columns, s.height / s.rows))
-        .filter(|&(w, h)| w > 0 && h > 0)
-        .or_else(super::ask::cell_size)
+        .and_then(|s| ask::cell_from_window((s.width, s.height), (s.columns, s.rows)))
+        .or_else(ask::cell_size)
+        .or_else(|| {
+            let cells = ratatui::crossterm::terminal::size().ok()?;
+            ask::cell_from_window(ask::window_size()?, cells)
+        })
 }
 
 /// Standard base64 with padding (RFC 4648, section 4).
@@ -460,6 +526,25 @@ mod tests {
         assert_eq!(s, "\u{10EEEE}\u{030D}\u{030E}");
         assert_eq!(colour, [0x62, 0x69, 0x01]);
         assert!(Image::new(Protocol::Kitty).placeholder(0, 0).is_none());
+    }
+
+    #[test]
+    fn sixel_through_tmux_is_wrapped_and_placed_by_the_pane() {
+        assert_eq!(tmux_passthrough(b"\x1bPq#0~\x1b\\"), b"\x1bPtmux;\x1b\x1bPq#0~\x1b\x1b\\\x1b\\".to_vec());
+        assert_eq!(parse_tmux_pane("0 0 on bottom\n"), Some((0, 0)));
+        assert_eq!(parse_tmux_pane("81 0 on top\n"), Some((81, 1)));
+        assert_eq!(parse_tmux_pane("0 12 2 top"), Some((0, 14)));
+        assert_eq!(parse_tmux_pane("5 3 off top"), Some((5, 3)));
+        assert_eq!(parse_tmux_pane(""), None);
+        let mut image = Image::new(Protocol::Sixel);
+        image.protocol = Protocol::SixelTmux;
+        image.pane = (10, 1);
+        image.set(1, Rect::new(2, 3, 1, 1), (1, 1), vec![[0, 0, 0]], Vec::new());
+        let text = flushed(&mut image);
+        // tmux's own cursor saved and moved first, then the terminal's, inside the passthrough.
+        assert!(text.starts_with("\x1b7\x1b[4;3H\x1bPtmux;\x1b\x1b7\x1b\x1b[5;13H\x1b\x1bP0;1;0q"), "{text:?}");
+        assert!(text.contains("\x1b\x1b\\\x1b\x1b8\x1b\\"), "{text:?}");
+        assert_eq!(Protocol::SixelTmux.name(), "sixel via tmux");
     }
 
     #[test]

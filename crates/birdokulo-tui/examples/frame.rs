@@ -58,7 +58,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             continue;
         }
-        let grid = cells::draw(&refs, &theme, &view, Options { names: true, glyphs, braille: false, look }, &[]);
+        let grid = cells::draw(
+            &refs,
+            &theme,
+            &view,
+            Options { names: true, glyphs, braille: false, look, few_colours: false, wide_ambiguous: false },
+            &[],
+        );
         let total = started.elapsed();
         eprintln!(
             "{pass}: {} tiles of z{z}, read and decoded {:.1} ms, frame {:.1} ms in all",

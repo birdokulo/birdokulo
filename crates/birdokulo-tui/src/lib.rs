@@ -25,7 +25,7 @@ use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, List, ListItem, ListState, Paragraph},
+    widgets::{Block, List, ListItem, ListState, Paragraph, Wrap},
 };
 
 use birdokulo_core::Hit;
@@ -84,6 +84,8 @@ pub struct App<'a> {
     drag: Option<(u16, u16, bool)>,
     /// The block characters this terminal draws one cell wide (`g` switches among them).
     pub glyphs: Vec<map::Glyphs>,
+    /// The full attribution shown in place of the map (`a`); the next key or click closes it.
+    pub attribution: bool,
 }
 
 impl<'a> App<'a> {
@@ -105,6 +107,7 @@ impl<'a> App<'a> {
             focus: Focus::Search,
             drag: None,
             glyphs: vec![map::Glyphs::Quadrants, map::Glyphs::Sextants, map::Glyphs::Octants],
+            attribution: false,
         }
     }
 
@@ -167,6 +170,10 @@ impl<'a> App<'a> {
 
     /// Handles a key.
     pub fn key(&mut self, key: KeyEvent) {
+        if self.attribution {
+            self.attribution = false;
+            return;
+        }
         let count = self.hits.len();
         if self.focus == Focus::Map && self.map_active() && self.map_key(key) {
             return;
@@ -221,6 +228,7 @@ impl<'a> App<'a> {
             KeyCode::Char('-') => map.zoom_by(-map::ZOOM_STEP, None),
             KeyCode::Char('t') => map.next_theme(),
             KeyCode::Char('n') => map.names = !map.names,
+            KeyCode::Char('a') => self.attribution = true,
             KeyCode::Char('v') => map.look = map.look.next(map.cell_pixels.is_some() && map.image.is_some()),
             KeyCode::Char('g') => {
                 // The next that this terminal draws one cell wide; quadrants always are.
@@ -270,6 +278,12 @@ impl<'a> App<'a> {
 
     /// Handles the mouse.
     pub fn mouse(&mut self, event: MouseEvent) {
+        if self.attribution {
+            if matches!(event.kind, MouseEventKind::Down(_)) {
+                self.attribution = false;
+            }
+            return;
+        }
         if self.map_mouse(event) {
             return;
         }
@@ -392,11 +406,25 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             let block = Block::bordered().title(title).border_style(focused(Focus::Map));
             let inner = block.inner(map_box);
             frame.render_widget(block, map_box);
-            let markers: Vec<(f64, f64, bool)> =
-                app.hits.iter().enumerate().map(|(i, h)| (h.lat, h.lon, Some(i) == app.selected)).collect();
-            map.render(inner, frame.buffer_mut(), &markers);
+            if app.attribution {
+                // In place of the map, which keeps its area for the mouse; an image goes and comes back after.
+                map.area = inner;
+                if let Some(image) = map.image.as_mut() {
+                    image.hide();
+                }
+                let mut lines: Vec<Line> =
+                    vec![Line::styled("Map data", Style::default().add_modifier(Modifier::BOLD))];
+                lines.extend(map.attribution_lines().into_iter().map(Line::from));
+                lines.push(Line::from(""));
+                lines.push(Line::styled("any key closes", Style::default().add_modifier(Modifier::DIM)));
+                frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+            } else {
+                let markers: Vec<(f64, f64, bool)> =
+                    app.hits.iter().enumerate().map(|(i, h)| (h.lat, h.lon, Some(i) == app.selected)).collect();
+                map.render(inner, frame.buffer_mut(), &markers);
+            }
             let (lat, lon) = map.centre();
-            let line = format!(" z {:.1} · {lat:.4}, {lon:.4} · {}", map.zoom(), map.attribution());
+            let line = format!(" z {:.1} · {lat:.4}, {lon:.4} · [a] {}", map.zoom(), map.attribution());
             frame.render_widget(Paragraph::new(line), status);
         }
         (_, Some(map)) => {
@@ -442,17 +470,41 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
     }
     let mut terminal = ratatui::try_init()?;
     if app.map.is_some() {
-        app.glyphs = drawn_one_cell_wide();
+        let answers;
+        (app.glyphs, answers) = drawn_one_cell_wide();
         let wanted = app.map.as_ref().and_then(|m| m.protocol);
-        let protocol = map::image::detect(wanted);
+        // A terminal that does not say where its cursor is answers nothing else either: each question would only
+        // wait for crossterm's timeout.
+        let protocol = if answers { map::image::detect(wanted) } else { None };
+        let cell = if answers { map::image::cell_pixels() } else { None };
         // Through tmux the size of a cell may be unknown; placeholders scale the image to its cells anyway.
-        let pixels = protocol
-            .and_then(|p| map::image::cell_pixels().or((p == map::image::Protocol::KittyTmux).then_some((10, 20))));
+        let pixels = protocol.and_then(|p| cell.or((p == map::image::Protocol::KittyTmux).then_some((10, 20))));
+        if let (Some(map), Some((w, h))) = (app.map.as_mut().filter(|m| m.aspect_auto), cell) {
+            map.set_aspect(f64::from(h) / f64::from(w));
+        }
+        // Characters of ambiguous East Asian width (`♣`, and the box-drawing lines of every border): one cell wide
+        // in most terminals, two where set to draw them as in East Asian fonts.
+        if answers && cells_wide('♣').is_some_and(|w| w != 1) {
+            app.message = "characters of ambiguous width are drawn two cells wide here – borders and lines break; \
+                           the map's patterns take narrow ones"
+                .into();
+            if let Some(map) = app.map.as_mut() {
+                map.wide_ambiguous = true;
+            }
+        }
         // Not `terminal.clear()`, which asks the terminal for the cursor too; the screen is blank as ratatui assumes.
         execute!(std::io::stdout(), terminal::Clear(terminal::ClearType::All))?;
         // Auto: the finest the terminal draws itself, so no font lacks them (which no answer would show).
         if let Some(map) = app.map.as_mut().filter(|m| m.glyphs_auto) {
-            let drawn = map::ask::version().map_or(map::Glyphs::Quadrants, |v| map::Glyphs::drawn_by(&v));
+            let version = if answers { map::ask::version() } else { None };
+            // Alacritty and Windows Terminal do not answer; their environment names them, but not their version.
+            if let Some((name, since)) =
+                version.is_none().then(|| unnamed_terminal(|v| std::env::var(v).ok())).flatten()
+                && app.glyphs.contains(&map::Glyphs::Sextants)
+            {
+                app.message = format!("{name} draws sextants itself from {since} on – g switches to them");
+            }
+            let drawn = version.map_or(map::Glyphs::Quadrants, |v| map::Glyphs::drawn_by(&v));
             map.glyphs = [map::Glyphs::Octants, map::Glyphs::Sextants]
                 .into_iter()
                 .find(|g| *g <= drawn && app.glyphs.contains(g))
@@ -515,26 +567,52 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
     result
 }
 
+/// A terminal that does not answer XTVERSION, by its environment, and the version from which it draws sextants
+/// itself: Alacritty (`ALACRITTY_WINDOW_ID`, set for its shells on Unix) and Windows Terminal (`WT_SESSION`). Not in
+/// tmux or screen, which a variable of the terminal outside may reach. The version is not in the environment, and an
+/// older one takes sextants from its font, which may draw empty boxes – so this only suggests them.
+fn unnamed_terminal(var: impl Fn(&str) -> Option<String>) -> Option<(&'static str, &'static str)> {
+    let set = |name: &str| var(name).is_some_and(|v| !v.is_empty());
+    if set("TMUX") || set("STY") || var("TERM").is_some_and(|t| t.starts_with("screen") || t.starts_with("tmux")) {
+        return None;
+    }
+    if set("ALACRITTY_WINDOW_ID") {
+        Some(("Alacritty", "0.13.2"))
+    } else if set("WT_SESSION") {
+        Some(("Windows Terminal", "1.25"))
+    } else {
+        None
+    }
+}
+
+/// How many cells wide the terminal draws a character: written at the top left, then the cursor asked for
+/// (`CSI 6n`); `None` where no answer came.
+fn cells_wide(ch: char) -> Option<u16> {
+    let mut stdout = std::io::stdout();
+    execute!(stdout, cursor::MoveTo(0, 0), terminal::Clear(terminal::ClearType::CurrentLine), Print(ch)).ok()?;
+    // Wrapped to the next row: wider than the screen, as good as too wide.
+    cursor::position().ok().map(|(col, row)| if row == 0 { col } else { u16::MAX })
+}
+
 /// The block characters this terminal draws one cell wide, found by writing one of each and asking where the cursor
 /// went (`CSI 6n`). Sextants and octants lie outside the Basic Multilingual Plane; a terminal whose font lacks them
 /// may draw a fallback two cells wide, which breaks every line of the map. A terminal that does not answer gets
-/// quadrants only.
-fn drawn_one_cell_wide() -> Vec<map::Glyphs> {
+/// quadrants only; the second value is false then.
+fn drawn_one_cell_wide() -> (Vec<map::Glyphs>, bool) {
     let mut out = vec![map::Glyphs::Quadrants];
+    let mut answers = true;
     for (glyphs, probe) in [(map::Glyphs::Sextants, '\u{1FB00}'), (map::Glyphs::Octants, '\u{1CD00}')] {
-        let mut stdout = std::io::stdout();
-        let wide =
-            execute!(stdout, cursor::MoveTo(0, 0), terminal::Clear(terminal::ClearType::CurrentLine), Print(probe))
-                .ok()
-                .and_then(|()| cursor::position().ok());
-        match wide {
-            Some((1, 0)) => out.push(glyphs),
+        match cells_wide(probe) {
+            Some(1) => out.push(glyphs),
             Some(_) => {}
             // No answer: asking again would only wait again.
-            None => break,
+            None => {
+                answers = false;
+                break;
+            }
         }
     }
-    out
+    (out, answers)
 }
 
 #[cfg(test)]
@@ -586,6 +664,18 @@ mod tests {
     }
 
     #[test]
+    fn terminals_that_do_not_answer_are_named_by_their_environment() {
+        let env = |pairs: &'static [(&str, &str)]| {
+            move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+        };
+        assert_eq!(unnamed_terminal(env(&[("ALACRITTY_WINDOW_ID", "94")])), Some(("Alacritty", "0.13.2")));
+        assert_eq!(unnamed_terminal(env(&[("WT_SESSION", "0f6c…")])), Some(("Windows Terminal", "1.25")));
+        assert_eq!(unnamed_terminal(env(&[("WT_SESSION", "x"), ("TMUX", "/tmp/tmux-1/default,1,0")])), None);
+        assert_eq!(unnamed_terminal(env(&[("ALACRITTY_WINDOW_ID", "1"), ("TERM", "screen-256color")])), None);
+        assert_eq!(unnamed_terminal(env(&[("TERM", "xterm-256color")])), None);
+    }
+
+    #[test]
     fn the_map_beside_the_results_takes_focus_zoom_and_clicks() {
         let workspace =
             Workspace::load(&[concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/musterstadt.csv")]).unwrap();
@@ -612,6 +702,14 @@ mod tests {
         assert_eq!(app.map.as_ref().unwrap().zoom(), map_zoom - 0.5);
         app.key(KeyCode::Char('t').into());
         assert_eq!(app.query, "Bismarckstraße 27");
+        // `a`: the full attribution in place of the map; the next key closes it and does nothing else.
+        app.key(KeyCode::Char('a').into());
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let screen: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(screen.contains("openstreetmap.org/copyright"), "the full attribution");
+        app.key(KeyCode::Esc.into());
+        assert!(!app.attribution && !app.quit);
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
         // A click on the map without moving: the addresses near that point.
         let area = app.map.as_ref().unwrap().area;
         let at = (area.x + area.width / 2, area.y + area.height / 2);

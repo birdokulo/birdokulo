@@ -227,6 +227,12 @@ pub struct Options {
     /// Thin lines as Braille dots instead of blocks: for a terminal without colours, where blocks show nothing.
     pub braille: bool,
     pub look: Look,
+    /// Areas reduced to background, buildings, water and forest in colours of the 16 (`few_colours`): for a terminal
+    /// with 16 colours, where the nearest of them would make most areas look alike or garish.
+    pub few_colours: bool,
+    /// The terminal draws characters of ambiguous East Asian width two cells wide (found at start): the text look's
+    /// patterns take narrow stand-ins for `♣`, `·` and `▒`.
+    pub wide_ambiguous: bool,
 }
 
 /// A point to mark on the map: where (world) and whether it is the selected one.
@@ -545,10 +551,14 @@ fn areas<'t>(
     theme: &Theme,
     view: &View,
     per_cell: (usize, usize),
+    few: bool,
 ) -> (Raster, Vec<Segment>, std::collections::HashMap<TileId, &'t Tile>) {
     let (cols, rows) = (usize::from(view.cols), usize::from(view.rows));
     let zoom = view.zoom as f32;
-    let mut raster = Raster::new(cols * per_cell.0, rows * per_cell.1, rgb(theme.background()));
+    let dark = theme.is_dark();
+    let colour = |class: Class, normal: [f32; 4]| if few { few_colours(Some(class), dark) } else { normal };
+    let background = if few { rgb(few_colours(None, dark)) } else { rgb(theme.background()) };
+    let mut raster = Raster::new(cols * per_cell.0, rows * per_cell.1, background);
     let to_px = |id: TileId, x: i16, y: i16| {
         let (ox, oy, s) = tile_frame(id);
         let (c, r) = view.to_cell(ox + f64::from(x) * s, oy + f64::from(y) * s);
@@ -573,7 +583,7 @@ fn areas<'t>(
         let tile = by_id[&id];
         let p = t.map(|i| tile.fill_vertices.get(i as usize).map(|v| to_px(id, v.x, v.y)));
         if let [Some(a), Some(b), Some(c)] = p {
-            raster.triangle([a, b, c], look.color_at(zoom), Ink::Area, class as u8);
+            raster.triangle([a, b, c], colour(class, look.color_at(zoom)), Ink::Area, class as u8);
         }
     }
     for &(id, tile) in tiles {
@@ -584,7 +594,7 @@ fn areas<'t>(
             if look.shown(zoom) {
                 raster.triangle(
                     [to_px(id, a.x, a.y), to_px(id, b.x, b.y), to_px(id, c.x, c.y)],
-                    look.color_at(zoom),
+                    colour(a.class, look.color_at(zoom)),
                     Ink::Area,
                     a.class as u8,
                 );
@@ -708,9 +718,9 @@ fn dashes(a: (f64, f64), b: (f64, f64), dash: [f64; 2], mut put: impl FnMut((f64
 /// Draws the tiles into a grid of `view.cols × view.rows` cells, row by row.
 pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Options, markers: &[Marker]) -> Vec<Cell> {
     let (cols, rows) = (usize::from(view.cols), usize::from(view.rows));
-    let (mut raster, segments, by_id) = areas(tiles, theme, view, DOTS);
+    let (mut raster, segments, by_id) = areas(tiles, theme, view, DOTS, options.few_colours);
     if options.look == Look::Text {
-        let grid = text(&segments, &by_id, theme, view, &mut raster);
+        let grid = text(&segments, &by_id, theme, view, &mut raster, options.wide_ambiguous);
         return finish(grid, tiles, theme, view, options, markers);
     }
     lines(&segments, &by_id, theme, view, &mut raster, (DOTS, THIN_DOTS, false));
@@ -738,7 +748,7 @@ const AREA_SAMPLES: usize = 2;
 pub fn pixels(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, per_cell: (u16, u16)) -> (u32, u32, Vec<[u8; 3]>) {
     let per_cell = (usize::from(per_cell.0.max(1)), usize::from(per_cell.1.max(1)));
     let fine = (per_cell.0 * AREA_SAMPLES, per_cell.1 * AREA_SAMPLES);
-    let (fine, segments, by_id) = areas(tiles, theme, view, fine);
+    let (fine, segments, by_id) = areas(tiles, theme, view, fine, false);
     let mut raster = fine.downsample(AREA_SAMPLES);
     lines(&segments, &by_id, theme, view, &mut raster, (per_cell, 1.0, true));
     (raster.w as u32, raster.h as u32, raster.px)
@@ -851,8 +861,20 @@ fn box_char(joins: u8, stroke: Stroke) -> char {
 }
 
 /// The pattern an area or building class is drawn with in the text look, row by row; tiled over the world so it
-/// stays in place while the map moves.
-fn pattern(class: u8) -> &'static [&'static str] {
+/// stays in place while the map moves. `♣`, `·` and `▒` are of ambiguous East Asian width: where the terminal draws
+/// such characters two cells wide (`wide_ambiguous`), `^`, `.` and `%` stand in for them. (The box-drawing lines
+/// are ambiguous too, as are the borders of every ratatui interface.)
+fn pattern(class: u8, wide_ambiguous: bool) -> &'static [&'static str] {
+    if wide_ambiguous {
+        match Class::from_u8(class) {
+            Some(Class::Forest) => return &["^ ^ ", " ^ ^"],
+            Some(Class::Park) => return &["^   ", "  ^ "],
+            Some(Class::Residential) => return &[".   ", "  . "],
+            Some(Class::Pedestrian) => return &[". ", " ."],
+            _ if (8..16).contains(&class) => return &["%"],
+            _ => {}
+        }
+    }
     match Class::from_u8(class) {
         Some(Class::Water) => &["~   ", "  ~ "],
         Some(Class::Forest) => &["♣ ♣ ", " ♣ ♣"],
@@ -867,10 +889,31 @@ fn pattern(class: u8) -> &'static [&'static str] {
     }
 }
 
+/// Relative luminance of an sRGB colour (Rec. 709 weights, without linearising: enough to tell light from dark).
+fn luminance(c: Rgb) -> f32 {
+    (0.2126 * f32::from(c[0]) + 0.7152 * f32::from(c[1]) + 0.0722 * f32::from(c[2])) / 255.0
+}
+
+/// An area's colour where the terminal has 16 colours: the background (`None`) white on light themes and black on
+/// dark ones, buildings grey, water cyan (blue on dark themes), forests and parks green, every other area the
+/// background – each one of xterm's 16 as `colour::ColourMode::Basic16` maps them, so it maps to itself.
+fn few_colours(class: Option<Class>, dark: bool) -> [f32; 4] {
+    let c: Rgb = match (class, dark) {
+        (Some(Class::Water), false) => [0, 205, 205],
+        (Some(Class::Water), true) => [0, 0, 238],
+        (Some(Class::Forest | Class::Park), _) => [0, 205, 0],
+        (Some(c), false) if (8..16).contains(&(c as u8)) => [229, 229, 229],
+        (Some(c), true) if (8..16).contains(&(c as u8)) => [127, 127, 127],
+        (_, false) => [255, 255, 255],
+        (_, true) => [0, 0, 0],
+    };
+    let f = |v: u8| f32::from(v) / 255.0;
+    [f(c[0]), f(c[1]), f(c[2]), 1.0]
+}
+
 /// A colour that stands out from `c` a little: darker on light colours, lighter on dark ones.
 fn shade(c: Rgb) -> Rgb {
-    let lum = (0.2126 * f32::from(c[0]) + 0.7152 * f32::from(c[1]) + 0.0722 * f32::from(c[2])) / 255.0;
-    let (to, by) = if lum > 0.5 { (0.0, 0.35) } else { (255.0, 0.35) };
+    let (to, by) = if luminance(c) > 0.5 { (0.0, 0.35) } else { (255.0, 0.35) };
     c.map(|v| (f32::from(v) + (to - f32::from(v)) * by).round() as u8)
 }
 
@@ -883,6 +926,7 @@ fn text(
     theme: &Theme,
     view: &View,
     raster: &mut Raster,
+    wide_ambiguous: bool,
 ) -> Vec<Cell> {
     let (cols, rows) = (usize::from(view.cols), usize::from(view.rows));
     let zoom = view.zoom as f32;
@@ -1008,7 +1052,7 @@ fn text(
                 let bits = (0..8).filter(|&k| thin & 1 << k != 0).map(|k| BRAILLE[k % 2][k / 2]).fold(0, |a, b| a | b);
                 return Cell { ch: char::from_u32(0x2800 + u32::from(bits)).unwrap_or(' '), fg, bg };
             }
-            let rows_of = pattern(class);
+            let rows_of = pattern(class, wide_ambiguous);
             let (wx, wy) = view.to_world(c as f64 + 0.5, r as f64 + 0.5);
             let (gx, gy) = ((wx / cw).floor() as i64, (wy / ch).floor() as i64);
             let row = rows_of[gy.rem_euclid(rows_of.len() as i64) as usize];
@@ -1031,6 +1075,8 @@ struct Candidate {
     at: Vec<(i64, i64)>,
     text: String,
     colour: Rgb,
+    /// The theme's halo of the name's class: mixed into the background of its cells (`haloed`).
+    halo: [u8; 4],
     /// A symbol before the name (`icon`), in its colour.
     symbol: Option<(char, Rgb)>,
     /// A place or point (not a line's name): kept further apart from others at low zoom.
@@ -1064,14 +1110,74 @@ fn icon_char(icon: Icon) -> Option<char> {
     })
 }
 
+/// How much of the theme's halo covers the cells of a name: enough that a name reads over a road or a pattern, little
+/// enough that the area under it still shows.
+const HALO: f32 = 0.7;
+
+/// A name cell's background: the halo (by its alpha and `HALO`) over what the cell shows.
+fn haloed(bg: Rgb, halo: [u8; 4]) -> Rgb {
+    let [r, g, b, a] = halo.map(|v| f32::from(v) / 255.0);
+    blend(bg, [r, g, b, a * HALO])
+}
+
+/// The cells of a name of `n` characters along a line (points in cells), centred on it: a character at each cell
+/// step (the larger of the steps across and down), so it follows the line's curves. Read left to right – from the
+/// end further left, else the other way –, each character in a cell next to the last one's, never further left and,
+/// in the same column, never higher, so the name reads in order and no cell holds two. `None` where the line is too
+/// short (a cell to spare each side), its middle lies outside the tile (`in_tile`; the neighbours carry the same
+/// line) or it turns too sharply for that.
+fn along(points: &[(f64, f64)], n: usize, in_tile: impl Fn((f64, f64)) -> bool) -> Option<Vec<(i64, i64)>> {
+    let step = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0).abs().max((b.1 - a.1).abs());
+    let total: f64 = points.windows(2).map(|w| step(w[0], w[1])).sum();
+    if n == 0 || total < n as f64 + 2.0 {
+        return None;
+    }
+    let try_from = |pts: &[(f64, f64)]| -> Option<Vec<(i64, i64)>> {
+        let point_at = |mut t: f64| {
+            for w in pts.windows(2) {
+                let l = step(w[0], w[1]);
+                if t <= l && l > 0.0 {
+                    let f = t / l;
+                    return (w[0].0 + (w[1].0 - w[0].0) * f, w[0].1 + (w[1].1 - w[0].1) * f);
+                }
+                t -= l;
+            }
+            pts[pts.len() - 1]
+        };
+        let start = (total - n as f64) / 2.0;
+        if !in_tile(point_at(start + n as f64 / 2.0)) {
+            return None;
+        }
+        let at: Vec<(i64, i64)> = (0..n)
+            .map(|k| {
+                let p = point_at(start + k as f64 + 0.5);
+                (p.1.floor() as i64, p.0.floor() as i64)
+            })
+            .collect();
+        let readable = at.windows(2).all(|p| {
+            let (dr, dc) = (p[1].0 - p[0].0, p[1].1 - p[0].1);
+            dr.abs() <= 1 && (0..=1).contains(&dc) && !(dc == 0 && dr <= 0)
+        });
+        readable.then_some(at)
+    };
+    let mut pts = points.to_vec();
+    if pts.last()?.0 < pts.first()?.0 {
+        pts.reverse();
+    }
+    try_from(&pts).or_else(|| {
+        pts.reverse();
+        try_from(&pts)
+    })
+}
+
 /// Below this zoom, places and points keep a free row above and below and two free columns each side.
 const SPARSE_BELOW: f64 = 10.0;
 
 /// Names as text: point labels by class, then rank, with their symbol before them; street names along the longest
 /// segment that holds them, in a row where it runs within ±20° of level, else a character per column (or row), a
-/// step down at each. A name takes its cells and one free cell each side – places and points below zoom 10 a row
+/// step down at each; where no straight segment holds them, along the curve (`along`). A name takes its cells and one free cell each side – places and points below zoom 10 a row
 /// above and below and two cells each side too, so the towns of a country do not crowd –; one that would touch a
-/// placed name is left out. The cells keep their background.
+/// placed name is left out. The cells of a name get the theme's halo over their background (`haloed`).
 fn labels(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, grid: &mut [Cell]) {
     let (cols, rows) = (i64::from(view.cols), i64::from(view.rows));
     let zoom = view.zoom as f32;
@@ -1102,6 +1208,7 @@ fn labels(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, grid: &mut [Cel
                 at: level(width, r.floor() as i64, col),
                 text: l.name.clone(),
                 colour: [look.color[0], look.color[1], look.color[2]],
+                halo: look.halo,
                 symbol,
                 point: true,
             });
@@ -1163,13 +1270,25 @@ fn labels(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, grid: &mut [Cel
                     slant_best = Some((steps, at));
                 }
             }
-            if let Some((_, at)) = level_best.or(slant_best) {
+            // No straight segment holds it: along the curve, a character per cell step.
+            let curved = || {
+                if !narrow {
+                    return None;
+                }
+                let points: Vec<(f64, f64)> =
+                    l.points.iter().map(|p| to_cell(id, f64::from(p.0), f64::from(p.1))).collect();
+                let (lo, hi) = (to_cell(id, 0.0, 0.0), to_cell(id, f64::from(EXTENT), f64::from(EXTENT)));
+                let in_tile = |p: (f64, f64)| p.0 >= lo.0 && p.0 < hi.0 && p.1 >= lo.1 && p.1 < hi.1;
+                along(&points, l.name.chars().count(), in_tile)
+            };
+            if let Some(at) = level_best.or(slant_best).map(|b| b.1).or_else(curved) {
                 found.push(Candidate {
                     priority: label_priority(l.class),
                     rank: u32::from(l.rank),
                     at,
                     text: l.name.clone(),
                     colour: [look.color[0], look.color[1], look.color[2]],
+                    halo: look.halo,
                     symbol: None,
                     point: false,
                 });
@@ -1226,7 +1345,7 @@ fn labels(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, grid: &mut [Cel
                     continue;
                 }
                 let at = (row * cols + col) as usize;
-                let bg = grid[at].bg;
+                let bg = haloed(grid[at].bg, l.halo);
                 grid[at] = Cell { ch, fg: l.colour, bg };
                 // A wide character covers the next cell too; that cell is left as a space for the terminal to
                 // overdraw.
@@ -1239,7 +1358,7 @@ fn labels(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, grid: &mut [Cel
         } else {
             for (ch, &(r, c)) in l.text.chars().zip(&l.at) {
                 let at = (r * cols + c) as usize;
-                grid[at] = Cell { ch, fg: l.colour, bg: grid[at].bg };
+                grid[at] = Cell { ch, fg: l.colour, bg: haloed(grid[at].bg, l.halo) };
             }
         }
     }
@@ -1262,7 +1381,14 @@ mod tests {
             &[(TileId::new(1, 0, 0), tile)],
             &theme,
             &view(cols, rows),
-            Options { names, glyphs: Glyphs::Quadrants, braille: true, look: Look::Blocks },
+            Options {
+                names,
+                glyphs: Glyphs::Quadrants,
+                braille: true,
+                look: Look::Blocks,
+                few_colours: false,
+                wide_ambiguous: false,
+            },
             &[],
         )
     }
@@ -1332,9 +1458,92 @@ mod tests {
         let row: String = grid[16 * 64..17 * 64].iter().map(|c| c.ch).collect();
         assert!(row.contains("Erfurt"), "the larger town wins: {row:?}");
         assert!(!row.contains("Weimar"), "{row:?}");
+        // The theme's halo over the background behind the name.
+        let at = (16 * 64..17 * 64).find(|&at| grid[at].ch == 'E').unwrap();
+        let halo = theme.label(Class::Town, 2.0).unwrap().halo;
+        assert_eq!(grid[at].bg, haloed(rgb(theme.background()), halo));
+        assert_eq!(haloed([0, 0, 0], [255, 255, 255, 255]), [179, 179, 179]);
+        assert_eq!(haloed([10, 20, 30], [255, 255, 255, 0]), [10, 20, 30], "no halo, no change");
         let off = render(&tile, 64, 32, false);
         let row: String = off[16 * 64..17 * 64].iter().map(|c| c.ch).collect();
         assert!(!row.contains("Erfurt"), "names off: {row:?}");
+    }
+
+    #[test]
+    fn names_follow_curves_where_no_straight_segment_holds_them() {
+        let inside = |_: (f64, f64)| true;
+        // A quarter circle of radius 12 cells, from the left going right and down, in short segments.
+        let arc: Vec<(f64, f64)> = (0..=24)
+            .map(|k| {
+                let a = std::f64::consts::FRAC_PI_2 * f64::from(k) / 24.0;
+                (10.0 + 12.0 * a.sin(), 5.0 + 12.0 - 12.0 * a.cos())
+            })
+            .collect();
+        let at = along(&arc, 9, inside).unwrap();
+        assert_eq!(at.len(), 9);
+        for p in at.windows(2) {
+            let (dr, dc) = (p[1].0 - p[0].0, p[1].1 - p[0].1);
+            assert!(dr.abs() <= 1 && (0..=1).contains(&dc) && (dc, dr) != (0, 0), "{at:?}");
+        }
+        // The same read from the other end: still left to right.
+        let mut back = arc.clone();
+        back.reverse();
+        assert_eq!(along(&back, 9, inside), Some(at));
+        // Too short, or the middle in the neighbour's tile.
+        assert_eq!(along(&arc, 30, inside), None);
+        assert_eq!(along(&arc, 9, |_| false), None);
+        // A hairpin cannot be read in order.
+        let hairpin = [(0.0, 0.0), (10.0, 0.0), (10.0, 1.0), (0.0, 1.0)];
+        assert_eq!(along(&hairpin, 15, inside), None);
+    }
+
+    #[test]
+    fn sixteen_colours_keep_background_buildings_water_and_forest() {
+        use super::super::colour::ColourMode;
+        let index = |c: [f32; 4]| ColourMode::Basic16.colour(rgb(c));
+        let colour = |i| Some(ratatui::style::Color::Indexed(i));
+        for dark in [false, true] {
+            let bg = few_colours(None, dark);
+            assert_eq!(index(bg), colour(if dark { 0 } else { 15 }));
+            assert_eq!(index(few_colours(Some(Class::Water), dark)), colour(if dark { 4 } else { 6 }));
+            assert_eq!(index(few_colours(Some(Class::Forest), dark)), colour(2));
+            assert_eq!(index(few_colours(Some(Class::BuildingResidential), dark)), colour(if dark { 8 } else { 7 }));
+            assert_eq!(few_colours(Some(Class::Residential), dark), bg, "other areas: the background");
+        }
+        // Drawn: water on the left half (as in `water_fills_half_cells_and_a_road_draws_dots`) in cyan, the rest
+        // white on cigno.
+        let e = EXTENT as i16;
+        let v = |x, y| FillVertex { x, y, class: Class::Water };
+        let tile = Tile {
+            fill_vertices: vec![v(0, 0), v(e / 2, 0), v(e / 2, e), v(0, e)],
+            fill_indices: vec![0, 1, 2, 0, 2, 3],
+            ..Tile::default()
+        };
+        let theme = Theme::builtin("cigno").unwrap();
+        let options = Options {
+            names: false,
+            glyphs: Glyphs::Quadrants,
+            braille: false,
+            look: Look::Blocks,
+            few_colours: true,
+            wide_ambiguous: false,
+        };
+        let grid = draw(&[(TileId::new(1, 0, 0), &tile)], &theme, &view(64, 32), options, &[]);
+        assert_eq!(grid[16 * 64 + 5].bg, [0, 205, 205]);
+        assert_eq!(grid[16 * 64 + 40].bg, [255, 255, 255]);
+    }
+
+    #[test]
+    fn patterns_stay_narrow_where_ambiguous_characters_are_wide() {
+        use unicode_width::UnicodeWidthChar;
+        for class in 0..16u8 {
+            for row in pattern(class, true) {
+                for ch in row.chars() {
+                    assert_eq!(ch.width_cjk(), Some(1), "{ch:?} of class {class} in East Asian width");
+                }
+            }
+        }
+        assert!(pattern(Class::Forest as u8, false).concat().contains('♣'));
     }
 
     #[test]
@@ -1383,7 +1592,14 @@ mod tests {
             &[(TileId::new(14, 0, 0), &tile)],
             &theme,
             &view,
-            Options { names: false, glyphs: Glyphs::Octants, braille: false, look: Look::Blocks },
+            Options {
+                names: false,
+                glyphs: Glyphs::Octants,
+                braille: false,
+                look: Look::Blocks,
+                few_colours: false,
+                wide_ambiguous: false,
+            },
             &[],
         );
         let line = rgb(look.color_at(17.0));
@@ -1440,7 +1656,14 @@ mod tests {
         let theme = Theme::builtin("cigno").unwrap();
         let n = f64::from(1u32 << 14);
         let view = View { x: 0.5 / n, y: 0.5 / n, zoom: 15.0, cols: 64, rows: 32, aspect: 2.0 };
-        let options = Options { names: false, glyphs: Glyphs::Quadrants, braille: false, look: Look::Text };
+        let options = Options {
+            names: false,
+            glyphs: Glyphs::Quadrants,
+            braille: false,
+            look: Look::Text,
+            few_colours: false,
+            wide_ambiguous: false,
+        };
         let grid = draw(&[(TileId::new(14, 0, 0), &tile)], &theme, &view, options, &[]);
         let text: String = grid.iter().map(|c| c.ch).collect();
         assert!(text.contains('~'), "water as waves");
