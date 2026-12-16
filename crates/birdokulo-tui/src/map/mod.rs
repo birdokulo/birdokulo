@@ -6,11 +6,13 @@
 pub mod cells;
 pub mod colour;
 mod glyphs;
-pub mod kitty;
+pub mod image;
 pub mod source;
 
 use birdokulo_map::Theme;
 use birdokulo_map_format::{lon_lat_to_world, world_to_lon_lat};
+use std::hash::{Hash, Hasher};
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
@@ -45,8 +47,11 @@ pub struct MapView {
     pub area: Rect,
     /// The size of a cell in the terminal's pixels, where it shows images (`Look::Pixels`); `None` elsewhere.
     pub cell_pixels: Option<(u16, u16)>,
-    /// The image to send after the frame, and what is on the screen.
-    pub image: kitty::Image,
+    /// The image to send after the frame and what is on the screen, by the protocol the terminal shows images by;
+    /// `None` where it shows none.
+    pub image: Option<image::Image>,
+    /// The protocol asked for on the command line (`--pixels`); found at start where `None`.
+    pub protocol: Option<image::Protocol>,
 }
 
 impl MapView {
@@ -79,7 +84,8 @@ impl MapView {
             aspect: aspect.clamp(1.0, 4.0),
             area: Rect::default(),
             cell_pixels: None,
-            image: kitty::Image::default(),
+            image: None,
+            protocol: None,
         }
     }
 
@@ -194,19 +200,28 @@ impl MapView {
             look: self.look,
         };
         let theme = &self.themes[self.theme];
-        let pixels = self.cell_pixels.filter(|_| self.look == Look::Pixels);
-        let grid = match pixels {
-            Some(per_cell) => {
-                // A new image only when the view changed: sending one costs the terminal more than a frame of cells.
-                let key = (self.x.to_bits(), self.y.to_bits(), self.zoom.to_bits(), self.theme, area, per_cell);
-                if !self.image.shows(key) {
-                    let (w, h, rgba) = cells::pixels(&refs, theme, &view, per_cell);
-                    self.image.set(key, area, birdokulo_map::png::encode(w, h, &rgba));
+        let pixels = self.cell_pixels.filter(|_| self.look == Look::Pixels && self.image.is_some());
+        let grid = match (pixels, self.image.as_mut()) {
+            (Some(per_cell), Some(image)) => {
+                let overlay = cells::overlay(&refs, theme, &view, options, &markers);
+                // A new image only when the view changed (and, where the image covers the names, they did): sending
+                // one costs more than a frame of cells.
+                let mut key = std::hash::DefaultHasher::new();
+                (self.x.to_bits(), self.y.to_bits(), self.zoom.to_bits(), self.theme, area, per_cell).hash(&mut key);
+                if image.keyed_by_overlay() {
+                    overlay.hash(&mut key);
                 }
-                cells::overlay(&refs, theme, &view, options, &markers)
+                let key = key.finish();
+                if !image.shows(key) {
+                    let (w, h, px) = cells::pixels(&refs, theme, &view, per_cell);
+                    image.set(key, area, (w as usize, h as usize), px, overlay.clone());
+                }
+                overlay
             }
-            None => {
-                self.image.hide();
+            (_, image) => {
+                if let Some(image) = image {
+                    image.hide();
+                }
                 cells::draw(&refs, theme, &view, options, &markers)
             }
         };
@@ -214,8 +229,12 @@ impl MapView {
             let (col, row) = ((at % usize::from(area.width)) as u16, (at / usize::from(area.width)) as u16);
             let Some(target) = buf.cell_mut((area.x + col, area.y + row)) else { continue };
             if cell.ch == cells::SEE_THROUGH {
-                // Left blank in the terminal's default colours: the image under the text shows there.
                 target.reset();
+                // Kitty in tmux: a placeholder that shows the image's part there; elsewhere left blank in the
+                // terminal's default colours, so the image under the text shows.
+                if let Some((symbol, [r, g, b])) = self.image.as_ref().and_then(|i| i.placeholder(col, row)) {
+                    target.set_symbol(&symbol).set_fg(ratatui::style::Color::Rgb(r, g, b));
+                }
                 continue;
             }
             match (self.colour.colour(cell.fg), self.colour.colour(cell.bg)) {

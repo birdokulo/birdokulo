@@ -133,6 +133,10 @@ enum Command {
         /// the terminal shows Kitty images). v switches.
         #[arg(long, default_value = "blocks")]
         look: String,
+        /// How images reach the terminal for --look pixels: auto (asked at start), kitty, iterm2 or sixel. In tmux
+        /// only kitty, through tmux by Unicode placeholders (allow-passthrough on).
+        #[arg(long, default_value = "auto")]
+        pixels: String,
         /// How much higher a terminal cell is than wide.
         #[arg(long, default_value_t = 2.0)]
         cell_aspect: f64,
@@ -208,9 +212,16 @@ pub fn main() -> anyhow::Result<()> {
             eprintln!("birdokulo: {} results in {:.1?}", hits.len(), started.elapsed());
             println!("{}", serde_json::to_string_pretty(&hits)?);
         }
-        Command::Tui { data, map, theme, color, glyphs, look, cell_aspect } => {
+        Command::Tui { data, map, theme, color, glyphs, look, pixels, cell_aspect } => {
             use birdokulo_tui::map::{ColourMode, Glyphs, Look, MapView, TileSource};
             let look = Look::parse(&look).ok_or_else(|| anyhow::anyhow!("--look {look}: blocks, text or pixels"))?;
+            let protocol = match pixels.as_str() {
+                "auto" => None,
+                p => Some(
+                    birdokulo_tui::map::image::Protocol::parse(p)
+                        .ok_or_else(|| anyhow::anyhow!("--pixels {p}: auto, kitty, iterm2 or sixel"))?,
+                ),
+            };
             let glyphs = Glyphs::parse(&glyphs)
                 .ok_or_else(|| anyhow::anyhow!("--glyphs {glyphs}: one of quadrants, sextants, octants"))?;
             let map = match map {
@@ -223,6 +234,7 @@ pub fn main() -> anyhow::Result<()> {
                     let mut view = MapView::new(TileSource::open(&path)?, &theme, colour, cell_aspect);
                     view.glyphs = glyphs;
                     view.look = look;
+                    view.protocol = protocol;
                     Some(view)
                 }
                 None => None,

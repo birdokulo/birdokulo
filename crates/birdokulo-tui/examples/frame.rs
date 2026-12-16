@@ -2,7 +2,7 @@
 //! One frame of the terminal map written to standard output with true-colour escape codes, and how long it took
 //! (standard error) – to look at the map without the interface and to measure it (`docs/tui.md`).
 //!
-//!   cargo run --release -p birdokulo-tui --example frame -- <tiles> <lat> <lon> <zoom> [cols rows [theme [glyphs|text|pixels]]]
+//!   cargo run --release -p birdokulo-tui --example frame -- <tiles> <lat> <lon> <zoom> [cols rows [theme [glyphs|text|pixels|sixel]]]
 
 use std::io::Write;
 
@@ -14,16 +14,17 @@ use birdokulo_tui::map::cells::{self, Glyphs, Look, Options, View};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [path, lat, lon, zoom, rest @ ..] = &args[..] else {
-        return Err("usage: frame <tiles> <lat> <lon> <zoom> [cols rows [theme [glyphs|text|pixels]]]".into());
+        return Err("usage: frame <tiles> <lat> <lon> <zoom> [cols rows [theme [glyphs|text|pixels|sixel]]]".into());
     };
     let (lat, lon, zoom): (f64, f64, f64) = (lat.parse()?, lon.parse()?, zoom.parse()?);
     let cols: u16 = rest.first().map_or(Ok(120), |s| s.parse())?;
     let rows: u16 = rest.get(1).map_or(Ok(40), |s| s.parse())?;
     let theme = Theme::builtin(rest.get(2).map_or("cigno", String::as_str)).ok_or("unknown theme")?;
-    // The fourth: quadrants, sextants, octants, text (the text look) or pixels (a PNG with cells of 10 × 20 pixels
-    // instead of escape codes; names left out).
+    // The fourth: quadrants, sextants, octants, text (the text look), pixels (a PNG with cells of 10 × 20 pixels
+    // instead of escape codes; names left out) or sixel (the same as a Sixel image, for a terminal that shows them).
     let style = rest.get(3).map_or("quadrants", String::as_str);
-    let look = Look::parse(style).unwrap_or(Look::Blocks);
+    let sixel = style == "sixel";
+    let look = if sixel { Look::Pixels } else { Look::parse(style).unwrap_or(Look::Blocks) };
     let glyphs = if look == Look::Blocks { Glyphs::parse(style).ok_or("unknown glyphs")? } else { Glyphs::Quadrants };
     let mut source = TileSource::open(std::path::Path::new(path))?;
     let (x, y) = lon_lat_to_world(lon, lat);
@@ -35,17 +36,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let read = started.elapsed();
         let refs: Vec<_> = tiles.iter().map(|(id, t)| (*id, t.as_ref())).collect();
         if look == Look::Pixels {
-            let (w, h, rgba) = cells::pixels(&refs, &theme, &view, (10, 20));
-            let png = birdokulo_map::png::encode(w, h, &rgba);
+            let (w, h, rgb) = cells::pixels(&refs, &theme, &view, (10, 20));
+            let drawn = started.elapsed();
+            let bytes = if sixel {
+                birdokulo_tui::map::image::sixel(w as usize, h as usize, &rgb)
+            } else {
+                let rgba: Vec<u8> = rgb.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+                birdokulo_map::png::encode(w, h, &rgba)
+            };
             let total = started.elapsed();
             eprintln!(
-                "{pass}: {} tiles of z{z}, {w} × {h} pixels, {} kB PNG, {:.1} ms in all",
+                "{pass}: {} tiles of z{z}, {w} × {h} pixels drawn in {:.1} ms, {} kB {}, {:.1} ms in all",
                 tiles.len(),
-                png.len() / 1000,
+                drawn.as_secs_f64() * 1e3,
+                bytes.len() / 1000,
+                if sixel { "Sixel" } else { "PNG" },
                 total.as_secs_f64() * 1e3
             );
             if pass == "warm" {
-                std::io::stdout().lock().write_all(&png)?;
+                std::io::stdout().lock().write_all(&bytes)?;
             }
             continue;
         }

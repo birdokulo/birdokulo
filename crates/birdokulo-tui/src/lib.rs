@@ -221,7 +221,7 @@ impl<'a> App<'a> {
             KeyCode::Char('-') => map.zoom_by(-map::ZOOM_STEP, None),
             KeyCode::Char('t') => map.next_theme(),
             KeyCode::Char('n') => map.names = !map.names,
-            KeyCode::Char('v') => map.look = map.look.next(map.cell_pixels.is_some()),
+            KeyCode::Char('v') => map.look = map.look.next(map.cell_pixels.is_some() && map.image.is_some()),
             KeyCode::Char('g') => {
                 // The next that this terminal draws one cell wide; quadrants always are.
                 let mut next = map.glyphs.next();
@@ -383,6 +383,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             let [map_box, status] = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(area);
             let title = match map.look {
                 map::Look::Blocks => format!(" map – {} · {} ", map.theme().id(), map.glyphs.name()),
+                map::Look::Pixels => {
+                    let by = map.image.as_ref().map_or("", |i| i.protocol.name());
+                    format!(" map – {} · pixels ({by}) ", map.theme().id())
+                }
                 look => format!(" map – {} · {} ", map.theme().id(), look.name()),
             };
             let block = Block::bordered().title(title).border_style(focused(Focus::Map));
@@ -397,7 +401,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         }
         (_, Some(map)) => {
             map.area = Rect::default();
-            map.image.hide();
+            if let Some(image) = map.image.as_mut() {
+                image.hide();
+            }
             if app.focus == Focus::Map {
                 app.focus = Focus::Search;
             }
@@ -437,7 +443,11 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
     let mut terminal = ratatui::try_init()?;
     if app.map.is_some() {
         app.glyphs = drawn_one_cell_wide();
-        let pixels = map::kitty::supported().then(map::kitty::cell_pixels).flatten();
+        let wanted = app.map.as_ref().and_then(|m| m.protocol);
+        let protocol = map::image::detect(wanted);
+        // Through tmux the size of a cell may be unknown; placeholders scale the image to its cells anyway.
+        let pixels = protocol
+            .and_then(|p| map::image::cell_pixels().or((p == map::image::Protocol::KittyTmux).then_some((10, 20))));
         // Not `terminal.clear()`, which asks the terminal for the cursor too; the screen is blank as ratatui assumes.
         execute!(std::io::stdout(), terminal::Clear(terminal::ClearType::All))?;
         if let Some(map) = app.map.as_mut().filter(|m| !app.glyphs.contains(&m.glyphs)) {
@@ -446,8 +456,9 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
         }
         if let Some(map) = app.map.as_mut() {
             map.cell_pixels = pixels;
-            if map.look == map::Look::Pixels && pixels.is_none() {
-                app.message = "no Kitty images here – blocks instead".into();
+            map.image = protocol.filter(|_| pixels.is_some()).map(map::image::Image::new);
+            if map.look == map::Look::Pixels && map.image.is_none() {
+                app.message = "no images here – blocks instead".into();
                 map.look = map::Look::Blocks;
             }
         }
@@ -464,8 +475,8 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
                 }
             }
             terminal.draw(|frame| draw(frame, &mut app))?;
-            if let Some(map) = app.map.as_mut() {
-                map.image.flush(&mut std::io::stdout())?;
+            if let Some(image) = app.map.as_mut().and_then(|m| m.image.as_mut()) {
+                image.flush(&mut std::io::stdout())?;
             }
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => app.key(key),
@@ -478,9 +489,9 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
     if mouse {
         let _ = execute!(std::io::stdout(), DisableMouseCapture);
     }
-    if let Some(map) = app.map.as_mut() {
-        map.image.hide();
-        let _ = map.image.flush(&mut std::io::stdout());
+    if let Some(image) = app.map.as_mut().and_then(|m| m.image.as_mut()) {
+        image.hide();
+        let _ = image.flush(&mut std::io::stdout());
     }
     ratatui::restore();
     result

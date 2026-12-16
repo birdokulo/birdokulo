@@ -22,7 +22,7 @@ const WORLD_PIXELS: f64 = 256.0;
 pub type Rgb = [u8; 3];
 
 /// One cell: a character with its colours.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Cell {
     pub ch: char,
     pub fg: Rgb,
@@ -148,7 +148,7 @@ pub enum Look {
     /// Characters as a drawn map: areas as patterns (`~` water, `♣` forest, `▒` buildings) on their colour, roads in
     /// box-drawing lines (double, heavy, light, dashed) where they run level or upright, Braille where they slant.
     Text,
-    /// An image in the terminal's own pixels (the Kitty graphics protocol), names as text over it.
+    /// An image in the terminal's own pixels (Kitty, iTerm2 or Sixel images), names as text over it.
     Pixels,
 }
 
@@ -323,6 +323,59 @@ impl Raster {
                 }
             }
         }
+    }
+
+    /// A line of the given width with smoothed edges: each pixel within half the width and one more of the segment is
+    /// mixed in by how much of it the line covers, from its distance to the segment (a band with round ends, so
+    /// segments join without gaps).
+    fn smooth(&mut self, a: (f64, f64), b: (f64, f64), width: f64, colour: [f32; 4], ink: Ink) {
+        let r = width / 2.0;
+        let reach = r + 1.0;
+        let x0 = (a.0.min(b.0) - reach).floor().max(0.0);
+        let x1 = (a.0.max(b.0) + reach).ceil().min(self.w as f64);
+        let y0 = (a.1.min(b.1) - reach).floor().max(0.0);
+        let y1 = (a.1.max(b.1) + reach).ceil().min(self.h as f64);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let len2 = dx * dx + dy * dy;
+        for j in y0 as usize..y1 as usize {
+            let y = j as f64 + 0.5;
+            for i in x0 as usize..x1 as usize {
+                let x = i as f64 + 0.5;
+                let t = if len2 > 1e-12 { (((x - a.0) * dx + (y - a.1) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+                let (ex, ey) = (x - a.0 - t * dx, y - a.1 - t * dy);
+                let cover = (r + 0.5 - (ex * ex + ey * ey).sqrt()).clamp(0.0, 1.0);
+                if cover > 0.0 {
+                    let mut c = colour;
+                    c[3] *= cover as f32;
+                    self.put(i, j, c, ink);
+                }
+            }
+        }
+    }
+
+    /// The raster scaled down by `k` in each direction, each pixel the mean of the `k × k` it covers.
+    fn downsample(&self, k: usize) -> Raster {
+        let (w, h) = (self.w / k, self.h / k);
+        let mut out = Raster::new(w, h, [0; 3]);
+        for j in 0..h {
+            for i in 0..w {
+                let mut sum = [0u32; 3];
+                for v in 0..k {
+                    for u in 0..k {
+                        let p = self.px[(j * k + v) * self.w + i * k + u];
+                        for c in 0..3 {
+                            sum[c] += u32::from(p[c]);
+                        }
+                    }
+                }
+                let n = (k * k) as u32;
+                out.px[j * w + i] = sum.map(|c| ((c + n / 2) / n) as u8);
+            }
+        }
+        out
     }
 
     /// A line of the given width in dots: a band with round ends, so segments join without gaps.
@@ -515,15 +568,15 @@ fn areas<'t>(
 /// then the lines, so crossings join as on the GPU map. A line narrower with its casing than `thin` raster pixels is
 /// one pixel wide, in its colour or its casing's, whichever stands out more from what lies under its middle (a white
 /// road with a grey casing on a light map: the casing), mixed in by its width as smoothed edges do – so at low zoom
-/// the road network stays as light as on the GPU map.
+/// the road network stays as light as on the GPU map. `smooth`: edges mixed in by how much of each pixel the line covers (the pixel
+/// look), not by the centre of each dot.
 fn lines(
     segments: &[Segment],
     by_id: &std::collections::HashMap<TileId, &Tile>,
     theme: &Theme,
     view: &View,
     raster: &mut Raster,
-    per_cell: (usize, usize),
-    thin: f64,
+    (per_cell, thin, smooth): ((usize, usize), f64, bool),
 ) {
     let zoom = view.zoom as f32;
     // Logical pixels to raster pixels: a cell is `CELL_PIXELS` wide.
@@ -561,12 +614,13 @@ fn lines(
                 }
                 continue;
             }
-            if casing_pass {
-                if extra > 0.0 {
-                    raster.wide(pa, pb, width + 2.0 * extra, casing);
-                }
-            } else if colour[3] > 0.0 {
-                raster.wide(pa, pb, width.max(1.0), colour);
+            match (casing_pass, smooth) {
+                (true, _) if extra <= 0.0 => {}
+                (true, false) => raster.wide(pa, pb, width + 2.0 * extra, casing),
+                (true, true) => raster.smooth(pa, pb, width + 2.0 * extra, casing, Ink::Line),
+                (false, _) if colour[3] <= 0.0 => {}
+                (false, false) => raster.wide(pa, pb, width.max(1.0), colour),
+                (false, true) => raster.smooth(pa, pb, width.max(1.0), colour, Ink::Line),
             }
         }
     }
@@ -578,7 +632,11 @@ fn lines(
             _ => colour,
         };
         pick[3] *= width.min(1.0) as f32;
-        raster.thin(pa, pb, pick);
+        if smooth {
+            raster.smooth(pa, pb, 1.0, pick, Ink::Thin);
+        } else {
+            raster.thin(pa, pb, pick);
+        }
     }
 }
 
@@ -590,7 +648,7 @@ pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Opti
         let grid = text(&segments, &by_id, theme, view, &mut raster);
         return finish(grid, tiles, theme, view, options, markers);
     }
-    lines(&segments, &by_id, theme, view, &mut raster, DOTS, THIN_DOTS);
+    lines(&segments, &by_id, theme, view, &mut raster, (DOTS, THIN_DOTS, false));
     let grid: Vec<Cell> = (0..cols * rows)
         .map(|at| {
             let (c, r) = (at % cols, at / cols);
@@ -604,15 +662,21 @@ pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Opti
     finish(grid, tiles, theme, view, options, markers)
 }
 
+/// Areas are drawn at this many times the resolution in each direction and scaled down, which smooths their edges
+/// (without the seams that partly covered pixels would leave where two triangles of an area meet).
+const AREA_SAMPLES: usize = 2;
+
 /// The map as pixels, for a terminal that shows images: `per_cell` pixels across and down each cell, everything the
-/// block look draws but at the terminal's own resolution (a line narrower than a pixel mixed in by its width). RGBA,
-/// row by row; names and markers are not in it – `overlay` gives them as text to draw over the image.
-pub fn pixels(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, per_cell: (u16, u16)) -> (u32, u32, Vec<u8>) {
+/// block look draws but at the terminal's own resolution, with smoothed edges – areas sampled at twice the
+/// resolution, lines mixed in by how much of each pixel they cover. RGB, row by row; names and markers are not in it
+/// – `overlay` gives them as text to draw over the image.
+pub fn pixels(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, per_cell: (u16, u16)) -> (u32, u32, Vec<[u8; 3]>) {
     let per_cell = (usize::from(per_cell.0.max(1)), usize::from(per_cell.1.max(1)));
-    let (mut raster, segments, by_id) = areas(tiles, theme, view, per_cell);
-    lines(&segments, &by_id, theme, view, &mut raster, per_cell, 1.0);
-    let rgba = raster.px.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
-    (raster.w as u32, raster.h as u32, rgba)
+    let fine = (per_cell.0 * AREA_SAMPLES, per_cell.1 * AREA_SAMPLES);
+    let (fine, segments, by_id) = areas(tiles, theme, view, fine);
+    let mut raster = fine.downsample(AREA_SAMPLES);
+    lines(&segments, &by_id, theme, view, &mut raster, (per_cell, 1.0, true));
+    (raster.w as u32, raster.h as u32, raster.px)
 }
 
 /// A cell `overlay` leaves to the image under it.

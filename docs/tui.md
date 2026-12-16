@@ -56,6 +56,7 @@ which needs the GPU; moving them into the part without it, so that the terminal 
 | `--color true\|256\|16\|none` | the colours (below); guessed when not given |
 | `--glyphs quadrants\|sextants\|octants` | the block characters (below; default quadrants) |
 | `--look blocks\|text\|pixels` | colour fields in block characters, patterns and box-drawing lines, or an image (below) |
+| `--pixels auto\|kitty\|iterm2\|sixel` | how the image reaches the terminal (default: asked at start) |
 | `--cell-aspect <n>` | how much higher a cell is than wide (default 2) |
 
 ```sh
@@ -173,24 +174,35 @@ longer.
 
 ### Pixels
 
-`--look pixels` draws the map as an image in the terminal's own pixels, by the
-[Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/): the same raster as the block look, but
-with as many pixels per cell as the terminal has (a line narrower than a pixel mixed in by its width), on the CPU –
-no GPU, no new dependency (the PNG encoder of `birdokulo-map`). The image is placed over the map's cells at `z=-1`,
-under the text, so names and markers stay cells over it. A new image is sent only when the view changes, under the
-other of two ids, and the old one deleted after it, so the map does not flicker; about 100 kB to 300 kB of PNG for
-1000 × 800 pixels, drawn and encoded in 80 to 160 ms (Berlin z12 and z16, Weimar z14; M-series Mac).
+`--look pixels` draws the map as an image in the terminal's own pixels: the same raster as the block look, but with
+as many pixels per cell as the terminal has, on the CPU – no GPU, no new dependency (the PNG encoder of
+`birdokulo-map`). Edges are smoothed: areas are drawn at twice the resolution and scaled down (no seams where two
+triangles of an area meet), lines are mixed in by how much of each pixel they cover. A new image is sent only when
+the view changes.
 
-At start the terminal is asked: a one-pixel image is placed without keeping the cursor, and the cursor is asked for
-– a terminal that shows Kitty images has moved it past the image, one that does not has ignored the sequence. The
-size of a cell comes from the terminal's size in pixels (`TIOCGWINSZ`). Without either, `v` leaves pixels out and
-`--look pixels` falls back to blocks with a note.
+| Protocol | How | Terminals (their documentation, checked 2026-12-16) |
+|---|---|---|
+| [Kitty graphics](https://sw.kovidgoyal.net/kitty/graphics-protocol/) | a PNG at `z=-1`, under the text: names and markers stay cells over it; each new image under the other of two ids, the old one deleted after it, so nothing flickers | Kitty, Ghostty, WezTerm, Rio, Warp; Konsole in part |
+| Kitty in tmux | the same, passed through tmux (`set -g allow-passthrough on`) and shown by [Unicode placeholders](https://sw.kovidgoyal.net/kitty/graphics-protocol/#unicode-placeholders): cells of U+10EEEE whose colour names the image and whose diacritics its row and column, text that tmux keeps in place | Kitty, Ghostty (placeholders); tmux 3.3 and later (passthrough) |
+| [iTerm2 inline images](https://iterm2.com/documentation-images.html) | a PNG in the cells; names and markers written over it again after each image | iTerm2, WezTerm, Konsole, Rio |
+| Sixel | up to 256 colours – the most frequent, every other pixel the nearest of them –, the background left transparent; names written over it again | foot, WezTerm, Windows Terminal, xterm, Konsole, iTerm2, contour; VS Code with images on |
 
-Kitty, Ghostty, WezTerm, Rio and Warp state Kitty graphics support; Konsole in part; iTerm2 lists it in its
-documentation (sources: each project's documentation, checked 2026-12-16). **OPEN:** tested here only through the
-unit tests and the PNG – not yet in each of those terminals; whether each draws `z=-1` under the text; Sixel (foot,
-Windows Terminal, xterm, VS Code with images on) and iTerm2's own protocol; tmux (from 3.9, or Unicode placeholders);
-the cell size where `TIOCGWINSZ` gives no pixels (`CSI 16 t`).
+At start each protocol in turn places a small image at the top left by a sequence that moves the cursor past it
+where it is shown and is ignored where not, and the cursor is asked for: the first that moved it is used. In tmux
+the cursor is tmux's own, so nothing is asked: `--pixels kitty` there sends through tmux. `--pixels
+kitty|iterm2|sixel` names the protocol (and tries only it); the title shows the one in use. The size of a cell comes
+from the terminal's size in pixels (`TIOCGWINSZ`; in tmux, where it may be missing, 10 × 20 pixels – placeholders
+scale the image to their cells). Without either, `v` leaves pixels out and `--look pixels` falls back to blocks with
+a note.
+
+Measured with `frame … pixels` and `frame … sixel` (1000 × 800 pixels, M-series Mac): drawn in 95 to 145 ms,
+150 to 250 ms with the PNG (450 to 950 kB) or Sixel (850 kB to 1.9 MB) – Berlin z12 and z16, Weimar z14. Smoothed
+edges make the PNG about four times as large as without (110 to 270 kB).
+
+**OPEN:** confirmed by the maintainer in one terminal with Kitty images (2026-12-16); iTerm2, Sixel and tmux tested
+only through the unit tests and a Sixel decoder of our own – not yet in a terminal; whether each draws `z=-1` under
+the text; the cell size where `TIOCGWINSZ` gives no pixels (`CSI 16 t`); finding images through tmux without
+`--pixels`; Sixel in tmux (built with images, 3.4 and later).
 
 ## Interaction
 
