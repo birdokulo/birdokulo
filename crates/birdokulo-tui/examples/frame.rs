@@ -62,7 +62,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &refs,
             &theme,
             &view,
-            Options { names: true, glyphs, braille: false, look, few_colours: false },
+            Options { names: true, glyphs, braille: false, look, few_colours: false, wide_ambiguous: false },
             &[],
         );
         let total = started.elapsed();

@@ -230,6 +230,9 @@ pub struct Options {
     /// Areas reduced to background, buildings, water and forest in colours of the 16 (`few_colours`): for a terminal
     /// with 16 colours, where the nearest of them would make most areas look alike or garish.
     pub few_colours: bool,
+    /// The terminal draws characters of ambiguous East Asian width two cells wide (found at start): the text look's
+    /// patterns take narrow stand-ins for `♣`, `·` and `▒`.
+    pub wide_ambiguous: bool,
 }
 
 /// A point to mark on the map: where (world) and whether it is the selected one.
@@ -717,7 +720,7 @@ pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Opti
     let (cols, rows) = (usize::from(view.cols), usize::from(view.rows));
     let (mut raster, segments, by_id) = areas(tiles, theme, view, DOTS, options.few_colours);
     if options.look == Look::Text {
-        let grid = text(&segments, &by_id, theme, view, &mut raster);
+        let grid = text(&segments, &by_id, theme, view, &mut raster, options.wide_ambiguous);
         return finish(grid, tiles, theme, view, options, markers);
     }
     lines(&segments, &by_id, theme, view, &mut raster, (DOTS, THIN_DOTS, false));
@@ -858,8 +861,20 @@ fn box_char(joins: u8, stroke: Stroke) -> char {
 }
 
 /// The pattern an area or building class is drawn with in the text look, row by row; tiled over the world so it
-/// stays in place while the map moves.
-fn pattern(class: u8) -> &'static [&'static str] {
+/// stays in place while the map moves. `♣`, `·` and `▒` are of ambiguous East Asian width: where the terminal draws
+/// such characters two cells wide (`wide_ambiguous`), `^`, `.` and `%` stand in for them. (The box-drawing lines
+/// are ambiguous too, as are the borders of every ratatui interface.)
+fn pattern(class: u8, wide_ambiguous: bool) -> &'static [&'static str] {
+    if wide_ambiguous {
+        match Class::from_u8(class) {
+            Some(Class::Forest) => return &["^ ^ ", " ^ ^"],
+            Some(Class::Park) => return &["^   ", "  ^ "],
+            Some(Class::Residential) => return &[".   ", "  . "],
+            Some(Class::Pedestrian) => return &[". ", " ."],
+            _ if (8..16).contains(&class) => return &["%"],
+            _ => {}
+        }
+    }
     match Class::from_u8(class) {
         Some(Class::Water) => &["~   ", "  ~ "],
         Some(Class::Forest) => &["♣ ♣ ", " ♣ ♣"],
@@ -911,6 +926,7 @@ fn text(
     theme: &Theme,
     view: &View,
     raster: &mut Raster,
+    wide_ambiguous: bool,
 ) -> Vec<Cell> {
     let (cols, rows) = (usize::from(view.cols), usize::from(view.rows));
     let zoom = view.zoom as f32;
@@ -1036,7 +1052,7 @@ fn text(
                 let bits = (0..8).filter(|&k| thin & 1 << k != 0).map(|k| BRAILLE[k % 2][k / 2]).fold(0, |a, b| a | b);
                 return Cell { ch: char::from_u32(0x2800 + u32::from(bits)).unwrap_or(' '), fg, bg };
             }
-            let rows_of = pattern(class);
+            let rows_of = pattern(class, wide_ambiguous);
             let (wx, wy) = view.to_world(c as f64 + 0.5, r as f64 + 0.5);
             let (gx, gy) = ((wx / cw).floor() as i64, (wy / ch).floor() as i64);
             let row = rows_of[gy.rem_euclid(rows_of.len() as i64) as usize];
@@ -1365,7 +1381,14 @@ mod tests {
             &[(TileId::new(1, 0, 0), tile)],
             &theme,
             &view(cols, rows),
-            Options { names, glyphs: Glyphs::Quadrants, braille: true, look: Look::Blocks, few_colours: false },
+            Options {
+                names,
+                glyphs: Glyphs::Quadrants,
+                braille: true,
+                look: Look::Blocks,
+                few_colours: false,
+                wide_ambiguous: false,
+            },
             &[],
         )
     }
@@ -1497,11 +1520,30 @@ mod tests {
             ..Tile::default()
         };
         let theme = Theme::builtin("cigno").unwrap();
-        let options =
-            Options { names: false, glyphs: Glyphs::Quadrants, braille: false, look: Look::Blocks, few_colours: true };
+        let options = Options {
+            names: false,
+            glyphs: Glyphs::Quadrants,
+            braille: false,
+            look: Look::Blocks,
+            few_colours: true,
+            wide_ambiguous: false,
+        };
         let grid = draw(&[(TileId::new(1, 0, 0), &tile)], &theme, &view(64, 32), options, &[]);
         assert_eq!(grid[16 * 64 + 5].bg, [0, 205, 205]);
         assert_eq!(grid[16 * 64 + 40].bg, [255, 255, 255]);
+    }
+
+    #[test]
+    fn patterns_stay_narrow_where_ambiguous_characters_are_wide() {
+        use unicode_width::UnicodeWidthChar;
+        for class in 0..16u8 {
+            for row in pattern(class, true) {
+                for ch in row.chars() {
+                    assert_eq!(ch.width_cjk(), Some(1), "{ch:?} of class {class} in East Asian width");
+                }
+            }
+        }
+        assert!(pattern(Class::Forest as u8, false).concat().contains('♣'));
     }
 
     #[test]
@@ -1550,7 +1592,14 @@ mod tests {
             &[(TileId::new(14, 0, 0), &tile)],
             &theme,
             &view,
-            Options { names: false, glyphs: Glyphs::Octants, braille: false, look: Look::Blocks, few_colours: false },
+            Options {
+                names: false,
+                glyphs: Glyphs::Octants,
+                braille: false,
+                look: Look::Blocks,
+                few_colours: false,
+                wide_ambiguous: false,
+            },
             &[],
         );
         let line = rgb(look.color_at(17.0));
@@ -1607,8 +1656,14 @@ mod tests {
         let theme = Theme::builtin("cigno").unwrap();
         let n = f64::from(1u32 << 14);
         let view = View { x: 0.5 / n, y: 0.5 / n, zoom: 15.0, cols: 64, rows: 32, aspect: 2.0 };
-        let options =
-            Options { names: false, glyphs: Glyphs::Quadrants, braille: false, look: Look::Text, few_colours: false };
+        let options = Options {
+            names: false,
+            glyphs: Glyphs::Quadrants,
+            braille: false,
+            look: Look::Text,
+            few_colours: false,
+            wide_ambiguous: false,
+        };
         let grid = draw(&[(TileId::new(14, 0, 0), &tile)], &theme, &view, options, &[]);
         let text: String = grid.iter().map(|c| c.ch).collect();
         assert!(text.contains('~'), "water as waves");

@@ -454,6 +454,16 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
         if let (Some(map), Some((w, h))) = (app.map.as_mut().filter(|m| m.aspect_auto), cell) {
             map.set_aspect(f64::from(h) / f64::from(w));
         }
+        // Characters of ambiguous East Asian width (`♣`, and the box-drawing lines of every border): one cell wide
+        // in most terminals, two where set to draw them as in East Asian fonts.
+        if answers && cells_wide('♣').is_some_and(|w| w != 1) {
+            app.message = "characters of ambiguous width are drawn two cells wide here – borders and lines break; \
+                           the map's patterns take narrow ones"
+                .into();
+            if let Some(map) = app.map.as_mut() {
+                map.wide_ambiguous = true;
+            }
+        }
         // Not `terminal.clear()`, which asks the terminal for the cursor too; the screen is blank as ratatui assumes.
         execute!(std::io::stdout(), terminal::Clear(terminal::ClearType::All))?;
         // Auto: the finest the terminal draws itself, so no font lacks them (which no answer would show).
@@ -521,6 +531,15 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
     result
 }
 
+/// How many cells wide the terminal draws a character: written at the top left, then the cursor asked for
+/// (`CSI 6n`); `None` where no answer came.
+fn cells_wide(ch: char) -> Option<u16> {
+    let mut stdout = std::io::stdout();
+    execute!(stdout, cursor::MoveTo(0, 0), terminal::Clear(terminal::ClearType::CurrentLine), Print(ch)).ok()?;
+    // Wrapped to the next row: wider than the screen, as good as too wide.
+    cursor::position().ok().map(|(col, row)| if row == 0 { col } else { u16::MAX })
+}
+
 /// The block characters this terminal draws one cell wide, found by writing one of each and asking where the cursor
 /// went (`CSI 6n`). Sextants and octants lie outside the Basic Multilingual Plane; a terminal whose font lacks them
 /// may draw a fallback two cells wide, which breaks every line of the map. A terminal that does not answer gets
@@ -529,13 +548,8 @@ fn drawn_one_cell_wide() -> (Vec<map::Glyphs>, bool) {
     let mut out = vec![map::Glyphs::Quadrants];
     let mut answers = true;
     for (glyphs, probe) in [(map::Glyphs::Sextants, '\u{1FB00}'), (map::Glyphs::Octants, '\u{1CD00}')] {
-        let mut stdout = std::io::stdout();
-        let wide =
-            execute!(stdout, cursor::MoveTo(0, 0), terminal::Clear(terminal::ClearType::CurrentLine), Print(probe))
-                .ok()
-                .and_then(|()| cursor::position().ok());
-        match wide {
-            Some((1, 0)) => out.push(glyphs),
+        match cells_wide(probe) {
+            Some(1) => out.push(glyphs),
             Some(_) => {}
             // No answer: asking again would only wait again.
             None => {

@@ -51,6 +51,8 @@ pub struct MapView {
     /// Take the cell aspect from the terminal at start (`set_aspect`), where it says its cell size; `--cell-aspect`
     /// not given.
     pub aspect_auto: bool,
+    /// The terminal draws characters of ambiguous East Asian width two cells wide (asked at start).
+    pub wide_ambiguous: bool,
     /// Where it was drawn last, for the mouse.
     pub area: Rect,
     /// The size of a cell in the terminal's pixels, where it shows images (`Look::Pixels`); `None` elsewhere.
@@ -92,6 +94,7 @@ impl MapView {
             colour,
             aspect: aspect.clamp(ASPECT.0, ASPECT.1),
             aspect_auto: false,
+            wide_ambiguous: false,
             area: Rect::default(),
             cell_pixels: None,
             image: None,
@@ -221,6 +224,7 @@ impl MapView {
             braille: self.colour == ColourMode::None,
             look: self.look,
             few_colours: self.colour == ColourMode::Basic16,
+            wide_ambiguous: self.wide_ambiguous,
         };
         let theme = &self.themes[self.theme];
         let pixels = self.cell_pixels.filter(|_| self.look == Look::Pixels && self.image.is_some());
