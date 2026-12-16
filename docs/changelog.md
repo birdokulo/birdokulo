@@ -8,6 +8,19 @@ nav_order: 10
 What changed from release to release – newest first. A release (`.github/workflows/release.yml`) takes its notes from
 its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the code has (`scripts/release-version.py`).
 
+## [0.3.0] – unreleased
+
+Map engine:
+
+- **Host lines and polygons draped on the terrain:** in 3D they are cut along the terrain's grid where the ground
+  departs from a straight edge or a flat triangle by more than 2 m, so a long edge over a hill follows the ground
+  instead of running through it; 2D is unchanged. See [Host layers](map.md#host-layers), "Draped on the terrain".
+- **Clusters on the GPU:** the points and clusters of a level a layer clusters at live in buffers of their own, the
+  counts as glyphs, projected in the vertex shader as unclustered points since 0.2.6; only points with labels are
+  still projected on the CPU (their labels collide with the map's there).
+- **Host labels and the marker fade** in and out as the map's labels do (`set_label_fade`, the same duration and
+  step); the first frame and jumps show them at once, so snapshots are unchanged. The C ABI stays 1.5.
+
 ## [0.2.6] – 2026-12-16
 
 The base map of Germany in under 6 GB, host layers hidden by hills, labels that fade, the map's state without

@@ -305,8 +305,9 @@ export class BirdokuloMap extends EventTarget {
   }
 
   /**
-   * Labels fade in and out over `ms` milliseconds (0: at once; default 200; C ABI 1.5). A jump (`setView` without
-   * a duration, `fitBounds`, a resize) shows them at once. Returns the duration in effect.
+   * Labels fade in and out over `ms` milliseconds (0: at once; default 200; C ABI 1.5) – since 0.3.0 the labels of
+   * layers (`setLabels`) and the marker too. A jump (`setView` without a duration, `fitBounds`, a resize) shows them
+   * at once. Returns the duration in effect.
    */
   setLabelFade(ms: number): number {
     const d = this.#map.set_label_fade(ms);
