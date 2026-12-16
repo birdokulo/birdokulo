@@ -134,7 +134,8 @@ enum Command {
         #[arg(long, default_value = "blocks")]
         look: String,
         /// How images reach the terminal for --look pixels: auto (asked at start), kitty, iterm2 or sixel. In tmux
-        /// only kitty, through tmux by Unicode placeholders (allow-passthrough on).
+        /// kitty goes through tmux by Unicode placeholders, and sixel through tmux where tmux does not draw it itself
+        /// (both need allow-passthrough on).
         #[arg(long, default_value = "auto")]
         pixels: String,
         /// How much higher a terminal cell is than wide (default: from the terminal's cell size, else 2).
