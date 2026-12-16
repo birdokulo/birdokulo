@@ -1037,6 +1037,15 @@ level, half as many one level below …) so only one strip's pieces are in memor
 bands of longitude (`--building-bands`). The log names what is in memory after reading (`in memory: …`). For
 Germany see "Split maps for Germany" under Measurements.
 
+**Memory (0.2.6):** the blocks of the extract are decoded in parallel in chunks of 256 and handed on in the order of
+the file, so a pass never holds the parts of all blocks, and the reading is deterministic (the same extract gives the
+same tiles, byte for byte). Lines are joined on their node ids before the node pass; the needed node ids are kept
+delta-coded in blocks of 64, the node positions delta-coded by rank in blocks of 64 (Germany: 187 M positions in
+953 MB instead of 1.5 GB); the points of lines, areas and label lines as zig-zag varints of their differences
+(`geom::Points`, about 4 bytes a point, with their least and greatest x, so that a strip skips what it does not
+reach without decoding it). Every zoom level is built in `--strips` strips: halving them level by level made z11 and
+z12 the peak of the whole build. Germany: see "Memory of the preparation, 0.2.6".
+
 `birdokulo-map-prep serve` is a small std-only HTTP server for these files (only `meta.json` and `digits/digits/digits.bmt`
 are served, CORS `*`, keep-alive). Any static web server works too.
 
@@ -1236,7 +1245,8 @@ With `--water`, a context extract's coastline is not assembled either – the wa
 extract and every context alike; with `--context` the bounds grow, and so does the clipped sea.
 **Neighbours of Germany (measured 2026-12-14):** Geofabrik's extracts of the nine neighbours, cut to a band around
 Germany, add 2½ minutes, 1.4 GB of peak memory and 100 MB to the base of Germany (822 s, 9.2 GB, 7,700 MB with them;
-674 s, 7.8 GB, 7,600 MB without). Sizes, commands and the numbers: [building the
+674 s, 7.8 GB, 7,600 MB without); since 0.2.6 (2026-12-16) under a minute and 0.3 GB (777 s, 5.6 GB with them; 739 s,
+5.3 GB without). Sizes, commands and the numbers: [building the
 data](build-data.md#neighbouring-countries---context).
 
 ### Utility lines and overlays (`--utilities`, `--overlay`, 0.2.1)
@@ -1975,7 +1985,8 @@ Preparation, Germany (`germany-latest.osm.pbf`, 2026-12), M1 Max (10 cores):
 
 Output: 212 769 tiles, **3.58 GB** uncompressed (z5: 4 tiles, 0.25 MB; z8: 16.7 MB; z10: 132 MB; z12: 569 MB;
 z13: 917 MB; z14: 158 326 tiles, 1.64 GB). The peak memory is above the 4 GB of a target server: preparation runs
-elsewhere today (OPEN: streaming the node pass, or an on-disk node index).
+elsewhere today (0.2.6: 5.3 GB peak footprint for the base of Germany with buildings, "Memory of the preparation,
+0.2.6"; a 4 GB server stays **OPEN**).
 
 Frame time (GPU draw plus readback, headless, median):
 
@@ -2071,8 +2082,8 @@ Labels: 3.8 M named ways joined into 1.70 M named lines, 609 694 point labels (s
 areas), **20.9 M house numbers** (16.9 M on building ways, the rest on nodes); collected in the existing passes in
 3.3 s. Nearly all the growth is in z14 (house numbers and street names; +656 MB). The peak memory grows by 3.6 GB:
 35 M more node positions (two per numbered building) and the house numbers themselves (24 bytes each; they go into
-their tiles by index, not as pieces, which saved about 1 GB). OPEN: an 8 GB runner can no longer prepare Germany;
-the node pass's temporary `(index, position)` list is the largest single block.
+their tiles by index, not as pieces, which saved about 1 GB). An 8 GB runner could no longer prepare Germany; since
+0.2.6 the base peaks at 5.3 GB footprint, 6.1 GB RSS ("Memory of the preparation, 0.2.6").
 
 Brandenburg with a box of buildings over Berlin Mitte: 205 → 241 MB of tiles, peak RSS 722 → 958 MB, 24 → 20 s.
 
@@ -2176,7 +2187,8 @@ are moved, not copied – that lowered the peak footprint by about 4 GB. RSS var
 the node positions and labels are read (about 13 GB sampled) and when z14 is written (11–14 GB) – all lines,
 areas and labels of Germany are in memory together then; the building bands stay at 5–7 GB.
 
-**8 GB was not reached here (0.2.2: see "Split maps for Germany"; 0.2.3: "Memory of the preparation, 0.2.3").** More `--building-bands` lower only the building stage, which is below 8 GB already.
+**8 GB was not reached here (0.2.2: see "Split maps for Germany"; 0.2.3: "Memory of the preparation, 0.2.3"; reached
+in 0.2.6: "Memory of the preparation, 0.2.6").** More `--building-bands` lower only the building stage, which is below 8 GB already.
 What would: writing z14 (and z13) in column strips instead of all pieces at once, and keeping way node lists on
 disk between passes (both in `crates/birdokulo-map-prep`, not done). The tile set itself is unchanged by this:
 `.local/data/map/de-2d` and `de-2d.bmap` beside the repository. The 3D variant (b) was not built again; its last
@@ -2205,7 +2217,7 @@ together. Writing z0–z14 stays below 6.5 GB RSS (strips), the building bands b
 Reading alone (`--max-zoom 10`): 10.3 GB before the last three steps, 9.4 GB with compact node ids, 9.2 GB with
 point lists allocated at their size, 8.9 GB with one buffer for the node lists.
 
-**8 GB was not reached for the base in 0.2.2:** 8.8 GB (8.2 GiB); 0.2.3 below. What would get there: keeping the house numbers and
+**8 GB was not reached for the base in 0.2.2:** 8.8 GB (8.2 GiB); 0.2.3 and 0.2.6 below. What would get there: keeping the house numbers and
 named lines of the way pass in buffers too (20.9 M house numbers), resolving areas and lines in batches and freeing
 each batch's node lists, or writing the node positions to a file and mapping it (`mmap` needs `unsafe`, not allowed
 outside `-map-ffi`).
@@ -2259,6 +2271,35 @@ tiles, 7 951.9 MB (`pack` 7 956.1 MB in 19 s, `.local/data/map/de-0.2.3-3d.bmap`
 replacing 34 210 007 OSM ones, 60 512 411 drawn, 2 772 over budget – the same counts as 0.2.2. A band reads 900–2 800
 LoD2 documents (5–50 s) and the extract twice, and takes 34–107 s, 47 s on average. Fewer bands, now that memory
 allows, and bands by the LoD2 documents' density would make it faster (not measured, OPEN).
+
+### Memory of the preparation, 0.2.6 (2026-12-16)
+
+The base of Germany as in 0.2.3 (`germany-latest.osm.pbf` of 2026-12-09, water polygons, `--buildings
+--building-bands 16 --water`), and with the nine neighbours' bands as context (extracts of 2026-12-14, [building
+the data](build-data.md#neighbouring-countries---context)); Apple M1 Max, 10 cores, 64 GB, `/usr/bin/time -l`, the
+machine shared with other jobs (load average 20–100):
+
+| Run | Time | Peak footprint | Peak RSS | Tiles | Size |
+|---|---|---|---|---|---|
+| 0.2.5 code, this machine on this day | 1 326 s | 7.6 GB | 8.5 GB | 257 286 | 7 599.8 MB |
+| **0.2.6** | 739 s | **5.3 GB** | **6.1 GB** | 257 286 | 7 599.4 MB |
+| 0.2.4, nine neighbours (2026-12-14) | 822 s | 9.2 GB | 9.3 GB | 319 804 | 7 700 MB |
+| **0.2.6, nine neighbours** | 777 s | **5.6 GB** | **6.6 GB** | 319 804 | 7 699.1 MB |
+
+`pack` of the 0.2.6 base: 7 604.5 MB in 26 s, 0.15 GB. What the reading holds, live (a counting allocator in a
+build for measuring only, `--max-zoom 11`), before → after: the way pass 5.2 → 3.5 GB, joining lines 6.1 → 3.3 GB,
+the node ids 4.5 → 3.1 GB, the node pass 4.4 GB, resolving the lines 5.3 → 3.7 GB; at the end of reading 2.3 GB are
+in use and stay so through the zoom levels (2.4–2.6 GB). The rest of the peaks is memory the allocator holds for
+reuse: macOS's allocator keeps up to about 2.4 GB of freed large blocks (`vmmap --summary`: "Malloc Large (empty)"),
+counted in the footprint. Starting with `MallocLargeCache=0` (an undocumented setting of macOS's allocator) cut the
+footprint at z8 from 5.3 GB to 2.9 GB, and the highest sampled footprint to 4.7 GB, in one run to z12 (an earlier
+state of the 0.2.6 code); whether that matters on a machine with 8 GB,
+where the system reclaims such memory under pressure, is **OPEN**.
+
+Output: the same tile count per level and the same sizes within 0.1 MB a level; tiles differ only where lines were
+joined in another order – 0.2.5 joined them in an order that varied between runs (7 813 881 to 7 814 003 lines in
+three runs; 0.2.6: 7 812 937 every time). Two 0.2.6 runs of Brandenburg gave byte-identical tiles (only the timings in
+`meta.json` differ).
 
 What changed (`crates/birdokulo-map-prep`): after the node positions are read, every node list names its nodes by
 their place in the table of positions, and the list of node ids (4 bytes a node, about 750 MB for Germany) is given
@@ -2327,8 +2368,9 @@ centre, and documents outside every box are not read.
   a software adapter and offers a software context (C ABI 1.4) but switches to raster tiles only when the host does.
   OPEN: render times on a CPU, labels placed across
   metatile edges by one rule (today each metatile places its own).
-- **Memory of the preparation** (0.2.3: base 8.0–8.5 GB peak footprint with 16 building bands, 7.7 GB with 32; add-on 1.8 GB; see "Memory of the preparation, 0.2.3") and incremental
-  updates (OSM diffs).
+- **Memory of the preparation** (0.2.6: base 5.3 GB peak footprint, 6.6 GB RSS with the neighbours' context; add-on
+  1.8 GB; see "Memory of the preparation, 0.2.6"; a run on a machine with 8 GB itself: OPEN) and incremental updates
+  (OSM diffs).
 - **Dependency age:** one exception to the 14-day rule: `pin-project-lite` 0.2.19 (2026-12-02, via
   `futures-util` ← `js-sys` ← wgpu), because 0.2.16–0.2.18 are yanked. Re-run `check-age.py` after 2026-12-16.
 - **Geocoder ranking** (observed, not part of the engine): since 0.2 "Potsdam" finds the city first. While typing

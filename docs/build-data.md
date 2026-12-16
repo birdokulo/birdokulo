@@ -48,7 +48,7 @@ distributions, `brew install osmium-tool`, or `nix shell nixpkgs#osmium-tool`).
 |---|---|---|---|
 | Geocoder: index of Germany, OpenStreetMap only | 11 min (`build` 8.5 min, `index` 2.5 min) | 6.8 GB | 1.7 GB intermediate + 1.1 GB index |
 | Geocoder: Berlin + Brandenburg, official + OSM | 65 s (`build` 48 s, `index` 16 s) | 540 MB | 213 MB intermediate + 71 MB index |
-| Map: 2D base of Germany (`--water`) | 11–12 min (16 bands), 18 min (32 bands) | **8.0–8.5 GB** (16 bands), **7.7 GB** (32 bands) footprint | 7.7 GB tiles + 7.6 GB archive |
+| Map: 2D base of Germany (`--water`) | 12 min (16 bands; measured 2026-12-16) | **5.3 GB** footprint, 6.1 GB RSS | 7.7 GB tiles + 7.6 GB archive |
 | Map: 3D add-on of Germany (DGM200, LoD2 of 14 states) | 1 h 42 min | **1.8 GB** footprint | 7.9 GB tiles + 8.0 GB archive |
 | Map: base + add-on of Brandenburg | 74 s + 210 s | 1.0 GB, 1.2 GB | 465 MB + 529 MB tiles, 438 MB + 443 MB archives |
 
@@ -187,24 +187,25 @@ other language works the same (`--lang en`). It changes only the labels – the 
 | Option | What it does |
 |---|---|
 | `--buildings` | OpenStreetMap buildings, extruded, in the tiles of the highest level |
-| `--building-bands 16` | buildings are read in 16 strips of longitude: less memory, two more passes over the extract each (default 8; 32 to stay below 8 GB) |
+| `--building-bands 16` | buildings are read in 16 strips of longitude: less memory, two more passes over the extract each (default 8) |
 | `--water <dir>` | the sea from the water polygons (a country's extract alone cannot close its coast, [map: sea](map.md#sea-from-water-polygons---water-022)) |
-| `--strips 8` | each zoom level is written in strips of columns (default 8 at the highest level): more, less memory |
+| `--strips 8` | each zoom level is written in 8 strips of columns (default): more, less memory |
 | `--lang de` | labels in one language (`name:de`, else `name`) |
 | `--max-zoom 14` | the highest level with its own tiles (default) |
 
-Measured, Germany (extract of 2026-12-09):
+Measured, Germany (extract of 2026-12-09; map-prep 0.2.6 on 2026-12-16, 0.2.3 on 2026-12-13):
 
-| `--building-bands` | Time | Peak footprint | Peak RSS |
+| Version, `--building-bands` | Time | Peak footprint | Peak RSS |
 |---|---|---|---|
-| 16 (two runs) | 665 s, 692 s | 8.5 GB, 8.0 GB | 8.8 GB, 8.7 GB |
-| 32 (two runs) | 1,101 s, 1,105 s | **7.7 GB, 7.7 GB** | 8.6 GB, 8.7 GB |
+| 0.2.6, 16 | 739 s | **5.3 GB** | **6.1 GB** |
+| 0.2.3, 16 (two runs) | 665 s, 692 s | 8.5 GB, 8.0 GB | 8.8 GB, 8.7 GB |
+| 0.2.3, 32 (two runs) | 1,101 s, 1,105 s | 7.7 GB, 7.7 GB | 8.6 GB, 8.7 GB |
 
-Either way 257,286 tiles, 7,600 MB, 39.8 M buildings drawn; `pack` 27 s, 7,605 MB, 0.2 GB. Reading the extract takes
-about 75 s and up to 7.3 GB; then the zoom levels (about 70 s) and the building bands (16 × 30–35 s, or 32 × about
-29 s). The peak moves between the end of reading and the building bands, and varies by half a gigabyte between
-runs (macOS keeps freed memory while there is no pressure). For a machine with 8 GB use `--building-bands 32` – the
-system needs room too, so expect it to compress or swap; 16 GB is comfortable. 0.2.2 needed 8.8 GB, 0.2.1 13.5 GB.
+Either way 257,286 tiles, 7,600 MB, 39.8 M buildings drawn; `pack` 26 s, 7,605 MB, 0.2 GB. Reading the extract takes
+about 90 s and up to 5.0 GB (0.2.3: 7.3 GB); the zoom levels about 50 s at 5.0 GB; the building bands (16 × 30–50 s)
+below 5 GB. So the command above should fit a machine with 8 GB, the system's own needs included – measured on 64 GB,
+a machine with 8 GB itself was not tried (**OPEN**); 16 GB is comfortable. Times vary with the machine's load (these
+runs shared it with other jobs). 0.2.3 needed 8.0–8.5 GB, 0.2.2 8.8 GB, 0.2.1 13.5 GB.
 
 ### 3D add-on
 
@@ -301,11 +302,13 @@ nine bands are 4.2 GB together (France 0.56, Czechia 0.63, Austria 0.68, the Net
 
 | Base of Germany (`--buildings --building-bands 16 --water`) | Time | Peak memory (footprint / RSS) | Tiles | Size |
 |---|---|---|---|---|
-| without context | 674 s | 7.8 / 8.8 GB | 257,286 | 7,600 MB |
-| with the nine neighbours | 822 s | 9.2 / 9.3 GB | 319,804 | 7,700 MB |
+| without context, 0.2.6 (2026-12-16) | 739 s | **5.3 / 6.1 GB** | 257,286 | 7,599 MB |
+| with the nine neighbours, 0.2.6 (2026-12-16) | 777 s | **5.6 / 6.6 GB** | 319,804 | 7,699 MB |
+| without context, 0.2.4 | 674 s | 7.8 / 8.8 GB | 257,286 | 7,600 MB |
+| with the nine neighbours, 0.2.4 | 822 s | 9.2 / 9.3 GB | 319,804 | 7,700 MB |
 
-The neighbours cost 2½ minutes (reading 119 s instead of 83 s, the rest drawing), 1.4 GB of memory and 100 MB of
-tiles, up to z10.
+The neighbours cost under a minute in 0.2.6 (reading 218 s instead of 88 s on a busy machine; 0.2.4: 119 s instead of
+83 s), 0.3–0.5 GB of memory (0.2.4: 1.4 GB) and 100 MB of tiles, up to z10.
 
 ### LoD2 models by state
 
@@ -421,7 +424,7 @@ still has to be rebuilt from the new extract so that base and add-on match.
 | `warning: … is not a ZIP file, left out` | A LoD2 server answered a tile with an HTML page (Sachsen: 20 of 4,938). Fetch that tile again; the rest builds. |
 | `…: CRC mismatch` or `…: N of M bytes` | A damaged ZIP: the run stops. Fetch the file again. |
 | `…: no srsName of UTM zone 32 or 33` | A LoD2 document in another reference system: not supported; leave it out. |
-| The build is killed, or the machine swaps | Too little memory: more `--building-bands` (buildings, LoD2), more `--strips` (zoom levels), or a smaller area. The peaks above are the guide: 8.0–8.5 GB for the base of Germany (7.7 GB with `--building-bands 32`), under 2 GB for the add-on. |
+| The build is killed, or the machine swaps | Too little memory: more `--building-bands` (buildings, LoD2), more `--strips` (zoom levels), or a smaller area. The peaks above are the guide: 5.3 GB footprint (6.1 GB RSS) for the base of Germany, under 2 GB for the add-on. |
 | A building stage takes hours | Each band reads the extract twice: fewer bands are faster when memory allows. The LoD2 documents are read per band that they reach into. |
 | `birdokulo: reload failed, the old data stays: …` | The new index file is damaged or of another layout: build it again with the same birdokulo as the server. |
 | The map shows the old data after a swap | Tiles are cached up to `--max-age` (default an hour): lower it, or let clients add `data_date` to their tile URLs. |
