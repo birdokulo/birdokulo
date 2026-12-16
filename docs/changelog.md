@@ -16,7 +16,8 @@ its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the cod
 - **A map in the terminal:** `birdokulo tui --map <tiles>` shows a map beside the results, drawn from the tiles on the
   CPU: everything into a raster of 2 × 4 dots per cell first – areas, buildings, roads as wide as the theme makes
   them with their casings – and each cell becomes the block character for its two colours: quadrants (default),
-  sextants or octants (`--glyphs`, `g`); names as text. In true colour, 256 or 16 colours or none (`--color`), with
+  sextants or octants (`--glyphs`, `g`; sextants and octants only where the terminal draws them one cell wide,
+  which it is asked at start); names as text. In true colour, 256 or 16 colours or none (`--color`), with
   the themes cigno, korvo and amtlich (`--theme`, `t`). Results are marked on it and a selected one centred; Tab
   focuses it (arrows or `hjkl` move, `+`/`-` and the wheel zoom, drag moves), a click searches the addresses near
   that point, F4 hides it; in a window narrower than 100 columns it sits below the results (from 32 rows) or is hidden. The attribution of the tile set is shown below it. See

@@ -13,11 +13,14 @@ pub mod map;
 use ratatui::{
     Frame,
     crossterm::{
+        cursor,
         event::{
             self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
             MouseButton, MouseEvent, MouseEventKind,
         },
         execute,
+        style::Print,
+        terminal,
     },
     layout::{Constraint, Layout, Position, Rect},
     style::{Modifier, Style},
@@ -79,6 +82,8 @@ pub struct App<'a> {
     pub focus: Focus,
     /// Where a drag on the map started (and moved to so far), and whether it moved.
     drag: Option<(u16, u16, bool)>,
+    /// The block characters this terminal draws one cell wide (`g` switches among them).
+    pub glyphs: Vec<map::Glyphs>,
 }
 
 impl<'a> App<'a> {
@@ -99,6 +104,7 @@ impl<'a> App<'a> {
             map_shown: true,
             focus: Focus::Search,
             drag: None,
+            glyphs: vec![map::Glyphs::Quadrants, map::Glyphs::Sextants, map::Glyphs::Octants],
         }
     }
 
@@ -215,7 +221,14 @@ impl<'a> App<'a> {
             KeyCode::Char('-') => map.zoom_by(-map::ZOOM_STEP, None),
             KeyCode::Char('t') => map.next_theme(),
             KeyCode::Char('n') => map.names = !map.names,
-            KeyCode::Char('g') => map.glyphs = map.glyphs.next(),
+            KeyCode::Char('g') => {
+                // The next that this terminal draws one cell wide; quadrants always are.
+                let mut next = map.glyphs.next();
+                while !self.glyphs.contains(&next) {
+                    next = next.next();
+                }
+                map.glyphs = next;
+            }
             KeyCode::Char('m') => {
                 self.map_shown = false;
                 self.focus = Focus::Search;
@@ -417,6 +430,18 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
         app = app.with_map(map);
     }
     let mut terminal = ratatui::try_init()?;
+    if app.map.is_some() {
+        app.glyphs = drawn_one_cell_wide();
+        // Not `terminal.clear()`, which asks the terminal for the cursor too; the screen is blank as ratatui assumes.
+        execute!(std::io::stdout(), terminal::Clear(terminal::ClearType::All))?;
+        if let Some(map) = app.map.as_mut().filter(|m| !app.glyphs.contains(&m.glyphs)) {
+            app.message = format!(
+                "this terminal draws {} two cells wide (or does not answer) – the map uses quadrants; g switches",
+                map.glyphs.name()
+            );
+            map.glyphs = map::Glyphs::Quadrants;
+        }
+    }
     let mut mouse = false;
     let result = (|| -> Result<(), TuiError> {
         while !app.quit {
@@ -442,6 +467,28 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
     }
     ratatui::restore();
     result
+}
+
+/// The block characters this terminal draws one cell wide, found by writing one of each and asking where the cursor
+/// went (`CSI 6n`). Sextants and octants lie outside the Basic Multilingual Plane; a terminal whose font lacks them
+/// may draw a fallback two cells wide, which breaks every line of the map. A terminal that does not answer gets
+/// quadrants only.
+fn drawn_one_cell_wide() -> Vec<map::Glyphs> {
+    let mut out = vec![map::Glyphs::Quadrants];
+    for (glyphs, probe) in [(map::Glyphs::Sextants, '\u{1FB00}'), (map::Glyphs::Octants, '\u{1CD00}')] {
+        let mut stdout = std::io::stdout();
+        let wide =
+            execute!(stdout, cursor::MoveTo(0, 0), terminal::Clear(terminal::ClearType::CurrentLine), Print(probe))
+                .ok()
+                .and_then(|()| cursor::position().ok());
+        match wide {
+            Some((1, 0)) => out.push(glyphs),
+            Some(_) => {}
+            // No answer: asking again would only wait again.
+            None => break,
+        }
+    }
+    out
 }
 
 #[cfg(test)]

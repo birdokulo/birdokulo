@@ -98,7 +98,11 @@ cell** and only then turned into characters. A dot counts as 4 logical pixels (a
 | `octants` | `U+1CD00…U+1CDE5` (Unicode 16) and the blocks Unicode has for the other patterns | 2 × 4, the full raster | few terminals yet (**OPEN**: which) |
 
    With fewer rows than the raster, a part is set where any of its dots is. `g` switches; the map's title names
-   the set. The table of characters is generated from the Unicode names (`scripts/block-glyphs.py`). Without
+   the set. Sextants and octants lie outside Unicode's Basic Multilingual Plane, and a terminal whose font lacks
+   them may draw a fallback two cells wide, which breaks every line of the map. So at start the TUI writes one of
+   each and asks where the cursor went (`CSI 6n`); what is not one cell wide, or gets no answer, is left out of `g`,
+   and a map asked for in it starts in quadrants, saying so. A character one cell wide can still be drawn as an
+   empty box where the font lacks it; that the TUI cannot see. The table of characters is generated from the Unicode names (`scripts/block-glyphs.py`). Without
    colours (`--color none`) block characters show nothing, so areas stay empty and thin lines are Braille dots.
 5. **Labels and symbols** last, as text (below), on the cell's background.
 
