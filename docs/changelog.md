@@ -8,25 +8,50 @@ nav_order: 10
 What changed from release to release – newest first. A release (`.github/workflows/release.yml`) takes its notes from
 its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the code has (`scripts/release-version.py`).
 
-## [Unreleased]
+## [0.2.5] – 2026-12-16
+
+A map in the terminal, a map engine that builds without a GPU, and Thüringen's official data back.
+
+Terminal interface:
+
+- **A map beside the results:** `birdokulo tui --map <tiles>` draws birdokulo's own tiles on the CPU, in the themes
+  cigno, korvo and amtlich (`--theme`, `t`), in true colour, 256 or 16 colours or none (`--color`). Results are
+  marked on it and a selected one centred; Tab focuses it (arrows or `hjkl` move, `+`/`-` and the wheel zoom, drag
+  moves), a click searches the addresses near that point, F4 hides it; in a window narrower than 100 columns it sits
+  below the results (from 32 rows) or is hidden. The attribution of the tile set is shown below it. See
+  [TUI](tui.md).
+- **Three looks** (`--look`, `v`):
+  - *blocks*: everything into a raster of 2 × 4 dots per cell – areas, buildings, roads as wide as the theme makes
+    them with their casings, dashed railways and paths – and each cell becomes the block character for its two
+    colours: quadrants, sextants or octants (`--glyphs`, `g`). By default the finest the terminal draws itself,
+    independent of its font, by its name and version (XTVERSION), and only where it draws them one cell wide.
+  - *text*: a drawn map in characters – patterns on the areas (`~` water, `♣` forest, `▒` buildings) and
+    box-drawing roads, double, heavy, light and dashed by class.
+  - *pixels*: an image in the terminal's own pixels with smoothed edges, by the Kitty graphics protocol (also
+    through tmux, by Unicode placeholders), iTerm2's inline images or Sixel (also in tmux) – found at start or named
+    with `--pixels`; the cell size from the terminal (`TIOCGWINSZ`, else `CSI 16 t`). Cells and image go out as one
+    synchronized update.
+- Names as text over every look: point symbols before names (one cell wide characters, in the theme's symbol
+  colours), street names slanted along their street, fewer names at low zoom.
+
+Map engine:
 
 - **`birdokulo-map`: feature `gpu`** (on by default). Without it (`default-features = false`) the crate builds without
   wgpu and keeps what needs no GPU: themes and styles, the camera's arithmetic, text and PNG – for hosts that draw on
-  their own, first the terminal interface ([TUI](tui.md)). Nothing changes for the C ABI, WASM and the SDKs.
-- **A map in the terminal:** `birdokulo tui --map <tiles>` shows a map beside the results, drawn from the tiles on the
-  CPU: everything into a raster of 2 × 4 dots per cell first – areas, buildings, roads as wide as the theme makes
-  them with their casings – and each cell becomes the block character for its two colours: quadrants,
-  sextants or octants (`--glyphs`, `g`; by default the finest the terminal draws itself, by its name and version,
-  and only where it draws them one cell wide, which it is asked at start); or, with `--look text` (`v`), as a drawn map in characters: patterns on the areas
-  (`~` water, `♣` forest, `▒` buildings) and box-drawing roads, double, heavy, light and dashed by class; or, with `--look pixels`,
-  as an image in the terminal's own pixels with smoothed edges, by the Kitty graphics protocol (also through tmux, by
-  Unicode placeholders), iTerm2's inline images or Sixel (also in tmux) – found at start, or named with `--pixels`,
-  the cell size from the terminal (`TIOCGWINSZ`, else `CSI 16 t`); point symbols before names, street names
-  slanted along their street, dashed railways and paths, fewer names at low zoom; names as text. In true colour, 256 or 16 colours or none (`--color`), with
-  the themes cigno, korvo and amtlich (`--theme`, `t`). Results are marked on it and a selected one centred; Tab
-  focuses it (arrows or `hjkl` move, `+`/`-` and the wheel zoom, drag moves), a click searches the addresses near
-  that point, F4 hides it; in a window narrower than 100 columns it sits below the results (from 32 rows) or is hidden. The attribution of the tile set is shown below it. See
-  [TUI](tui.md).
+  their own, first the terminal interface. Nothing changes for the C ABI (1.4), WASM and the SDKs.
+
+Data:
+
+- Thüringen's house coordinates (624,958 addresses, "© GDI-Th, CC BY 4.0 (Daten geändert)") and LoD2 buildings are
+  back: the Geoportal Thüringen serves its downloads again (2026-12-14). Index and tiles built before keep working;
+  a rebuild adds Thüringen.
+
+Docs:
+
+- The documentation lives at [birdokulo.dev](https://birdokulo.dev).
+- Sources: official addresses in Europe (neighbours, the rest of the EU, the rest of Europe), and the data licences
+  assessed against the ODbL for published index files, per state.
+- Building the data: the base of Germany with all nine neighbours as context, measured; the size of Thüringen's LoD2.
 
 ## [0.2.4] – 2026-12-14
 
