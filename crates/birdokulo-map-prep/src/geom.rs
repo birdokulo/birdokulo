@@ -29,71 +29,207 @@ pub fn pack_all(points: &[P]) -> Vec<Packed> {
     points.iter().map(|p| pack(*p)).collect()
 }
 
-/// The points of a line or ring as they are kept between reading and tiling, compact: their number, then per point
-/// its x and y as zig-zag varints of the difference to the point before ([`Packed`] coordinates; neighbours along an
-/// OSM way lie metres apart, so about 4 bytes a point instead of 8), and the least and greatest x, so that tiling
-/// finds the strips a feature reaches into without decoding it.
-#[derive(Debug, Default, Clone, PartialEq)]
+/// The points of a line or ring as they are kept between reading and tiling: where they lie in a [`PointStore`],
+/// their number, and the least and greatest x, so that tiling finds the strips a feature reaches into without
+/// reading it. No allocation of its own: millions of small blocks, once freed, stay with the allocator.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Points {
     x: [u32; 2],
-    bytes: Box<[u8]>,
+    at: u64,
+    bytes: u32,
+    n: u32,
 }
 
 impl Points {
-    pub fn from_packed(points: &[Packed]) -> Points {
-        if points.is_empty() {
-            return Points::default();
-        }
-        let mut bytes = Vec::with_capacity(points.len() * 4 + 4);
-        varint(points.len() as u64, &mut bytes);
-        let (mut x, mut y, mut lo, mut hi) = (0i64, 0i64, u32::MAX, 0u32);
-        for c in points {
-            let (cx, cy) = ((c >> 32) as i64, (c & 0xffff_ffff) as i64);
-            varint(zigzag(cx - x), &mut bytes);
-            varint(zigzag(cy - y), &mut bytes);
-            (x, y) = (cx, cy);
-            (lo, hi) = (lo.min(cx as u32), hi.max(cx as u32));
-        }
-        Points { x: [lo, hi], bytes: bytes.into_boxed_slice() }
-    }
-
-    pub fn from_points(points: &[P]) -> Points {
-        Points::from_packed(&pack_all(points))
-    }
-
     pub fn len(&self) -> usize {
-        if self.bytes.is_empty() { 0 } else { read_varint(&self.bytes, &mut 0) as usize }
+        self.n as usize
     }
 
     pub fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
+        self.n == 0
     }
 
-    /// Bytes the points take besides the struct itself.
+    /// Bytes the points take in the store.
+    #[cfg(test)]
     pub fn encoded_len(&self) -> usize {
-        self.bytes.len()
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = Packed> + '_ {
-        let mut at = 0;
-        let n = if self.bytes.is_empty() { 0 } else { read_varint(&self.bytes, &mut at) };
-        let (mut x, mut y) = (0i64, 0i64);
-        (0..n).map(move |_| {
-            x += unzigzag(read_varint(&self.bytes, &mut at));
-            y += unzigzag(read_varint(&self.bytes, &mut at));
-            (x as u64) << 32 | y as u64
-        })
-    }
-
-    pub fn unpack(&self) -> Vec<P> {
-        let mut out = Vec::with_capacity(self.len());
-        out.extend(self.iter().map(unpack));
-        out
+        self.bytes as usize
     }
 
     /// The least and greatest x (world coordinates).
     pub fn x_span(&self) -> (f64, f64) {
         (self.x[0] as f64 / FIXED, self.x[1] as f64 / FIXED)
+    }
+}
+
+/// Per point its x and y as zig-zag varints of the difference to the point before ([`Packed`] coordinates;
+/// neighbours along an OSM way lie metres apart, so about 4 bytes a point instead of 8); the least and greatest x.
+fn encode_points(points: &[Packed], bytes: &mut Vec<u8>) -> [u32; 2] {
+    let (mut x, mut y, mut lo, mut hi) = (0i64, 0i64, u32::MAX, 0u32);
+    for c in points {
+        let (cx, cy) = ((c >> 32) as i64, (c & 0xffff_ffff) as i64);
+        varint(zigzag(cx - x), bytes);
+        varint(zigzag(cy - y), bytes);
+        (x, y) = (cx, cy);
+        (lo, hi) = (lo.min(cx as u32), hi.max(cx as u32));
+    }
+    [lo, hi]
+}
+
+fn decode_points(bytes: &[u8], n: usize, out: &mut Vec<Packed>) {
+    let (mut at, mut x, mut y) = (0, 0i64, 0i64);
+    out.reserve_exact(n);
+    for _ in 0..n {
+        x += unzigzag(read_varint(bytes, &mut at));
+        y += unzigzag(read_varint(bytes, &mut at));
+        out.push((x as u64) << 32 | y as u64);
+    }
+}
+
+/// Where the points of lines, areas and named lines wait between reading and tiling (0.3.0): a temporary file,
+/// written as they are resolved and read back with positional reads while the tiles are cut – for Germany about a
+/// gigabyte that is no longer in memory beside everything else (the system keeps what it reads back in its file
+/// cache, which it can drop when memory runs short). Or, for tests and small extracts, a buffer in memory.
+#[derive(Debug)]
+pub struct PointStore {
+    id: u64,
+    file: Option<(std::fs::File, std::path::PathBuf)>,
+    pending: std::sync::Mutex<Pending>,
+    /// Bytes in the file (below this, reads need no lock).
+    written: std::sync::atomic::AtomicU64,
+}
+
+#[derive(Debug, Default)]
+struct Pending {
+    /// Bytes not yet in the file (in memory: all of them).
+    buf: Vec<u8>,
+    /// Where `buf` starts.
+    start: u64,
+}
+
+/// Bytes gathered before they go to the file in one write.
+const STORE_FLUSH: usize = 4 << 20;
+
+/// Bytes read from the file at a time ([`PointStore::packed`]).
+const READ_WINDOW: u64 = 16 << 10;
+
+/// A thread's window of a store's file: which store, where it starts, its bytes.
+#[derive(Default)]
+struct Window {
+    store: u64,
+    start: u64,
+    bytes: Vec<u8>,
+}
+
+thread_local! {
+    static WINDOW: std::cell::RefCell<Window> = std::cell::RefCell::default();
+}
+
+/// Numbers the stores, for the windows (from 1: a window of 0 belongs to none).
+static STORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+impl PointStore {
+    /// A store in a new file at `path` (replaced if it exists), removed when the store is dropped.
+    pub fn file(path: &std::path::Path) -> std::io::Result<PointStore> {
+        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path)?;
+        Ok(PointStore {
+            id: STORES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            file: Some((file, path.to_owned())),
+            pending: Default::default(),
+            written: Default::default(),
+        })
+    }
+
+    /// A store in memory.
+    pub fn memory() -> PointStore {
+        PointStore { id: 0, file: None, pending: Default::default(), written: Default::default() }
+    }
+
+    pub fn put_packed(&self, points: &[Packed]) -> std::io::Result<Points> {
+        if points.is_empty() {
+            return Ok(Points::default());
+        }
+        let mut bytes = Vec::with_capacity(points.len() * 4);
+        let x = encode_points(points, &mut bytes);
+        let mut p = self.pending.lock().expect("the point store");
+        let at = p.start + p.buf.len() as u64;
+        p.buf.extend_from_slice(&bytes);
+        if let Some((file, _)) = &self.file
+            && p.buf.len() >= STORE_FLUSH
+        {
+            self.flush(file, &mut p)?;
+        }
+        Ok(Points { x, at, bytes: bytes.len() as u32, n: points.len() as u32 })
+    }
+
+    pub fn put(&self, points: &[P]) -> std::io::Result<Points> {
+        self.put_packed(&pack_all(points))
+    }
+
+    fn flush(&self, file: &std::fs::File, p: &mut Pending) -> std::io::Result<()> {
+        crate::serve::write_all_at(file, &p.buf, p.start)?;
+        p.start += p.buf.len() as u64;
+        p.buf.clear();
+        self.written.store(p.start, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+
+    /// The points, packed.
+    pub fn packed(&self, points: &Points) -> std::io::Result<Vec<Packed>> {
+        let mut out = Vec::new();
+        if points.is_empty() {
+            return Ok(out);
+        }
+        let (at, len) = (points.at, points.bytes as usize);
+        let in_file = |w: u64| at + len as u64 <= w;
+        match &self.file {
+            Some((file, _)) if in_file(self.written.load(std::sync::atomic::Ordering::Acquire)) => {
+                // Through a window of the file per thread: features read one after the other mostly lie close
+                // together in the file, and one read for many saves the system calls (a read per feature took more
+                // time in the system than all else).
+                WINDOW.with_borrow_mut(|w| -> std::io::Result<()> {
+                    if w.store != self.id || at < w.start || at + len as u64 > w.start + w.bytes.len() as u64 {
+                        let end = (at + (len as u64).max(READ_WINDOW))
+                            .min(self.written.load(std::sync::atomic::Ordering::Acquire));
+                        w.bytes.resize((end - at) as usize, 0);
+                        crate::serve::read_exact_at(file, &mut w.bytes, at)?;
+                        (w.store, w.start) = (self.id, at);
+                    }
+                    let from = (at - w.start) as usize;
+                    decode_points(&w.bytes[from..from + len], points.len(), &mut out);
+                    Ok(())
+                })?;
+            }
+            Some((file, _)) => {
+                let mut p = self.pending.lock().expect("the point store");
+                self.flush(file, &mut p)?;
+                drop(p);
+                return self.packed(points);
+            }
+            None => {
+                let p = self.pending.lock().expect("the point store");
+                decode_points(&p.buf[at as usize..at as usize + len], points.len(), &mut out);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The points.
+    pub fn unpack(&self, points: &Points) -> std::io::Result<Vec<P>> {
+        Ok(unpack_all(&self.packed(points)?))
+    }
+
+    /// Bytes stored.
+    pub fn len(&self) -> u64 {
+        let p = self.pending.lock().expect("the point store");
+        p.start + p.buf.len() as u64
+    }
+}
+
+impl Drop for PointStore {
+    fn drop(&mut self) {
+        if let Some((_, path)) = &self.file {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -456,16 +592,30 @@ mod tests {
             .iter()
             .map(|p| pack(*p))
             .collect();
-        let points = Points::from_packed(&packed);
-        assert_eq!(points.len(), 5);
-        assert_eq!(points.iter().collect::<Vec<_>>(), packed);
-        assert_eq!(points.unpack(), unpack_all(&packed));
-        let (x0, x1) = points.x_span();
-        assert_eq!((x0, x1), (unpack(pack([0.1, 0.0]))[0], unpack(pack([0.99, 0.0]))[0]));
-        assert!(Points::from_packed(&[]).is_empty() && Points::default().iter().next().is_none());
-        // Close neighbours take two bytes a coordinate, plus the count.
-        let near: Vec<Packed> = (0..100u64).map(|i| (1_000_000 + i * 900) << 32 | (2_000_000 + i * 700)).collect();
-        assert!(Points::from_packed(&near).bytes.len() < 100 * 4 + 12);
+        let path = std::env::temp_dir().join(format!("birdokulo-map-prep-test-{}.points", std::process::id()));
+        for store in [PointStore::memory(), PointStore::file(&path).unwrap()] {
+            let empty = store.put_packed(&[]).unwrap();
+            assert!(empty.is_empty() && store.packed(&empty).unwrap().is_empty());
+            let points = store.put_packed(&packed).unwrap();
+            assert_eq!(points.len(), 5);
+            // Read back before and after the bytes went to the file.
+            assert_eq!(store.packed(&points).unwrap(), packed);
+            assert_eq!(store.unpack(&points).unwrap(), unpack_all(&packed));
+            let (x0, x1) = points.x_span();
+            assert_eq!((x0, x1), (unpack(pack([0.1, 0.0]))[0], unpack(pack([0.99, 0.0]))[0]));
+            // Close neighbours take two bytes a coordinate.
+            let near: Vec<Packed> = (0..100u64).map(|i| (1_000_000 + i * 900) << 32 | (2_000_000 + i * 700)).collect();
+            let near_points = store.put_packed(&near).unwrap();
+            assert!(near_points.encoded_len() < 100 * 4 + 8);
+            // Enough to go to the file in pieces.
+            let many: Vec<Points> =
+                (0..20_000u64).map(|k| store.put_packed(&near[..(k % 99 + 1) as usize]).unwrap()).collect();
+            for (k, p) in many.iter().enumerate().rev() {
+                assert_eq!(store.packed(p).unwrap(), near[..k % 99 + 1]);
+            }
+            assert_eq!(store.packed(&points).unwrap(), packed);
+        }
+        assert!(!path.exists(), "the file goes with the store");
     }
     use birdokulo_map_format::drape::{departure, split_on_terrain};
 

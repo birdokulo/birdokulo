@@ -11,7 +11,7 @@ use birdokulo_map_format::{Class, PIPELINE, POWER_LINE, POWER_MINOR_LINE, line_m
 use osmpbf::{BlobDecode, BlobReader, Element, RelMemberType};
 use rayon::prelude::*;
 
-use crate::geom::{P, Packed, Points, pack, point_in_ring, ring_area, unpack_all};
+use crate::geom::{P, Packed, PointStore, Points, pack, point_in_ring, ring_area, unpack_all};
 use crate::labels::{self, Labels, NodeLabels, WayLabels};
 
 /// A line to draw.
@@ -296,7 +296,8 @@ pub fn iso_date(seconds: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", secs / 3600, secs / 60 % 60, secs % 60)
 }
 
-pub fn read(path: &Path, opts: &Options) -> Result<Data> {
+/// Reads an extract; the points of its lines, areas and named lines go to `store`.
+pub fn read(path: &Path, opts: &Options, store: &PointStore) -> Result<Data> {
     let context = opts.context.map(|(_, ids)| ids);
     let labelled = context.is_none();
     // Pass 1: tagged ways and relations.
@@ -427,25 +428,34 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
         .chain(boundary.keys().copied())
         .chain(pass1.labels.member_ids())
         .collect();
-    let mut members: Vec<(i64, bool, Vec<i64>)> = Vec::new();
+    // The member ways: id, whether maritime, node list (in `member_refs`, compact like the tagged ways').
+    let mut members: Vec<(i64, bool, Span)> = Vec::new();
+    let mut member_refs = RefArena::default();
     each_block(
         path,
         |block| {
-            let mut out = Vec::new();
+            let (mut out, mut refs) = (Vec::new(), RefArena::default());
+            let mut ids = Vec::new();
             for element in block.elements() {
                 if let Element::Way(way) = element
                     && wanted.contains(&way.id())
                     && !context.is_some_and(|ids| Ids::has(&ids.ways, way.id()))
                 {
                     let maritime = way.tags().any(|(k, v)| k == "maritime" && v == "yes");
-                    out.push((way.id(), maritime, way.refs().collect()));
+                    ids.clear();
+                    ids.extend(way.refs());
+                    out.push((way.id(), maritime, refs.push(&ids)));
                 }
             }
-            out
+            (out, refs)
         },
-        |mut part| members.append(&mut part),
+        |(part, mut refs)| {
+            let offset = member_refs.append(&mut refs);
+            members.extend(part.into_iter().map(|(id, maritime, span)| (id, maritime, span.moved(offset))));
+        },
     )?;
     members.shrink_to_fit();
+    member_refs.0.shrink_to_fit();
     eprintln!("pass 2 (relation members): {} of {} ways in {:.1?}", members.len(), wanted.len(), t.elapsed());
     drop(wanted);
     let mut member_index: HashMap<i64, usize> = members.iter().enumerate().map(|(i, m)| (m.0, i)).collect();
@@ -470,10 +480,9 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
     // of lines and areas go into buffers of their own; the ways' buffer is given back.
     let t_merge = Instant::now();
     let max_zoom = |class_max: u8| context_zoom(opts).map_or(class_max, |z| z.min(class_max));
-    let mut boundary_refs = RefArena::default();
     let mut boundary_ids: Vec<(i64, Class)> = boundary.iter().map(|(id, c)| (*id, *c)).collect();
     boundary_ids.sort_unstable_by_key(|b| b.0);
-    // The lines to join, their node lists in the ways' buffer (false) or the boundaries' (true).
+    // The lines to join, their node lists in the ways' buffer (false) or the member ways' (true).
     let mut groups: std::collections::BTreeMap<(u8, u8), Vec<(bool, Span)>> = std::collections::BTreeMap::new();
     let mut coast: Vec<(i64, Span)> = Vec::new();
     let mut coast_refs = RefArena::default();
@@ -481,6 +490,26 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
     let areas = ways.iter().filter(|w| w.2);
     let mut area_refs = RefArena(Vec::with_capacity(areas.clone().map(|w| w.4.len as usize).sum()));
     pass1.ways = Vec::with_capacity(areas.count());
+    // Each group's list at its final size (grown by doubling, the lists of all groups were held about twice).
+    let mut counts: std::collections::BTreeMap<(u8, u8), usize> = std::collections::BTreeMap::new();
+    for &(_, class, is_area, min_zoom, _) in &ways {
+        if !is_area {
+            *counts.entry((class, min_zoom)).or_default() += 1;
+        }
+    }
+    let boundary_ways: Vec<(Class, Span)> = boundary_ids
+        .iter()
+        .filter_map(|(id, class)| {
+            let i = *member_index.get(id)?;
+            (!members[i].1 && (context.is_none() || context_class(*class as u8))).then_some((*class, members[i].2))
+        })
+        .collect();
+    for (class, _) in &boundary_ways {
+        *counts.entry((*class as u8, class.min_zoom())).or_default() += 1;
+    }
+    for (key, n) in counts {
+        groups.insert(key, Vec::with_capacity(n));
+    }
     let mut before = 0;
     for &(id, class, is_area, min_zoom, span) in &ways {
         if is_area {
@@ -494,44 +523,33 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
         before += 1;
     }
     drop(ways);
-    for (id, class) in &boundary_ids {
-        if let Some(i) = member_index.get(id)
-            && !members[*i].1
-            && (context.is_none() || context_class(*class as u8))
-        {
-            groups
-                .entry((*class as u8, class.min_zoom()))
-                .or_default()
-                .push((true, boundary_refs.push(&members[*i].2)));
-            before += 1;
-        }
+    for (class, span) in boundary_ways {
+        groups.entry((class as u8, class.min_zoom())).or_default().push((true, span));
+        before += 1;
     }
     let way_refs = std::mem::take(&mut pass1.way_refs);
-    let joined: Vec<(u8, u8, RefArena, Vec<Span>)> = groups
+    // The joined lines stay in their group's buffer (copied into one, they were held twice for a moment). A
+    // group's buffer is sized for its ways' node lists – joining drops the shared end nodes; reversing a way can
+    // lengthen a node's varint by a byte, hence the room per way – and not shrunk: room never written to takes no
+    // memory.
+    let mut lines: Vec<LineGroup> = groups
         .into_par_iter()
         .map(|((class, min_zoom), ways)| {
-            let (mut arena, mut spans) = (RefArena::default(), Vec::new());
+            let bytes: usize = ways.iter().map(|(_, s)| s.len as usize + 2).sum();
+            let (mut refs, mut spans) = (RefArena(Vec::with_capacity(bytes)), Vec::with_capacity(ways.len()));
             merge_lines_by(
                 &ways,
                 |(boundary, span)| {
-                    if *boundary { boundary_refs.to_vec(*span) } else { way_refs.to_vec(*span) }
+                    if *boundary { member_refs.to_vec(*span) } else { way_refs.to_vec(*span) }
                 },
-                |refs| spans.push(arena.push(&refs)),
+                |ids| spans.push(refs.push(&ids)),
             );
-            arena.0.shrink_to_fit();
-            spans.shrink_to_fit();
-            (class, min_zoom, arena, spans)
+            LineGroup { class, min_zoom, refs, spans }
         })
         .collect();
     drop(way_refs);
-    drop(boundary_refs);
-    let mut line_refs = RefArena(Vec::with_capacity(joined.iter().map(|j| j.2.0.len()).sum()));
-    let mut lines: Vec<(u8, u8, Span)> = Vec::with_capacity(joined.iter().map(|j| j.3.len()).sum());
-    for (class, min_zoom, mut arena, spans) in joined {
-        let offset = line_refs.append(&mut arena);
-        lines.extend(spans.into_iter().map(|s| (class, min_zoom, s.moved(offset))));
-    }
-    eprintln!("merged {before} ways into {} lines in {:.1?}", lines.len(), t_merge.elapsed());
+    let line_count: usize = lines.iter().map(|g| g.spans.len()).sum();
+    eprintln!("merged {before} ways into {line_count} lines in {:.1?}", t_merge.elapsed());
 
     // Pass 3: nodes.
     let t = Instant::now();
@@ -542,9 +560,9 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
             .ways
             .iter()
             .flat_map(|w| area_refs.iter(w.4))
-            .chain(lines.iter().flat_map(|l| line_refs.iter(l.2)))
+            .chain(lines.iter().flat_map(|g| g.spans.iter().flat_map(|s| g.refs.iter(*s))))
             .chain(coast.iter().flat_map(|c| coast_refs.iter(c.1)))
-            .chain(members.iter().flat_map(|(_, _, refs)| refs.iter().copied()))
+            .chain(members.iter().flat_map(|m| member_refs.iter(m.2)))
             .chain(pass1.labels.node_ids())
     };
     let ids = NodeIds::collect(all_ids);
@@ -627,9 +645,11 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
     let t_index = Instant::now();
     let index = |id: i64| ids.find(id).expect("a node of the lists") as i64;
     remap(&mut pass1.ways, |w| &mut w.4, &mut area_refs, &index);
-    remap(&mut lines, |l| &mut l.2, &mut line_refs, &index);
+    for g in &mut lines {
+        remap(&mut g.spans, |s| s, &mut g.refs, &index);
+    }
     remap(&mut coast, |c| &mut c.1, &mut coast_refs, &index);
-    members.par_iter_mut().for_each(|(_, _, refs)| refs.iter_mut().for_each(|id| *id = index(*id)));
+    remap(&mut members, |m| &mut m.2, &mut member_refs, &index);
     pass1.labels.map_nodes(&index);
     let node_count = ids.len();
     drop(ids);
@@ -656,16 +676,16 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
         kept.nodes.dedup();
     }
     let mut data = Data { places, ids: data_ids, ..Data::default() };
-    let member_refs = |id: i64| member_index.get(&id).map(|i| &members[*i].2);
+    let member = |id: i64| member_index.get(&id).map(|i| member_refs.to_vec(members[*i].2));
 
     // Labels.
     let t_labels = Instant::now();
-    let labels =
-        labels::resolve(std::mem::take(&mut pass1.labels), node_labels, &resolve, &|id| member_refs(id).cloned());
+    let labels = labels::resolve(std::mem::take(&mut pass1.labels), node_labels, &resolve, &member, store)?;
     eprintln!(
-        "labels: {} points, {} house numbers, {} named lines in {:.1?}",
+        "labels: {} points, {} house numbers ({} longer than 7 bytes), {} named lines in {:.1?}",
         labels.points.len(),
         labels.numbers.len(),
+        labels.numbers.long(),
         labels.lines.len(),
         t_labels.elapsed()
     );
@@ -674,13 +694,12 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
     // The multipolygons: after these the member ways are no longer needed.
     let multipolygon_areas: Vec<AreaFeature> = std::mem::take(&mut pass1.multipolygons)
         .par_iter()
-        .flat_map_iter(|(_, class, members)| {
+        .map(|(_, class, members)| -> std::io::Result<Vec<AreaFeature>> {
             let ways = |outer: bool| -> Vec<Vec<i64>> {
-                members.iter().filter(|(_, o)| *o == outer).filter_map(|(id, _)| member_refs(*id).cloned()).collect()
+                members.iter().filter(|(_, o)| *o == outer).filter_map(|(id, _)| member(*id)).collect()
             };
             let outers: Vec<Vec<P>> = assemble(ways(true)).iter().filter_map(|r| resolve(r)).collect();
             let inners: Vec<Vec<P>> = assemble(ways(false)).iter().filter_map(|r| resolve(r)).collect();
-            let pack_ring = |r: Vec<P>| Points::from_points(&r);
             let mut polygons: Vec<Vec<Vec<P>>> = outers.into_iter().map(|o| vec![o]).collect();
             // Smallest outers first, so a hole goes to the smallest outer that contains it.
             polygons.sort_by(|a, b| ring_area(&a[0]).abs().total_cmp(&ring_area(&b[0]).abs()));
@@ -692,15 +711,20 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
             polygons
                 .into_iter()
                 .map(|rings: Vec<Vec<P>>| {
-                    let mut area = AreaFeature::new(*class, rings.into_iter().map(pack_ring).collect());
+                    let rings = rings.iter().map(|r| store.put(r)).collect::<std::io::Result<_>>()?;
+                    let mut area = AreaFeature::new(*class, rings);
                     area.max_zoom = max_zoom(area.max_zoom);
-                    area
+                    Ok(area)
                 })
-                .collect::<Vec<_>>()
+                .collect()
         })
+        .collect::<std::io::Result<Vec<Vec<AreaFeature>>>>()?
+        .into_iter()
+        .flatten()
         .collect();
     member_index.clear();
     drop(members);
+    drop(member_refs);
 
     // The areas (allocated once at their number, with room for the multipolygons), the coastline and the lines.
     let ways = std::mem::take(&mut pass1.ways);
@@ -708,7 +732,7 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
     for (_, class, _, _, refs) in ways {
         let class = Class::from_u8(class).expect("a fill class");
         if let Some(points) = resolve_packed(&area_refs.to_vec(refs)) {
-            let mut area = AreaFeature::new(class, vec![Points::from_packed(&points)]);
+            let mut area = AreaFeature::new(class, vec![store.put_packed(&points)?]);
             area.max_zoom = max_zoom(area.max_zoom);
             data.areas.push(area);
         }
@@ -717,20 +741,27 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
     data.areas.extend(multipolygon_areas);
     data.coast = coast.iter().filter_map(|(id, refs)| Some((*id, resolve(&coast_refs.to_vec(*refs))?))).collect();
     drop(coast_refs);
-    // One list at the lines' number; a line with a node missing from the extract keeps no points and is taken out
-    // in place.
-    data.lines = lines
-        .par_iter()
-        .map(|(class, min_zoom, refs)| LineFeature {
-            class: *class,
-            min_zoom: *min_zoom,
-            max_zoom: max_zoom(u8::MAX),
-            points: resolve_packed(&line_refs.to_vec(*refs)).map_or_else(Points::default, |p| Points::from_packed(&p)),
-        })
-        .collect();
+    // One list at the lines' number, filled group by group, each group's buffer given back once used; a line with a
+    // node missing from the extract keeps no points and is taken out in place.
+    data.lines.reserve_exact(line_count);
+    for LineGroup { class, min_zoom, refs, spans } in lines {
+        let group: Vec<LineFeature> = spans
+            .par_iter()
+            .map(|span| -> std::io::Result<LineFeature> {
+                Ok(LineFeature {
+                    class,
+                    min_zoom,
+                    max_zoom: max_zoom(u8::MAX),
+                    points: match resolve_packed(&refs.to_vec(*span)) {
+                        Some(p) => store.put_packed(&p)?,
+                        None => Points::default(),
+                    },
+                })
+            })
+            .collect::<std::io::Result<_>>()?;
+        data.lines.extend(group);
+    }
     data.lines.retain(|l| !l.points.is_empty());
-    drop(lines);
-    drop(line_refs);
     eprintln!(
         "geometry: {} lines, {} areas, {} places in {:.1?}",
         data.lines.len(),
@@ -739,6 +770,14 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
         t.elapsed()
     );
     Ok(data)
+}
+
+/// Lines of one class and minimum zoom, joined: their node lists in a buffer of their own.
+struct LineGroup {
+    class: u8,
+    min_zoom: u8,
+    refs: RefArena,
+    spans: Vec<Span>,
 }
 
 /// The zoom level a context extract stops at.
@@ -750,7 +789,7 @@ fn context_zoom(opts: &Options) -> Option<u8> {
 /// each node its rank among the sorted node ids, and ranks lie no further apart than the ids themselves, so each
 /// list's zig-zag varints only get shorter (the bytes they leave free stay unused). In parallel, by chunks of items,
 /// whose node lists lie one after the other in the buffer in the order of the items.
-fn remap<T: Send>(
+pub(crate) fn remap<T: Send>(
     items: &mut [T],
     span: impl Fn(&mut T) -> &mut Span + Sync,
     arena: &mut RefArena,
@@ -759,8 +798,8 @@ fn remap<T: Send>(
     let mut jobs = Vec::new();
     let (mut rest, mut base) = (arena.0.as_mut_slice(), 0u64);
     for chunk in items.chunks_mut(1 << 16) {
-        let start = span(&mut chunk[0]).start;
-        let end = chunk.iter_mut().map(|w| span(w).start + span(w).len as u64).max().unwrap_or(start);
+        let start = span(&mut chunk[0]).start();
+        let end = chunk.iter_mut().map(|w| span(w).start() + span(w).len as u64).max().unwrap_or(start);
         assert!(start >= base, "the node lists are in the order of the items");
         let (_, after) = std::mem::take(&mut rest).split_at_mut((start - base) as usize);
         let (mine, after) = after.split_at_mut((end - start) as usize);
@@ -771,7 +810,7 @@ fn remap<T: Send>(
         let (mut ids, mut out) = (Vec::new(), Vec::new());
         for item in chunk {
             let s = span(item);
-            let at = (s.start - offset) as usize;
+            let at = (s.start() - offset) as usize;
             let len = s.len as usize;
             ids.clear();
             ids.extend(decode_refs(&bytes[at..at + len]).map(map));
@@ -783,11 +822,6 @@ fn remap<T: Send>(
         }
     });
 }
-
-/// Node ids of a way, compact: zig-zag varints of the differences between neighbours (consecutive nodes of a way
-/// mostly have close ids: about 3 bytes each instead of 8).
-#[derive(Debug, Default)]
-pub struct Refs(Box<[u8]>);
 
 /// Appends node ids to `out` as zig-zag varints of their differences.
 fn encode_refs(ids: &[i64], out: &mut Vec<u8>) {
@@ -834,44 +868,33 @@ fn decode_refs_vec(bytes: &[u8]) -> Vec<i64> {
     ids
 }
 
-impl Refs {
-    /// The same list with `map` applied to every node.
-    pub fn map(&self, map: &(dyn Fn(i64) -> i64 + Sync)) -> Refs {
-        let ids: Vec<i64> = self.iter().map(map).collect();
-        Refs::new(&ids)
-    }
-
-    pub fn new(ids: &[i64]) -> Refs {
-        let mut out = Vec::with_capacity(ids.len() * 3);
-        encode_refs(ids, &mut out);
-        Refs(out.into_boxed_slice())
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = i64> + '_ {
-        decode_refs(&self.0)
-    }
-
-    pub fn to_vec(&self) -> Vec<i64> {
-        decode_refs_vec(&self.0)
-    }
-}
-
-/// The node lists of many ways in one buffer (compact as [`Refs`]): no allocation of its own per way, and given
-/// back to the system in one piece – millions of small blocks, once freed, stay with the allocator.
+/// The node lists of many ways in one buffer, compact – zig-zag varints of the differences between neighbours
+/// (consecutive nodes of a way mostly have close ids: about 3 bytes each instead of 8) –: no allocation of its own
+/// per way, and given back to the system in one piece – millions of small blocks, once freed, stay with the
+/// allocator.
 #[derive(Debug, Default)]
 pub struct RefArena(Vec<u8>);
 
-/// Where a way's node list lies in a [`RefArena`].
+/// Where a way's node list lies in a [`RefArena`]: 12 bytes, aligned to 4 (with a `u64` start, 16 – the lists of
+/// tens of millions of ways hold one each).
 #[derive(Clone, Copy, Debug)]
 pub struct Span {
-    start: u64,
+    start: [u32; 2],
     len: u32,
 }
 
 impl Span {
     /// The same list in a buffer appended at `offset`.
-    fn moved(self, offset: u64) -> Span {
-        Span { start: self.start + offset, ..self }
+    pub(crate) fn moved(self, offset: u64) -> Span {
+        Span::new(self.start() + offset, self.len)
+    }
+
+    fn new(start: u64, len: u32) -> Span {
+        Span { start: [start as u32, (start >> 32) as u32], len }
+    }
+
+    fn start(&self) -> u64 {
+        (self.start[1] as u64) << 32 | self.start[0] as u64
     }
 }
 
@@ -880,29 +903,33 @@ impl RefArena {
     fn push_bytes(&mut self, bytes: &[u8]) -> Span {
         let start = self.0.len();
         self.0.extend_from_slice(bytes);
-        Span { start: start as u64, len: bytes.len() as u32 }
+        Span::new(start as u64, bytes.len() as u32)
     }
 
-    fn push(&mut self, ids: &[i64]) -> Span {
+    pub(crate) fn push(&mut self, ids: &[i64]) -> Span {
         let start = self.0.len();
         encode_refs(ids, &mut self.0);
-        Span { start: start as u64, len: (self.0.len() - start) as u32 }
+        Span::new(start as u64, (self.0.len() - start) as u32)
     }
 
     fn bytes(&self, span: Span) -> &[u8] {
-        &self.0[span.start as usize..span.start as usize + span.len as usize]
+        &self.0[span.start() as usize..span.start() as usize + span.len as usize]
     }
 
-    fn iter(&self, span: Span) -> impl Iterator<Item = i64> + '_ {
+    pub(crate) fn iter(&self, span: Span) -> impl Iterator<Item = i64> + '_ {
         decode_refs(self.bytes(span))
     }
 
-    fn to_vec(&self, span: Span) -> Vec<i64> {
+    pub(crate) fn to_vec(&self, span: Span) -> Vec<i64> {
         decode_refs_vec(self.bytes(span))
     }
 
+    pub(crate) fn shrink_to_fit(&mut self) {
+        self.0.shrink_to_fit();
+    }
+
     /// Appends another arena; its spans move by the returned offset.
-    fn append(&mut self, other: &mut RefArena) -> u64 {
+    pub(crate) fn append(&mut self, other: &mut RefArena) -> u64 {
         let offset = self.0.len() as u64;
         self.0.append(&mut other.0);
         offset
@@ -986,25 +1013,33 @@ impl NodeIds {
         }
         let mut ranges: Vec<(i64, usize)> = counts.into_iter().collect();
         ranges.sort_unstable();
-        let mut out = NodeIds::default();
-        let mut ranges = ranges.as_slice();
-        while let Some(first) = ranges.first() {
-            // A batch: ranges until BATCH ids (at least one range).
+        // Batches: ranges until `max` ids (at least one range).
+        let mut batches = Vec::new();
+        let mut rest = ranges.as_slice();
+        while let Some(first) = rest.first() {
             let (mut n, mut k) = (0, 0);
-            while k < ranges.len() && (k == 0 || n + ranges[k].1 <= max) {
-                n += ranges[k].1;
+            while k < rest.len() && (k == 0 || n + rest[k].1 <= max) {
+                n += rest[k].1;
                 k += 1;
             }
-            let (from, to) = (first.0, ranges[k - 1].0);
-            let mut batch: Vec<i64> = Vec::with_capacity(n);
+            batches.push((first.0, rest[k - 1].0, n));
+            rest = &rest[k..];
+        }
+        // One buffer for all batches, at the size of the largest: a buffer of its own per batch, each a little
+        // larger than the one before, left the system's allocator holding the earlier ones (2 GB of them for
+        // Germany, macOS).
+        let mut batch: Vec<i64> = Vec::with_capacity(batches.iter().map(|b| b.2).max().unwrap_or(0));
+        let mut out = NodeIds::default();
+        for (from, to, _) in batches {
+            batch.clear();
             batch.extend(all().filter(|id| (from..=to).contains(&(id >> RANGE_BITS))));
             batch.par_sort_unstable();
             batch.dedup();
-            for id in batch {
-                out.push(id);
+            for id in &batch {
+                out.push(*id);
             }
-            ranges = &ranges[k..];
         }
+        drop(batch);
         out.firsts.shrink_to_fit();
         out.starts.shrink_to_fit();
         out.deltas.shrink_to_fit();
@@ -1046,8 +1081,10 @@ impl NodeIds {
     }
 }
 
-/// How many ids (duplicates included) [`NodeIds::collect`] holds at a time: 512 MB.
-const BATCH: usize = 64 << 20;
+/// How many ids (duplicates included) [`NodeIds::collect`] holds at a time: 256 MB (0.3.0; with 512 MB the batch
+/// set the peak of the reading, beside the lists of the ways; a pass more over the ids takes about a second for
+/// Germany).
+const BATCH: usize = 32 << 20;
 
 /// Node positions by their rank among the sorted node ids, delta-coded: in blocks of [`POSITION_BLOCK`] ranks, which
 /// of them were found (a bit each), and per position found its x and y as zig-zag varints of the difference to the
@@ -1410,11 +1447,21 @@ mod tests {
     }
 
     #[test]
+    fn small_lists() {
+        // Tens of millions of each for Germany.
+        assert_eq!(size_of::<Span>(), 12);
+        assert_eq!(size_of::<Way>(), 24);
+        assert_eq!(size_of::<(bool, Span)>(), 16);
+    }
+
+    #[test]
     fn compact_refs() {
         let ids = vec![1, 2, 3, 1_000_000_000_000, 5, -7, i64::MAX, i64::MIN, 0];
-        assert_eq!(Refs::new(&ids).to_vec(), ids);
-        assert!(Refs::new(&[]).to_vec().is_empty());
-        assert_eq!(Refs::new(&[100, 101, 102, 99]).0.len(), 2 + 3);
+        let mut arena = RefArena::default();
+        let (a, b, c) = (arena.push(&ids), arena.push(&[]), arena.push(&[100, 101, 102, 99]));
+        assert_eq!(arena.to_vec(a), ids);
+        assert!(arena.to_vec(b).is_empty());
+        assert_eq!(c.len, 2 + 3);
     }
 
     #[test]
