@@ -8,6 +8,7 @@
 
 #[cfg(feature = "gpu")]
 pub mod addons;
+pub mod cell_labels;
 #[cfg(feature = "gpu")]
 mod edges;
 #[cfg(feature = "gpu")]
@@ -42,6 +43,7 @@ pub use birdokulo_map_format as format;
 use birdokulo_map_format::{EXTENT, Source, TileId, TileView};
 #[cfg(feature = "gpu")]
 pub use capture::Capture;
+pub use cell_labels::{CellLabel, CellOptions};
 #[cfg(feature = "gpu")]
 pub use context::MapContext;
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]

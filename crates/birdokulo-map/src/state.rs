@@ -762,6 +762,32 @@ impl<T: CachedTile> MapState<T> {
         (out, count)
     }
 
+    /// Labels of `tiles` (loaded ones) placed on a grid of character cells – the camera's physical pixels, its
+    /// `pixel_aspect` the cells' height over their width – for a host that writes names as text (the terminal):
+    /// the label layers of [`MapState::set_label_mask`], the same order as [`MapState::place_labels`], whole cells,
+    /// no fading ([`crate::cell_labels`]). `width` says how many cells a text takes; names keep clear of the marker
+    /// and of `keep_clear` (world points).
+    pub fn place_cell_labels(
+        &self,
+        tiles: &[TileId],
+        theme: &Theme,
+        width: &dyn Fn(&str) -> usize,
+        keep_clear: &[(f64, f64)],
+    ) -> Vec<crate::CellLabel> {
+        let inputs: Vec<labels::TileLabels> = tiles
+            .iter()
+            .filter_map(|id| {
+                let t = self.tiles.ready(*id)?;
+                let (points, lines) = t.labels();
+                Some((*id, points, lines, t.terrain()))
+            })
+            .collect();
+        let mut clear = keep_clear.to_vec();
+        clear.extend(self.marker);
+        let options = crate::CellOptions { mask: self.label_mask, width, keep_clear: &clear };
+        crate::cell_labels::place(&self.camera, theme, &inputs, options)
+    }
+
     /// Keeps the quads a frame drew, for the labels that fade out in the next frames.
     pub fn keep_labels(&mut self, text: Vec<TextVertex>) {
         self.fades.last = text;
