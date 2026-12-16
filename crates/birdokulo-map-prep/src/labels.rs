@@ -7,13 +7,13 @@
 //! [`PointLabel`]s, [`HouseNumber`]s and [`LineLabel`]s. Which zoom level each kind appears at is decided here
 //! (`docs/map.md`, "Labels").
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
 use birdokulo_map_format::{Class, Icon};
 use rayon::prelude::*;
 
-use crate::geom::{P, Packed, pack_all, point_in_ring, ring_area};
+use crate::geom::{P, Points, point_in_ring, ring_area};
 use crate::osm::{Refs, assemble, merge_lines_by};
 
 /// The language of the names (`build --lang de`): `name:<lang>` where a feature has it, else `name`. Set once,
@@ -53,7 +53,7 @@ pub struct PointLabel {
 
 /// A house number: position (world coordinates × 2³²) and up to 15 bytes of text. Kept small – Germany has
 /// tens of millions.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct HouseNumber {
     pub xy: [u32; 2],
     pub len: u8,
@@ -93,9 +93,9 @@ pub struct LineLabel {
     pub rank: u8,
     /// Tenths of a zoom level.
     pub min_zoom: u8,
-    /// Packed fixed-point positions (`geom::pack`): 8 bytes a point instead of 16 – Germany's streets have tens of
+    /// Compact positions (`geom::Points`): about 4 bytes a point instead of 16 – Germany's streets have tens of
     /// millions.
-    pub points: Vec<Packed>,
+    pub points: Points,
     pub name: Box<str>,
 }
 
@@ -259,9 +259,11 @@ pub struct WayLabels {
     areas: Vec<(PointSpec, Box<str>, Refs)>,
     /// Multipolygons with a label: kind, name, member ways (id, outer).
     pub multipolygons: Vec<(PointSpec, Box<str>, Members)>,
-    /// House numbers on ways: two node ids about opposite on the outline, and the number (position not yet set;
-    /// no string of its own – there are millions).
-    numbers: Vec<(i64, i64, HouseNumber)>,
+    /// House numbers on ways (position not yet set; no string of its own – there are millions) …
+    numbers: Vec<HouseNumber>,
+    /// … and for each two node ids about opposite on the outline: apart, so that the numbers are resolved in place
+    /// and these given back in one piece.
+    number_nodes: Vec<(i64, i64)>,
 }
 
 impl WayLabels {
@@ -269,7 +271,8 @@ impl WayLabels {
     pub fn way(&mut self, tags: &HashMap<&str, &str>, refs: &[i64]) {
         let closed = refs.len() >= 4 && refs.first() == refs.last();
         if closed && let Some(n) = tags.get("addr:housenumber").and_then(|t| HouseNumber::new([0.0, 0.0], t)) {
-            self.numbers.push((refs[0], refs[refs.len() / 2], n));
+            self.numbers.push(n);
+            self.number_nodes.push((refs[0], refs[refs.len() / 2]));
         }
         if let Some((spec, text)) = ref_spec(tags) {
             self.lines.push((spec, text.into(), Refs::new(refs)));
@@ -295,14 +298,7 @@ impl WayLabels {
         self.areas.append(&mut other.areas);
         self.multipolygons.append(&mut other.multipolygons);
         self.numbers.append(&mut other.numbers);
-    }
-
-    /// Applies `map` to every node the labels name (`osm.rs` numbers the nodes by their place in the table of
-    /// positions once that is read).
-    pub fn map_nodes(&mut self, map: &(dyn Fn(i64) -> i64 + Sync)) {
-        self.lines.par_iter_mut().for_each(|(_, _, refs)| *refs = refs.map(map));
-        self.areas.par_iter_mut().for_each(|(_, _, refs)| *refs = refs.map(map));
-        self.numbers.par_iter_mut().for_each(|(a, b, _)| (*a, *b) = (map(*a), map(*b)));
+        self.number_nodes.append(&mut other.number_nodes);
     }
 
     /// Gives back the room the lists grew into while the blocks were appended.
@@ -311,6 +307,15 @@ impl WayLabels {
         self.areas.shrink_to_fit();
         self.multipolygons.shrink_to_fit();
         self.numbers.shrink_to_fit();
+        self.number_nodes.shrink_to_fit();
+    }
+
+    /// Applies `map` to every node the labels name (`osm.rs` numbers the nodes by their place in the table of
+    /// positions once that is read).
+    pub fn map_nodes(&mut self, map: &(dyn Fn(i64) -> i64 + Sync)) {
+        self.lines.par_iter_mut().for_each(|(_, _, refs)| *refs = refs.map(map));
+        self.areas.par_iter_mut().for_each(|(_, _, refs)| *refs = refs.map(map));
+        self.number_nodes.par_iter_mut().for_each(|(a, b)| (*a, *b) = (map(*a), map(*b)));
     }
 
     /// Member ways of the multipolygons (the relation pass fetches them).
@@ -324,7 +329,7 @@ impl WayLabels {
             .iter()
             .flat_map(|(_, _, r)| r.iter())
             .chain(self.areas.iter().flat_map(|(_, _, r)| r.iter()))
-            .chain(self.numbers.iter().flat_map(|(a, b, _)| [*a, *b]))
+            .chain(self.number_nodes.iter().flat_map(|(a, b)| [*a, *b]))
     }
 
     pub fn counts(&self) -> (usize, usize, usize, usize) {
@@ -421,12 +426,19 @@ pub fn resolve(
         let p = resolve(&[a, b])?;
         Some([(p[0][0] + p[1][0]) / 2.0, (p[0][1] + p[1][1]) / 2.0])
     };
-    // The numbers on ways (tens of millions for a country) are resolved in place and given back at once.
-    let WayLabels { lines, areas, multipolygons, numbers } = ways;
-    let numbers: Vec<HouseNumber> =
-        numbers.into_par_iter().filter_map(|(a, b, n)| HouseNumber::new(point(a, b)?, n.text())).collect();
-    out.numbers.reserve_exact(numbers.len());
-    out.numbers.extend(numbers);
+    // The numbers on ways (tens of millions for a country) are resolved in place – those whose nodes are missing
+    // keep no text and are taken out – and go after those on nodes.
+    let WayLabels { lines, areas, multipolygons, numbers: mut way_numbers, number_nodes } = ways;
+    way_numbers.par_iter_mut().zip(number_nodes.par_iter()).for_each(|(n, (a, b))| {
+        *n = point(*a, *b).and_then(|p| HouseNumber::new(p, n.text())).unwrap_or_default();
+    });
+    drop(number_nodes);
+    way_numbers.retain(|n| n.len > 0);
+    // The few on nodes go in front, into the list of those on ways: not the other way round, which would hold the
+    // larger list twice for a moment.
+    way_numbers.reserve_exact(out.numbers.len());
+    way_numbers.splice(0..0, std::mem::take(&mut out.numbers));
+    out.numbers = way_numbers;
     let area_label = |(class, icon, zoom, rank): PointSpec, name: &str, rings: &[Vec<P>]| {
         let point = label_point(rings)?;
         let (min_zoom, rank) = match by_area(class, icon, ring_area(&rings[0]).abs()) {
@@ -452,7 +464,8 @@ pub fn resolve(
     out.points.extend(area_labels);
     drop(areas);
     drop(multipolygons);
-    let mut groups: HashMap<(LineSpec, Box<str>), Vec<Refs>> = HashMap::new();
+    // In the order of their keys, so that the labels come out the same in every run.
+    let mut groups: BTreeMap<(LineSpec, Box<str>), Vec<Refs>> = BTreeMap::new();
     for (spec, name, refs) in lines {
         groups.entry((spec, name)).or_default().push(refs);
     }
@@ -462,7 +475,7 @@ pub fn resolve(
             let mut out = Vec::new();
             merge_lines_by(&ways, Refs::to_vec, |refs| {
                 if let Some(points) = resolve(&refs) {
-                    let points = pack_all(&points);
+                    let points = Points::from_points(&points);
                     out.push(LineLabel { class, rank, min_zoom, points, name: name.clone() });
                 }
             });

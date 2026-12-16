@@ -52,6 +52,18 @@ Map engine:
 - The SwapChainPanel host program (Windows, XAML island) makes its C++/WinRT projection from the SDK's union
   metadata, which holds the XAML hosting classes – it did not compile before (OPEN until the next CI run).
 
+Map preparation:
+
+- **The base of Germany in 5.3 GB:** `build --buildings --building-bands 16 --water` peaks at 5.3 GB footprint,
+  6.1 GB RSS (0.2.5: 7.6–8.5 GB, 8.5–8.8 GB); with the nine neighbours as `--context` 5.6 / 6.6 GB (9.2 / 9.3 GB) –
+  so it should fit a machine with 8 GB (not tried on one: **OPEN**). Node ids, node positions and the points of
+  lines, areas and label lines are kept delta-coded; lines are joined before the node pass; the extract is read in
+  chunks of blocks, in the order of the file. See [build the data](build-data.md#2d-base) and
+  [map](map.md#memory-of-the-preparation-026-2026-12-16).
+- **Deterministic:** the same extract gives the same tiles, byte for byte (the line joining varied by a few hundred
+  lines between runs before).
+- `--strips` applies to every zoom level (it halved level by level, which made z11 and z12 the peak).
+
 ## [0.2.5] – 2026-12-16
 
 A map in the terminal, a map engine that builds without a GPU, and Thüringen's official data back.

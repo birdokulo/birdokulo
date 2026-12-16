@@ -32,7 +32,12 @@ pub fn read(path: &Path, class: u8) -> Result<Vec<LineFeature>> {
     collect(&value, &mut lines, 0)?;
     Ok(lines
         .into_iter()
-        .map(|points| LineFeature { class, min_zoom, max_zoom: u8::MAX, points: crate::geom::pack_all(&points) })
+        .map(|points| LineFeature {
+            class,
+            min_zoom,
+            max_zoom: u8::MAX,
+            points: crate::geom::Points::from_points(&points),
+        })
         .collect())
 }
 

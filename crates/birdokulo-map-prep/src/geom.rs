@@ -29,6 +29,103 @@ pub fn pack_all(points: &[P]) -> Vec<Packed> {
     points.iter().map(|p| pack(*p)).collect()
 }
 
+/// The points of a line or ring as they are kept between reading and tiling, compact: their number, then per point
+/// its x and y as zig-zag varints of the difference to the point before ([`Packed`] coordinates; neighbours along an
+/// OSM way lie metres apart, so about 4 bytes a point instead of 8), and the least and greatest x, so that tiling
+/// finds the strips a feature reaches into without decoding it.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Points {
+    x: [u32; 2],
+    bytes: Box<[u8]>,
+}
+
+impl Points {
+    pub fn from_packed(points: &[Packed]) -> Points {
+        if points.is_empty() {
+            return Points::default();
+        }
+        let mut bytes = Vec::with_capacity(points.len() * 4 + 4);
+        varint(points.len() as u64, &mut bytes);
+        let (mut x, mut y, mut lo, mut hi) = (0i64, 0i64, u32::MAX, 0u32);
+        for c in points {
+            let (cx, cy) = ((c >> 32) as i64, (c & 0xffff_ffff) as i64);
+            varint(zigzag(cx - x), &mut bytes);
+            varint(zigzag(cy - y), &mut bytes);
+            (x, y) = (cx, cy);
+            (lo, hi) = (lo.min(cx as u32), hi.max(cx as u32));
+        }
+        Points { x: [lo, hi], bytes: bytes.into_boxed_slice() }
+    }
+
+    pub fn from_points(points: &[P]) -> Points {
+        Points::from_packed(&pack_all(points))
+    }
+
+    pub fn len(&self) -> usize {
+        if self.bytes.is_empty() { 0 } else { read_varint(&self.bytes, &mut 0) as usize }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    /// Bytes the points take besides the struct itself.
+    pub fn encoded_len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = Packed> + '_ {
+        let mut at = 0;
+        let n = if self.bytes.is_empty() { 0 } else { read_varint(&self.bytes, &mut at) };
+        let (mut x, mut y) = (0i64, 0i64);
+        (0..n).map(move |_| {
+            x += unzigzag(read_varint(&self.bytes, &mut at));
+            y += unzigzag(read_varint(&self.bytes, &mut at));
+            (x as u64) << 32 | y as u64
+        })
+    }
+
+    pub fn unpack(&self) -> Vec<P> {
+        let mut out = Vec::with_capacity(self.len());
+        out.extend(self.iter().map(unpack));
+        out
+    }
+
+    /// The least and greatest x (world coordinates).
+    pub fn x_span(&self) -> (f64, f64) {
+        (self.x[0] as f64 / FIXED, self.x[1] as f64 / FIXED)
+    }
+}
+
+fn zigzag(v: i64) -> u64 {
+    ((v << 1) ^ (v >> 63)) as u64
+}
+
+fn unzigzag(z: u64) -> i64 {
+    ((z >> 1) as i64) ^ -((z & 1) as i64)
+}
+
+fn varint(mut v: u64, out: &mut Vec<u8>) {
+    while v >= 0x80 {
+        out.push((v as u8) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+fn read_varint(bytes: &[u8], at: &mut usize) -> u64 {
+    let (mut v, mut shift) = (0u64, 0);
+    loop {
+        let b = bytes[*at];
+        *at += 1;
+        v |= ((b & 0x7f) as u64) << shift;
+        if b < 0x80 {
+            return v;
+        }
+        shift += 7;
+    }
+}
+
 /// Douglas–Peucker simplification (iterative, keeps first and last point).
 pub fn simplify(points: &[P], tolerance: f64) -> Vec<P> {
     if points.len() <= 2 || tolerance <= 0.0 {
@@ -352,6 +449,24 @@ pub fn push_polygon(tile: &mut Tile, class: Class, rings: &[Vec<Q>], terrain: Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_points() {
+        let packed: Vec<Packed> = [[0.53, 0.33], [0.5300001, 0.3300002], [0.1, 0.9], [0.99, 0.0], [0.53, 0.33]]
+            .iter()
+            .map(|p| pack(*p))
+            .collect();
+        let points = Points::from_packed(&packed);
+        assert_eq!(points.len(), 5);
+        assert_eq!(points.iter().collect::<Vec<_>>(), packed);
+        assert_eq!(points.unpack(), unpack_all(&packed));
+        let (x0, x1) = points.x_span();
+        assert_eq!((x0, x1), (unpack(pack([0.1, 0.0]))[0], unpack(pack([0.99, 0.0]))[0]));
+        assert!(Points::from_packed(&[]).is_empty() && Points::default().iter().next().is_none());
+        // Close neighbours take two bytes a coordinate, plus the count.
+        let near: Vec<Packed> = (0..100u64).map(|i| (1_000_000 + i * 900) << 32 | (2_000_000 + i * 700)).collect();
+        assert!(Points::from_packed(&near).bytes.len() < 100 * 4 + 12);
+    }
     use birdokulo_map_format::drape::{departure, split_on_terrain};
 
     #[test]
