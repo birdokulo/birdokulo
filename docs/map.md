@@ -238,11 +238,24 @@ draws: the device and pipelines (`gpu.rs`), the glyph atlas's texture, the host'
 theme it draws in; its methods for the camera, tiles and labels hand on to the state. The cache is generic over
 `CachedTile` – the GPU map keeps uploaded tiles in it, the terminal decoded ones (`birdokulo-tui`, `TileSource`). The
 public API of `Map`, the C ABI and the WASM binding did not change; the snapshot views of `scripts/render-fixtures.sh`
-were byte-identical before and after (drawn on one machine, Apple M1 Max, Metal). The terminal does **not** share the camera and label placement (yet, **OPEN**):
-`Camera` counts square physical pixels and clamps the centre at the edges of the world, while the terminal's cells
-are higher than wide (the cell aspect) and its map wraps around at 180°; and the terminal places names as characters
-in cells, not as glyph quads from an atlas. Sharing them needs a camera with a cell aspect (a change of the public
-`Camera`), and placement on a grid of cells.
+were byte-identical before and after (drawn on one machine, Apple M1 Max, Metal).
+
+**The terminal's camera (0.3.0).** `Camera` has two more fields: `pixel_aspect`, how much higher a physical pixel is
+than wide (1: square, as the GPU map's; a terminal's cell about 2), and `wrap`, whether the centre goes round the
+world at 180° instead of stopping at its edge. With an aspect, screen coordinates count those pixels across and down
+and the projection makes the ground come out undistorted on them: the distance of the camera is taken from the
+viewport's height times the aspect, and screen y is divided by it (`to_screen_at`, `to_world`, the tile matrix);
+logical pixels, as `pan` and `zoom_around` take them, are physical ones over the pixel ratio in each direction. With
+the wrap, `pan`, `zoom_around`, `rotate_tilt_around`, `fit_bounds` and flights wrap the centre, and `ease_to` takes
+the shorter way across 180°; the world's copies beyond the edge are not drawn and `visible` names tiles of the world
+only (OPEN, the terminal does not need them yet). `MapState::set_pixel_aspect` (0.1 to 10) and `MapState::set_wrap`
+set them; `Map` keeps square pixels and no wrap, so neither is in the C ABI or WASM, which did not change. The
+terminal keeps a `MapState` with cells as pixels (8 logical pixels across, `pixel_ratio` 1/8), flat (`set_2d`), the
+wrap on and fading off. The snapshot views of `scripts/render-fixtures.sh` were byte-identical before and after
+(Apple M1 Max, Metal), as were the 45 frames of the terminal's `frame` example compared (five looks, three themes,
+three zooms). A breaking change of the Rust API: code that builds a `Camera` by its fields names the two new ones;
+`format::LabelView` is now the same type as `format::Label`, so hosts that decode whole tiles hand their labels to
+the engine as they are.
 
 **Packages (decided 2026-12-11, split 2026-12-12):** the Flutter package `birdokulo_sdk` (`packages/flutter`) and the
 TypeScript SDK `@birdokulo/sdk` (`packages/ts`) are thin wrappers of the Rust core (`crates/birdokulo-map-ffi`,
@@ -1807,6 +1820,31 @@ already taken, so a test costs a few boxes, not all of them.
 - **Style:** size, colour (by zoom, since 0.2.3), halo, capitals, italic (since 0.2.3) and zoom range per class
   from the theme (`Theme::label`); the symbols' background, symbol and halo colours (by zoom, since 0.2.4) from the
   theme too (`Theme::symbol`), and the marker takes the theme's colours.
+
+### Labels in cells
+
+For a host that writes names as text into character cells – the [terminal](tui.md) – the engine places the same
+labels on a grid of cells (since 0.3.0; `cell_labels::place`, `MapState::place_cell_labels`; GPU-free, in the
+`MapState` without the feature `gpu`). The cells are the camera's physical pixels (`pixel_aspect` their height over
+their width). The same layers (`set_label_mask`), classes, zoom levels and order (priority, then population or rank)
+as above; but a name takes whole cells and collisions are cells taken:
+
+- each name keeps one free cell either side; places and points below zoom 10 a row above and below and two cells
+  either side, so a country's towns do not crowd; a name that would touch one placed is left out, as is the same
+  name within 3 rows and 16 columns of a placed one, and a name on the marker's cell (or the host's markers,
+  `keep_clear`);
+- points: the name centred on its point, or the symbol on the point and the name two cells to its right;
+- along lines: the longest segment whose middle lies in the tile and that holds the name with a cell either side –
+  in a row where it runs within 20° of level (on the screen, with the aspect), else a character per column (per row
+  where steeper), a step down at each; where none holds it, the line's curve, a character at each cell step, read
+  left to right, each next to the last; names with wide characters only in a row;
+- the host says how many cells a text takes (`width`: a terminal may draw characters of ambiguous East Asian width
+  two cells wide), and gets each name's cells, whether it stands in a row, the theme's colour and halo of its class,
+  and its symbol and the symbol's cell; it draws characters, halo and symbol itself.
+
+Nothing fades in cells, and labels hidden behind buildings or hills are not tested (the terminal map is flat).
+Taken over in 0.3.0 from the terminal's own placement, which it replaces; its frames came out the same. Not in the C
+ABI or WASM (OPEN whether a host of either draws in cells).
 
 ## Host layers
 

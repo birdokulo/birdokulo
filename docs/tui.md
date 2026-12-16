@@ -5,7 +5,7 @@ nav_order: 6.5
 
 # The terminal interface and its map
 
-**Status: released with 0.2.5** (specified 2026-12-14, built 2026-12-16; additions for 0.2.6 marked so). `birdokulo tui` searches
+**Status: released with 0.2.5** (specified 2026-12-14, built 2026-12-16; additions for 0.2.6 and 0.3.0 marked so). `birdokulo tui` searches
 as you type and shows the addresses near a point and near a result; with `--map` a map sits beside the results,
 drawn from birdokulo's own tiles straight into the terminal's character cells, on the CPU, so it works in any
 terminal and over SSH on a server without a GPU. Where a choice is still open it says **OPEN**; "Later" lists what
@@ -26,7 +26,8 @@ comes from its own tiles and index, offline, with its own themes.
   256 or 16 colours or none where it has not. No GPU, no `wgpu` in the TUI.
 - **The same look:** the colours of the built-in themes (cigno, korvo, amtlich) and of style files
   ([styles and themes](map.md#styles-and-themes)).
-- **Idle when idle:** drawn when something changes, no animation loop, no CPU while nobody types.
+- **Idle when idle:** drawn when something changes, no CPU while nobody types; frames follow one another only while
+  the map flies to a selected result (0.3.0).
 
 Not goals: 3D, terrain, buildings in height, rotation and tilt – the terminal map is flat, north up.
 
@@ -43,10 +44,11 @@ the TUI's own business, through `birdokulo-map-format` (`TileView`, `Tile::decod
 **Themes without the GPU** (decided 2026-12-16): `birdokulo-map` has a cargo feature `gpu`, on by default, that holds
 the renderer and `wgpu`. The TUI uses the crate without it and reads the same themes and styles with the same checks
 ([map](map.md#architecture)). Since 0.2.6 the engine's camera state, tile cache and label placement live in
-`MapState`, which needs no GPU either; the TUI keeps its decoded tiles in the engine's `TileCache`. Its camera and
-its names stay its own: cells are higher than wide and the map wraps around at 180°, where the engine's camera counts
-square pixels and stops at the world's edge; names are placed as characters in cells (**OPEN** whether a camera with
-a cell aspect and placement on a grid of cells come to the engine).
+`MapState`, which needs no GPU either; the TUI keeps its decoded tiles in the engine's `TileCache`. Since 0.3.0 it
+keeps a whole `MapState`: the engine's camera – with pixels higher than wide (`set_pixel_aspect`, the cell aspect)
+and the world wrapping round at 180° (`set_wrap`), flat and north up (`set_2d`) – with its flights and its tile cache,
+and the engine places the names in cells (`cell_labels`, [map](map.md#labels-in-cells)). The TUI keeps only what
+draws: the raster, the characters and colours, the image.
 
 ## Data
 
@@ -152,7 +154,11 @@ counts as 8 logical pixels wide, so a 256-pixel tile is 32 columns wide.
 
 ### Labels
 
-Names are text in cells, never drawn as dots. Point labels (places, stations, points of interest, house numbers,
+Names are text in cells, never drawn as dots. Since 0.3.0 the engine places them (`birdokulo_map::cell_labels`, the
+GPU map's labels – layers, classes, zoom levels, order – on a grid of cells, [map](map.md#labels-in-cells)); the TUI
+writes them with their halo and symbols. They keep clear of the markers (0.3.0; before, a marker was drawn over a
+name), and where the terminal draws characters of ambiguous East Asian width two cells wide, names count them so
+(0.3.0). Nothing fades. Point labels (places, stations, points of interest, house numbers,
 water and area names) are placed by class first, then by rank (population for places), as in the engine; a label
 takes the cells it covers plus one cell of space each side – places and points below zoom 10 also a row above and
 below and two cells each side, so the towns of a country do not crowd –, and a label that would touch a placed one is
@@ -187,10 +193,14 @@ university `⚑`, sport `⊗`, police `✪` – all of neutral East Asian width 
 
 ### Zoom and tiles
 
-The view is a centre and a zoom level in steps of ½; the tile level is the zoom rounded down, at most the highest of
-the set. Decoded tiles stay in the engine's tile cache (`TileCache`), at most 64 MB and 4096 tiles, least recently
-used out first. A frame is drawn only after a change
-(a key, the mouse, a resize, a search result).
+The view is the engine's camera (0.3.0): a centre and a zoom level in steps of ½, a cell 8 logical pixels across and
+the cell aspect times as high, the centre wrapping round at 180°; the tile level is the zoom rounded down, at most the
+highest of the set. Decoded tiles stay in the engine's tile cache (`TileCache`, that of the map's `MapState`), at most
+64 MB and 4096 tiles, least recently used out first; the tiles of the last two frames always stay. A frame is drawn
+only after a change (a key, the mouse, a resize, a search result) or while the map flies to a selected result: the
+engine's flight (`ease_to` with a duration from the distance – eased, or out and in again along the fly-to arc where
+the result is far), a frame about every 33 ms until it ends or a key or the mouse comes first (0.3.0). A result
+selected while the map is not on screen is jumped to.
 
 Measured 2026-12-16 (Apple M1 Max, release build, the example `frame` of `birdokulo-tui`, the Germany base map of
 0.2.3, 200 × 60 cells, theme cigno, one run each, the 2 × 4 raster; quadrants and octants take the same time;
@@ -258,7 +268,7 @@ narrower and lower, the map is hidden.
 | `+` / `-`, the wheel over the map | zoom in or out by ½ |
 | drag on the map | moves it |
 | click on the map | reverse geocoding at that point; the addresses near it fill the list |
-| selecting a result | centres the map on it and marks it in the theme's search-marker colour |
+| selecting a result | flies the map to it (0.3.0; before, it jumped) and marks it in the theme's search-marker colour |
 | `t` | the next theme |
 | `n` | names on or off |
 | `a` | the full attribution in place of the map (0.2.6); the next key or click closes it |
@@ -298,8 +308,10 @@ cargo run --release -p birdokulo-tui --example frame -- de-base.bmap 50.9795 11.
 
 ## OPEN
 
-- Sharing the engine's camera and label placement (`MapState`): needs a camera with a cell aspect and placement on a
-  grid of cells (the tile cache is shared since 0.2.6).
+- The world's copies beyond 180°: the centre wraps round (0.3.0), but the tiles east of 180° are not drawn west of
+  the edge again (nor in the engine, `set_wrap`); the map ends there as before.
+- Flights in `--look pixels`: each frame of a flight sends a new image – not measured how that looks over a slow
+  connection.
 - A tile server as source (`--map https://…`).
 - The block characters in Alacritty and Windows Terminal: named by their environment, but not their version, so
   `auto` only suggests sextants there (above). Whether a font draws sextants or octants as empty boxes cannot be

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Where the terminal map's tiles come from (`docs/tui.md`, "Data"): an archive (`.bmap`), read at positions, or a
-//! tile directory (`z/x/y.bmt` and `meta.json`). Decoded tiles stay in the map engine's tile cache
-//! (`birdokulo_map::TileCache`, as the GPU map keeps its tiles) up to a fixed size, the least recently used out
-//! first.
+//! tile directory (`z/x/y.bmt` and `meta.json`). Decoded tiles stay in a tile cache of the map engine
+//! (`birdokulo_map::TileCache`, the one of the map's `MapState`, as the GPU map keeps its tiles) up to a fixed size,
+//! the least recently used out first.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -33,22 +33,23 @@ enum Store {
     Archive { file: Mutex<File>, archive: Mutex<Archive> },
 }
 
-/// A tile set: its tiles, its `meta.json` and a cache.
+/// A tile set: its tiles and its `meta.json`.
 pub struct TileSource {
     store: Store,
     /// The set's `meta.json`, if it has one that reads.
     pub meta: Option<TileSetMeta>,
-    cache: TileCache<Decoded>,
-    /// Counts the tiles asked for: the cache's clock.
-    clock: u64,
 }
 
 /// A decoded tile in the cache: the tile, its size (twice its decoded bytes) and when it was last asked for.
-struct Decoded {
+#[derive(Debug)]
+pub struct Decoded {
     tile: Arc<Tile>,
     bytes: u64,
     last_used: u64,
 }
+
+/// How much a tile cache of the terminal map keeps ([`TileCache::evict`]).
+pub const CACHE_LIMITS: Limits = Limits { cache_tiles: CACHE_TILES, cache_bytes: CACHE_BYTES, max_tiles: 1024 };
 
 impl CachedTile for Decoded {
     fn bytes(&self) -> u64 {
@@ -60,11 +61,17 @@ impl CachedTile for Decoded {
     fn set_last_used(&mut self, clock: u64) {
         self.last_used = clock;
     }
+    fn labels(&self) -> (&[birdokulo_map_format::LabelView], &[birdokulo_map_format::LineLabelView]) {
+        (&self.tile.labels, &self.tile.line_labels)
+    }
+    fn terrain(&self) -> Option<&birdokulo_map_format::TerrainGrid> {
+        self.tile.terrain.as_ref()
+    }
 }
 
 impl std::fmt::Debug for TileSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TileSource").field("cached", &self.cache.len()).field("bytes", &self.cache.bytes()).finish()
+        f.debug_struct("TileSource").field("meta", &self.meta.is_some()).finish()
     }
 }
 
@@ -102,7 +109,7 @@ impl TileSource {
             (Store::Archive { file: Mutex::new(file), archive: Mutex::new(archive) }, meta)
         };
         let meta = meta.and_then(|m| TileSetMeta::from_json(&m).ok());
-        Ok(TileSource { store, meta, cache: TileCache::default(), clock: 0 })
+        Ok(TileSource { store, meta })
     }
 
     /// The highest zoom with tiles (`meta.json`; 14 without one, as the preparation builds them).
@@ -140,12 +147,13 @@ impl TileSource {
         }
     }
 
-    /// A tile, decoded, from the cache or the set; `None` where the set has none (remembered as well).
-    pub fn tile(&mut self, id: TileId) -> Option<Arc<Tile>> {
-        self.clock += 1;
-        match self.cache.get_mut(id) {
+    /// A tile, decoded, from `cache` or the set; `None` where the set has none (remembered as well). `clock`: the
+    /// cache's clock, a frame count – tiles used in the last two frames stay, older ones go beyond
+    /// [`CACHE_LIMITS`].
+    pub fn tile(&self, cache: &mut TileCache<Decoded>, clock: u64, id: TileId) -> Option<Arc<Tile>> {
+        match cache.get_mut(id) {
             Some(Slot::Ready(t)) => {
-                t.set_last_used(self.clock);
+                t.set_last_used(clock);
                 return Some(t.tile.clone());
             }
             Some(Slot::Empty) => return None,
@@ -159,16 +167,15 @@ impl TileSource {
             .and_then(|b| Tile::decode(&b).ok().map(|(_, t)| (Arc::new(t), b.len())));
         let tile = match decoded {
             Some((tile, n)) => {
-                self.cache.insert_ready(id, Decoded { tile: tile.clone(), bytes: n as u64 * 2, last_used: self.clock });
+                cache.insert_ready(id, Decoded { tile: tile.clone(), bytes: n as u64 * 2, last_used: clock });
                 Some(tile)
             }
             None => {
-                self.cache.insert_empty(id);
+                cache.insert_empty(id);
                 None
             }
         };
-        let limits = Limits { cache_tiles: CACHE_TILES, cache_bytes: CACHE_BYTES, ..Limits::default() };
-        self.cache.evict(&limits, self.clock);
+        cache.evict(&CACHE_LIMITS, clock);
         tile
     }
 
@@ -235,11 +242,12 @@ mod tests {
             r#"{"format":"birdokulo-map-tiles","version":8,"maxzoom":12,"sources":[{"id":"osm"}]}"#,
         )
         .unwrap();
-        let mut source = TileSource::open(&dir).unwrap();
+        let source = TileSource::open(&dir).unwrap();
+        let mut cache = TileCache::default();
         assert_eq!(source.max_zoom(), 12);
-        assert!(source.tile(id).is_some());
-        assert!(source.tile(TileId::new(3, 5, 2)).is_none());
-        assert_eq!(source.cache.len(), 2);
+        assert!(source.tile(&mut cache, 1, id).is_some());
+        assert!(source.tile(&mut cache, 1, TileId::new(3, 5, 2)).is_none());
+        assert_eq!(cache.len(), 2);
         assert!(source.attribution().contains("OpenStreetMap"), "{}", source.attribution());
         assert_eq!(
             source.attribution_lines(),

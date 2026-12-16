@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The terminal map (`docs/tui.md`): birdokulo's own tiles drawn into character cells on the CPU – areas, buildings
 //! and wide roads in block characters from a raster of 2 × 4 dots per cell, thin lines in Braille, names as text – in
-//! the colours of the engine's themes. Flat and north up.
+//! the colours of the engine's themes. Flat and north up. The camera, its flights and the tile cache are the
+//! engine's (`birdokulo_map::MapState`, with cells as its pixels: `CELL_PIXELS` logical pixels across, higher than
+//! wide by the cell aspect, the world wrapping round at 180°); so is the placement of names in cells.
 
 pub mod ask;
 pub mod cells;
@@ -10,16 +12,16 @@ mod glyphs;
 pub mod image;
 pub mod source;
 
-use birdokulo_map::Theme;
+use birdokulo_map::{CameraTarget, MapState, Theme};
 use birdokulo_map_format::{lon_lat_to_world, world_to_lon_lat};
 use std::hash::{Hash, Hasher};
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
-pub use cells::{Glyphs, Look, Marker, View};
+pub use cells::{CELL_PIXELS, Glyphs, Look, Marker, View};
 pub use colour::ColourMode;
-pub use source::{SourceError, TileSource};
+pub use source::{Decoded, SourceError, TileSource};
 
 /// Zoom steps of keys and the wheel.
 pub const ZOOM_STEP: f64 = 0.5;
@@ -32,12 +34,10 @@ const OVERZOOM: f64 = 5.0;
 #[derive(Debug)]
 pub struct MapView {
     source: TileSource,
+    /// The engine's camera with its flights, and the decoded tiles.
+    state: MapState<Decoded>,
     themes: Vec<Theme>,
     theme: usize,
-    /// The centre in world coordinates (`0..1`).
-    x: f64,
-    y: f64,
-    zoom: f64,
     /// Names on or off.
     pub names: bool,
     /// The block characters cells are drawn with.
@@ -47,7 +47,6 @@ pub struct MapView {
     /// Blocks or text (`v` switches).
     pub look: Look,
     colour: ColourMode,
-    aspect: f64,
     /// Take the cell aspect from the terminal at start (`set_aspect`), where it says its cell size; `--cell-aspect`
     /// not given.
     pub aspect_auto: bool,
@@ -73,26 +72,28 @@ impl MapView {
         if themes.is_empty() {
             themes.push(Theme::default());
         }
-        let (x, y, zoom) = match source.meta.as_ref().and_then(|m| m.bounds) {
-            Some([lon0, lat0, lon1, lat1]) => {
-                let (x, y) = lon_lat_to_world((lon0 + lon1) / 2.0, (lat0 + lat1) / 2.0);
-                (x, y, 6.0)
-            }
-            None => (0.5, 0.5, 2.0),
+        let (lon, lat, zoom) = match source.meta.as_ref().and_then(|m| m.bounds) {
+            Some([lon0, lat0, lon1, lat1]) => ((lon0 + lon1) / 2.0, (lat0 + lat1) / 2.0, 6.0),
+            None => (0.0, 0.0, 2.0),
         };
+        let mut state = MapState::new(1, 1, 1.0 / CELL_PIXELS, source.max_zoom());
+        state.set_zoom_range(0.0, f64::from(source.max_zoom()) + OVERZOOM);
+        state.set_2d(true);
+        state.set_wrap(true);
+        // Names in cells do not fade.
+        state.set_label_fade(0.0);
+        state.set_pixel_aspect(aspect.clamp(ASPECT.0, ASPECT.1));
+        state.set_view(lon, lat, zoom);
         MapView {
             source,
+            state,
             themes,
             theme,
-            x,
-            y,
-            zoom,
             names: true,
             glyphs: Glyphs::default(),
             glyphs_auto: false,
             look: Look::default(),
             colour,
-            aspect: aspect.clamp(ASPECT.0, ASPECT.1),
             aspect_auto: false,
             wide_ambiguous: false,
             area: Rect::default(),
@@ -104,13 +105,13 @@ impl MapView {
 
     /// How much higher a cell is than wide, as the projection counts it.
     pub fn aspect(&self) -> f64 {
-        self.aspect
+        self.state.pixel_aspect()
     }
 
     /// Sets how much higher a cell is than wide (from the terminal's cell size), within 1 to 4.
     pub fn set_aspect(&mut self, aspect: f64) {
         if aspect.is_finite() {
-            self.aspect = aspect.clamp(ASPECT.0, ASPECT.1);
+            self.state.set_pixel_aspect(aspect.clamp(ASPECT.0, ASPECT.1));
         }
     }
 
@@ -124,60 +125,59 @@ impl MapView {
     }
 
     pub fn zoom(&self) -> f64 {
-        self.zoom
+        self.state.view().2
     }
 
     /// The centre as latitude and longitude.
     pub fn centre(&self) -> (f64, f64) {
-        let (lon, lat) = world_to_lon_lat(self.x, self.y);
+        let (lon, lat, _) = self.state.view();
         (lat, lon)
     }
 
-    fn view(&self, area: Rect) -> View {
-        View { x: self.x, y: self.y, zoom: self.zoom, cols: area.width, rows: area.height, aspect: self.aspect }
-    }
-
-    /// Centres the map on a point; zooms in to `zoom` if it shows less.
+    /// Centres the map on a point at once; zooms in to `zoom` if it shows less.
     pub fn centre_on(&mut self, lat: f64, lon: f64, zoom: f64) {
-        (self.x, self.y) = lon_lat_to_world(lon, lat);
-        self.zoom = self.zoom.max(zoom).min(self.max_zoom());
+        self.state.set_view(lon, lat, self.zoom().max(zoom));
     }
 
-    fn max_zoom(&self) -> f64 {
-        f64::from(self.source.max_zoom()) + OVERZOOM
+    /// Moves the map to a point as the engine's flights do – eased, or zoomed out and in again on the way where it
+    /// is far –; zooms in to `zoom` if it shows less. At once while the map is not on the screen.
+    pub fn fly_to(&mut self, lat: f64, lon: f64, zoom: f64) {
+        if self.area.width == 0 || self.area.height == 0 {
+            return self.centre_on(lat, lon, zoom);
+        }
+        let target = CameraTarget { lon, lat, zoom: self.zoom().max(zoom), pitch: 0.0, bearing: 0.0 };
+        self.state.ease_to(target, -1.0);
+    }
+
+    /// Whether a flight is on: the map wants frames until it ends ([`MapView::animate`]).
+    pub fn is_animating(&self) -> bool {
+        self.state.is_animating()
+    }
+
+    /// Advances a flight to the clock `now_ms` (any monotonic milliseconds); returns whether it goes on.
+    pub fn animate(&mut self, now_ms: f64) -> bool {
+        self.state.advance_to(now_ms)
     }
 
     /// Moves the map by a part of its size (`0.25`: a quarter), right and down.
     pub fn pan(&mut self, right: f64, down: f64) {
-        let view = self.view(self.area);
-        let [x0, y0, x1, y1] = view.world_bounds();
-        self.x = (self.x + right * (x1 - x0)).rem_euclid(1.0);
-        self.y = (self.y + down * (y1 - y0)).clamp(0.0, 1.0);
+        let c = self.state.camera();
+        let (w, h) = (f64::from(c.width) * CELL_PIXELS, f64::from(c.height) * CELL_PIXELS);
+        self.state.pan(-right * w, -down * h);
     }
 
     /// Moves the map by whole cells, as a drag does.
     pub fn drag(&mut self, cols: i32, rows: i32) {
-        let view = self.view(self.area);
-        let (x, y) = view.to_world(
-            f64::from(self.area.width) / 2.0 - f64::from(cols),
-            f64::from(self.area.height) / 2.0 - f64::from(rows),
-        );
-        self.x = x.rem_euclid(1.0);
-        self.y = y.clamp(0.0, 1.0);
+        self.state.pan(f64::from(cols) * CELL_PIXELS, f64::from(rows) * CELL_PIXELS);
     }
 
     /// Zooms in (positive) or out, keeping the point under a cell where it is (`None`: the centre).
     pub fn zoom_by(&mut self, steps: f64, around: Option<(u16, u16)>) {
-        let zoom = (self.zoom + steps).clamp(0.0, self.max_zoom());
-        let Some((col, row)) = around.and_then(|p| self.cell(p)) else {
-            self.zoom = zoom;
-            return;
-        };
-        let before = self.view(self.area).to_world(col + 0.5, row + 0.5);
-        self.zoom = zoom;
-        let after = self.view(self.area).to_world(col + 0.5, row + 0.5);
-        self.x = (self.x + before.0 - after.0).rem_euclid(1.0);
-        self.y = (self.y + before.1 - after.1).clamp(0.0, 1.0);
+        let c = self.state.camera();
+        let (col, row) = around
+            .and_then(|p| self.cell(p))
+            .map_or((f64::from(c.width) / 2.0, f64::from(c.height) / 2.0), |(col, row)| (col + 0.5, row + 0.5));
+        self.state.zoom_around(steps, col * CELL_PIXELS, row * CELL_PIXELS);
     }
 
     /// A screen position as a cell of the map, if it is on it.
@@ -190,7 +190,7 @@ impl MapView {
     /// The point under a screen position, as latitude and longitude, if it is on the map.
     pub fn point_at(&self, at: (u16, u16)) -> Option<(f64, f64)> {
         let (col, row) = self.cell(at)?;
-        let (x, y) = self.view(self.area).to_world(col + 0.5, row + 0.5);
+        let (x, y) = self.state.camera().to_world(col + 0.5, row + 0.5)?;
         let (lon, lat) = world_to_lon_lat(x.rem_euclid(1.0), y.clamp(0.0, 1.0));
         Some((lat, lon))
     }
@@ -211,10 +211,19 @@ impl MapView {
         if area.width == 0 || area.height == 0 {
             return;
         }
-        let view = self.view(area);
-        let z = (self.zoom.floor() as u8).min(self.source.max_zoom());
-        let ids = view.tiles(z);
-        let tiles: Vec<_> = ids.into_iter().filter_map(|id| self.source.tile(id).map(|t| (id, t))).collect();
+        let c = self.state.camera();
+        if (c.width, c.height) != (u32::from(area.width), u32::from(area.height)) {
+            self.state.resize(u32::from(area.width), u32::from(area.height), 1.0 / CELL_PIXELS);
+        }
+        self.state.begin_frame();
+        let view = View::from_camera(&self.state.camera());
+        let z = (view.zoom.floor() as u8).min(self.source.max_zoom());
+        let clock = self.state.frame();
+        let tiles: Vec<_> = view
+            .tiles(z)
+            .into_iter()
+            .filter_map(|id| self.source.tile(self.state.tiles_mut(), clock, id).map(|t| (id, t)))
+            .collect();
         let refs: Vec<_> = tiles.iter().map(|(id, t)| (*id, t.as_ref())).collect();
         let markers: Vec<Marker> = markers
             .iter()
@@ -240,7 +249,7 @@ impl MapView {
                 // frame of cells. The names count too, since text written into a cell can take the image from it
                 // (iTerm2 and Sixel always; WezTerm's Kitty images, it seems), and the next image puts it back.
                 let mut key = std::hash::DefaultHasher::new();
-                (self.x.to_bits(), self.y.to_bits(), self.zoom.to_bits(), self.theme, area, per_cell).hash(&mut key);
+                (view.x.to_bits(), view.y.to_bits(), view.zoom.to_bits(), self.theme, area, per_cell).hash(&mut key);
                 overlay.hash(&mut key);
                 let key = key.finish();
                 if !image.shows(key) {
@@ -278,6 +287,7 @@ impl MapView {
                 }
             }
         }
+        self.state.drawn();
     }
 }
 
@@ -331,6 +341,24 @@ mod tests {
         assert_eq!(map.aspect(), 4.0);
         map.set_aspect(f64::NAN);
         assert_eq!(map.aspect(), 4.0);
+        // The engine's flight to a point once the map is on the screen, frame by frame on the clock.
+        map.set_aspect(2.0);
+        map.fly_to(50.98, 11.33, 14.0);
+        assert!(map.is_animating());
+        let mut t = 0.0;
+        while map.animate(t) {
+            t += 33.0;
+            assert!(t < 10_000.0);
+        }
+        let (lat, lon) = map.centre();
+        assert!((lat - 50.98).abs() < 1e-9 && (lon - 11.33).abs() < 1e-9 && map.zoom() == 14.0);
+        // Round the world at 180°.
+        map.centre_on(0.0, 179.9, 0.0);
+        map.zoom_by(-12.0, None);
+        assert_eq!(map.zoom(), 2.0);
+        map.pan(0.5, 0.0);
+        let lon = map.centre().1;
+        assert!(lon < -150.0 && lon > -155.0, "28° east of 179.9°: {lon}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
