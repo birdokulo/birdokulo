@@ -112,7 +112,7 @@ deleted while open, and Rust's `std::fs::rename` – what `birdokulo index` uses
 the target is held open, renames with POSIX semantics (`FileRenameInfoEx`, `FILE_RENAME_FLAG_POSIX_SEMANTICS`): the
 open file keeps its old data, as on Unix (Rust's `library/std/src/sys/fs/windows.rs`, read 2026-12-13). CI runs the
 store's tests on Windows, among them a new index file renamed over one held open and loaded again (job `windows` in
-`.github/workflows/ci.yml`, since 0.2.3; **OPEN** until its first run). Other tools may not do the same: `move` or
+`.github/workflows/ci.yml`, since 0.2.3; passed, last checked in the run of 2026-12-16). Other tools may not do the same: `move` or
 PowerShell's `Move-Item -Force` may fail on a file held open (**OPEN**, not tried). Where renaming over the open file
 fails, either swap with a pause (below), or serve with `--memory full`: the file is read whole and closed, so it can
 be replaced freely, at the cost of holding all of it in memory.
@@ -169,8 +169,8 @@ addresses, often of people, so leave them out of access logs.
 ## Container image
 
 From 0.2.1 each release publishes `ghcr.io/birdokulo/birdokulo:<version>` for linux/amd64 and linux/arm64
-(`packaging/Containerfile`, built by `release.yml`; its digest is in the release notes) – **OPEN until the first
-release run**. It holds the static binary and its licences, nothing else: no shell, no libc, user 65532, the index
+(`packaging/Containerfile`, built by `release.yml`; its digest is in the release notes) – published
+since 0.2.1 (the 0.2.1 image without attestation, see `release.yml`). It holds the static binary and its licences, nothing else: no shell, no libc, user 65532, the index
 files read from `/data`. By default it runs `serve --listen 0.0.0.0:8080 --no-web --data /data/de.birdokulo`; other
 arguments replace that.
 
@@ -212,7 +212,7 @@ have `--raster`; they are built on Ubuntu 22.04 and need **glibc 2.35 or later**
 and later, Fedora 36 and later; not RHEL 9 with 2.34 – build from source there, OPEN: not tried) and no shared library
 beyond glibc's own – the driver is loaded when `--raster` starts. `cargo binstall birdokulo-map-prep` takes the glibc
 program on a glibc system. CI runs it as downloaded on Ubuntu 22.04 (x64 and arm64) with nothing but lavapipe (job
-`raster-programs` in `ci.yml`; **OPEN until its first run**).
+`raster-programs` in `ci.yml`; passed for x64 and arm64, last checked in the run of 2026-12-16).
 
 **The driver** – the package with lavapipe (`libvulkan_lvp.so`) and the Vulkan loader (`libvulkan.so.1`):
 

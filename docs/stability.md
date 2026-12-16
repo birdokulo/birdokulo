@@ -61,17 +61,19 @@ gh attestation verify birdokulo-0.2.1-x86_64-unknown-linux-musl.tar.gz --repo bi
 gh attestation verify oci://ghcr.io/birdokulo/birdokulo:0.2.1 --repo birdokulo/birdokulo
 ```
 
-Since 0.2.1 (written in `release.yml`, **OPEN until the first release run**); 0.2.0 and earlier have
+Since 0.2.1 (written in `release.yml`; the GitHub API lists an attestation for the 0.2.5 archives, checked
+2026-12-16); 0.2.0 and earlier have
 `SHA256SUMS` only. The npm package has npm's own provenance; crates.io and pub.dev have none of this kind.
 
 ## Releases
 
 - **Software:** when something is ready – no fixed rhythm. Every crate, both SDKs and the ready-to-run binaries
   share one version.
-- **Data:** index files once a month (workflow *Data*, the 2nd of each month), as a draft release that a maintainer
-  publishes ([getting the data](data.md)); which sources a release may pass on: OPEN.
-- **Map tiles:** the 2D base map of Germany once a month (workflow *Map data*, the 4th of each month), as a draft
-  release `map-YYYY-MM` that a maintainer publishes ([map](map.md#ready-made-tile-sets)); **OPEN until its first
-  run**, which needs the maintainer's go.
+- **Data:** index files by hand (workflow *Data*, started by a maintainer), as a draft release that a maintainer
+  publishes ([getting the data](data.md)) – **not run for now**: no index files are published until it is settled
+  which sources a release may pass on (OPEN; decided 2026-12-13).
+- **Map tiles:** the 2D base map of Germany by hand (workflow *Map data*, started by a maintainer), as a draft
+  release `map-YYYY-MM` that a maintainer publishes ([map](map.md#ready-made-tile-sets)) – **not run for now**: the
+  project publishes no tile sets until the licence question is settled (decided 2026-12-13).
 - **Security fixes:** at once, as a patch release. Before 1.0 only the latest release gets them
   ([security policy](https://github.com/birdokulo/.github/blob/main/SECURITY.md)).
