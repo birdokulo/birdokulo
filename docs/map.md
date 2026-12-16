@@ -213,8 +213,8 @@ germany-latest.osm.pbf ──► birdokulo-map-prep build ──► <dir>/meta.j
               │  Flutter (dart:ffi → crates/birdokulo-map-ffi)   Web (wasm → crates/birdokulo-map-wasm)  │
               └──────────────────────────┬──────────────────────────────────┘
                                          ▼
-                        crates/birdokulo-map (birdokulo-map): camera, tile cache,
-                        wgpu pipelines, label placement – no I/O
+                        crates/birdokulo-map (birdokulo-map): MapState (camera, tile cache,
+                        label placement; no wgpu) + wgpu pipelines – no I/O
                                          ▼
                               Metal / Vulkan / DX12 / WebGPU / WebGL 2
 ```
@@ -224,12 +224,25 @@ The engine does **no I/O** and owns no event loop. The host asks `requests()` fo
 `render()` when `needs_redraw()` says so. That keeps the core the same on every platform: fetching, threads and
 caching over HTTP belong to the host.
 
-**Feature `gpu` (on by default; after 0.2.4).** The renderer – `Map`, its device, the pipelines, layers and label
-placement – needs wgpu; themes and styles (`Theme`, `Library`, `style`), the camera's arithmetic (`Camera`), text
-and PNG do not. Built with `default-features = false`, `birdokulo-map` leaves wgpu out and keeps those, for hosts
-that draw on their own: the terminal interface ([TUI](tui.md)) reads the same themes as the GPU map. CI builds and
-tests both. A next step (**OPEN**) moves the camera's state, the tile cache and label placement out of `Map` into a
-part without wgpu, so that the terminal shares them too.
+**Feature `gpu` (on by default; after 0.2.4).** The renderer – `Map`, its device, the pipelines and the host's
+layers – needs wgpu; themes and styles (`Theme`, `Library`, `style`), the camera (`Camera`, `MapState`), the tile
+cache, label placement, text and PNG do not. Built with `default-features = false`, `birdokulo-map` leaves wgpu out
+and keeps those, for hosts that draw on their own: the terminal interface ([TUI](tui.md)) reads the same themes as
+the GPU map. CI builds and tests both.
+
+**`MapState`: the map without wgpu (0.2.6).** The camera's state and its animations (`motion.rs`: `ease_to`, `fling`,
+`tick` …), which tiles the screen needs (`visible`, `requests`), the tile cache with its limits (`TileCache`,
+`memory.rs`) and label placement with the labels' fading (`labels.rs`, `occlusion.rs`) live in `MapState<T>`
+(`crates/birdokulo-map/src/state.rs`), which builds without the feature. `Map` owns a `MapState` and adds only what
+draws: the device and pipelines (`gpu.rs`), the glyph atlas's texture, the host's layers, add-ons, captures and the
+theme it draws in; its methods for the camera, tiles and labels hand on to the state. The cache is generic over
+`CachedTile` – the GPU map keeps uploaded tiles in it, the terminal decoded ones (`birdokulo-tui`, `TileSource`). The
+public API of `Map`, the C ABI and the WASM binding did not change; the snapshot views of `scripts/render-fixtures.sh`
+were byte-identical before and after (drawn on one machine, Apple M1 Max, Metal). The terminal does **not** share the camera and label placement (yet, **OPEN**):
+`Camera` counts square physical pixels and clamps the centre at the edges of the world, while the terminal's cells
+are higher than wide (the cell aspect) and its map wraps around at 180°; and the terminal places names as characters
+in cells, not as glyph quads from an atlas. Sharing them needs a camera with a cell aspect (a change of the public
+`Camera`), and placement on a grid of cells.
 
 **Packages (decided 2026-12-11, split 2026-12-12):** the Flutter package `birdokulo_sdk` (`packages/flutter`) and the
 TypeScript SDK `@birdokulo/sdk` (`packages/ts`) are thin wrappers of the Rust core (`crates/birdokulo-map-ffi`,

@@ -25,6 +25,10 @@ Terminal interface:
 - Alacritty and Windows Terminal, which do not answer XTVERSION, are named by their environment; the start message
   suggests sextants (`g`), `auto` keeps quadrants since their version is unknown.
 
+- **The engine's tile cache:** decoded tiles stay in `birdokulo_map::TileCache` – the same cache and eviction as the
+  GPU map's (64 MB, at most 4096 tiles, least recently used out first); frames are unchanged. Camera and names stay
+  the terminal's own (**OPEN**, see [TUI](tui.md)).
+
 See [TUI](tui.md); what was not tried in a terminal is marked **OPEN** there.
 
 Map engine:
@@ -41,6 +45,10 @@ Map engine:
   `birdokulo_map_set_label_fade`, `_label_fade`; WASM, the TypeScript SDK (`labelFade`, `setLabelFade`) and the
   Flutter package (`setLabelFade`) have them too.
 - The headless check in CI draws the 3D view in korvo and amtlich too (six views).
+- **`MapState`: the map without wgpu.** Camera state and animations, tile selection, the tile cache (`TileCache`,
+  generic over `CachedTile`) and label placement with fading moved out of `Map` into `MapState`, which builds without
+  the feature `gpu`; `Map` owns one and adds only what draws. `Map`'s API, the C ABI (still 1.5) and WASM are
+  unchanged; the snapshot views are byte-identical. See [Architecture](map.md#architecture).
 - The SwapChainPanel host program (Windows, XAML island) makes its C++/WinRT projection from the SDK's union
   metadata, which holds the XAML hosting classes – it did not compile before (OPEN until the next CI run).
 

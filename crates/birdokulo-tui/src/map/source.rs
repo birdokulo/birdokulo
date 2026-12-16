@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Where the terminal map's tiles come from (`docs/tui.md`, "Data"): an archive (`.bmap`), read at positions, or a
-//! tile directory (`z/x/y.bmt` and `meta.json`). Decoded tiles stay in a cache of a fixed size, the least recently
-//! used out first.
+//! tile directory (`z/x/y.bmt` and `meta.json`). Decoded tiles stay in the map engine's tile cache
+//! (`birdokulo_map::TileCache`, as the GPU map keeps its tiles) up to a fixed size, the least recently used out
+//! first.
 
-use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-use birdokulo_map::TileSetMeta;
+use birdokulo_map::state::Slot;
+use birdokulo_map::{CachedTile, Limits, TileCache, TileSetMeta};
 use birdokulo_map_format::archive::{Archive, FIRST_FETCH, Header, Lookup};
 use birdokulo_map_format::{Tile, TileId, decompress};
 
 /// How many bytes of decoded tiles the cache keeps (a tile of zoom 14 in a city: one to two megabytes).
-pub const CACHE_BYTES: usize = 64 << 20;
+pub const CACHE_BYTES: u64 = 64 << 20;
+/// How many tiles the cache keeps, those known to be missing included.
+const CACHE_TILES: usize = 4096;
 
 /// Why a tile set could not be opened.
 #[derive(Debug, thiserror::Error)]
@@ -35,14 +38,33 @@ pub struct TileSource {
     store: Store,
     /// The set's `meta.json`, if it has one that reads.
     pub meta: Option<TileSetMeta>,
-    cache: HashMap<TileId, (Option<std::sync::Arc<Tile>>, u64, usize)>,
-    bytes: usize,
+    cache: TileCache<Decoded>,
+    /// Counts the tiles asked for: the cache's clock.
     clock: u64,
+}
+
+/// A decoded tile in the cache: the tile, its size (twice its decoded bytes) and when it was last asked for.
+struct Decoded {
+    tile: Arc<Tile>,
+    bytes: u64,
+    last_used: u64,
+}
+
+impl CachedTile for Decoded {
+    fn bytes(&self) -> u64 {
+        self.bytes
+    }
+    fn last_used(&self) -> u64 {
+        self.last_used
+    }
+    fn set_last_used(&mut self, clock: u64) {
+        self.last_used = clock;
+    }
 }
 
 impl std::fmt::Debug for TileSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TileSource").field("cached", &self.cache.len()).field("bytes", &self.bytes).finish()
+        f.debug_struct("TileSource").field("cached", &self.cache.len()).field("bytes", &self.cache.bytes()).finish()
     }
 }
 
@@ -80,7 +102,7 @@ impl TileSource {
             (Store::Archive { file: Mutex::new(file), archive: Mutex::new(archive) }, meta)
         };
         let meta = meta.and_then(|m| TileSetMeta::from_json(&m).ok());
-        Ok(TileSource { store, meta, cache: HashMap::new(), bytes: 0, clock: 0 })
+        Ok(TileSource { store, meta, cache: TileCache::default(), clock: 0 })
     }
 
     /// The highest zoom with tiles (`meta.json`; 14 without one, as the preparation builds them).
@@ -119,30 +141,34 @@ impl TileSource {
     }
 
     /// A tile, decoded, from the cache or the set; `None` where the set has none (remembered as well).
-    pub fn tile(&mut self, id: TileId) -> Option<std::sync::Arc<Tile>> {
+    pub fn tile(&mut self, id: TileId) -> Option<Arc<Tile>> {
         self.clock += 1;
-        if let Some(entry) = self.cache.get_mut(&id) {
-            entry.1 = self.clock;
-            return entry.0.clone();
+        match self.cache.get_mut(id) {
+            Some(Slot::Ready(t)) => {
+                t.set_last_used(self.clock);
+                return Some(t.tile.clone());
+            }
+            Some(Slot::Empty) => return None,
+            _ => {}
         }
         let decoded = self
             .inside(id)
             .then(|| self.bytes(id))
             .flatten()
             .and_then(|raw| decompress(&raw).ok().map(|b| b.into_owned()))
-            .and_then(|b| Tile::decode(&b).ok().map(|(_, t)| (std::sync::Arc::new(t), b.len())));
-        let (tile, size) = match decoded {
-            Some((t, n)) => (Some(t), n * 2),
-            None => (None, 64),
-        };
-        self.bytes += size;
-        self.cache.insert(id, (tile.clone(), self.clock, size));
-        while self.bytes > CACHE_BYTES && self.cache.len() > 1 {
-            let Some((&old, _)) = self.cache.iter().filter(|(k, _)| **k != id).min_by_key(|(_, v)| v.1) else { break };
-            if let Some((_, _, n)) = self.cache.remove(&old) {
-                self.bytes -= n;
+            .and_then(|b| Tile::decode(&b).ok().map(|(_, t)| (Arc::new(t), b.len())));
+        let tile = match decoded {
+            Some((tile, n)) => {
+                self.cache.insert_ready(id, Decoded { tile: tile.clone(), bytes: n as u64 * 2, last_used: self.clock });
+                Some(tile)
             }
-        }
+            None => {
+                self.cache.insert_empty(id);
+                None
+            }
+        };
+        let limits = Limits { cache_tiles: CACHE_TILES, cache_bytes: CACHE_BYTES, ..Limits::default() };
+        self.cache.evict(&limits, self.clock);
         tile
     }
 

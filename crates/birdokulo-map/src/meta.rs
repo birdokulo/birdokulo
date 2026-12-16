@@ -113,7 +113,7 @@ impl Map {
         if let Some([w, s, e, n]) = meta.bounds {
             self.set_bounds(w, s, e, n);
         }
-        self.dirty = true;
+        self.state.dirty = true;
         Ok(self.meta.insert(meta))
     }
 

@@ -24,8 +24,8 @@ pollster = { version = "=1.0.1", optional = true }
 
 [features]
 # The renderer: `Map`, its device and everything that draws (wgpu). Without it the crate keeps what needs no GPU –
-# themes and styles, the camera's arithmetic, text and PNG – for hosts that draw on their own, such as the terminal
-# interface (`docs/tui.md`).
+# themes and styles, `MapState` (the camera and its animations, the tile cache, label placement), text and PNG – for
+# hosts that draw on their own, such as the terminal interface (`docs/tui.md`).
 default = ["gpu"]
 gpu = ["dep:wgpu", "dep:earcutr", "dep:pollster"]
 

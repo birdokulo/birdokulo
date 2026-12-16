@@ -32,7 +32,7 @@ impl Map {
         if let Some(e) = self.error() {
             return Err(e);
         }
-        let (width, height) = (self.camera.width, self.camera.height);
+        let (width, height) = (self.state.camera.width, self.state.camera.height);
         let format = self.gpu.format();
         let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("birdokulo-map capture"),
@@ -44,10 +44,10 @@ impl Map {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        let dirty = self.dirty;
+        let dirty = self.state.dirty;
         self.render(&texture.create_view(&wgpu::TextureViewDescriptor::default()));
         // A host drawing on demand still owes its own target the frame it asked for.
-        self.dirty = dirty;
+        self.state.dirty = dirty;
         let padded_row = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("birdokulo-map capture"),

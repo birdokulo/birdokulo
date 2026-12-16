@@ -42,9 +42,11 @@ the TUI's own business, through `birdokulo-map-format` (`TileView`, `Tile::decod
 
 **Themes without the GPU** (decided 2026-12-16): `birdokulo-map` has a cargo feature `gpu`, on by default, that holds
 the renderer and `wgpu`. The TUI uses the crate without it and reads the same themes and styles with the same checks
-([map](map.md#architecture)). The engine's camera state, tile cache and label placement still live in its `Map`,
-which needs the GPU; moving them into the part without it, so that the terminal shares them too, is a next step
-(**OPEN**).
+([map](map.md#architecture)). Since 0.2.6 the engine's camera state, tile cache and label placement live in
+`MapState`, which needs no GPU either; the TUI keeps its decoded tiles in the engine's `TileCache`. Its camera and
+its names stay its own: cells are higher than wide and the map wraps around at 180°, where the engine's camera counts
+square pixels and stops at the world's edge; names are placed as characters in cells (**OPEN** whether a camera with
+a cell aspect and placement on a grid of cells come to the engine).
 
 ## Data
 
@@ -186,7 +188,8 @@ university `⚑`, sport `⊗`, police `✪` – all of neutral East Asian width 
 ### Zoom and tiles
 
 The view is a centre and a zoom level in steps of ½; the tile level is the zoom rounded down, at most the highest of
-the set. Decoded tiles stay in a cache of 64 MB, least recently used out first. A frame is drawn only after a change
+the set. Decoded tiles stay in the engine's tile cache (`TileCache`), at most 64 MB and 4096 tiles, least recently
+used out first. A frame is drawn only after a change
 (a key, the mouse, a resize, a search result).
 
 Measured 2026-12-16 (Apple M1 Max, release build, the example `frame` of `birdokulo-tui`, the Germany base map of
@@ -295,7 +298,8 @@ cargo run --release -p birdokulo-tui --example frame -- de-base.bmap 50.9795 11.
 
 ## OPEN
 
-- Moving the engine's camera, tile cache and label placement out of `Map` (feature `gpu`) so the terminal shares them.
+- Sharing the engine's camera and label placement (`MapState`): needs a camera with a cell aspect and placement on a
+  grid of cells (the tile cache is shared since 0.2.6).
 - A tile server as source (`--map https://…`).
 - The block characters in Alacritty and Windows Terminal: named by their environment, but not their version, so
   `auto` only suggests sextants there (above). Whether a font draws sextants or octants as empty boxes cannot be
