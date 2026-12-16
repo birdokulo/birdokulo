@@ -200,6 +200,11 @@ impl MapView {
         self.source.attribution()
     }
 
+    /// The full attribution of the set, a line each (`a`).
+    pub fn attribution_lines(&self) -> Vec<String> {
+        self.source.attribution_lines()
+    }
+
     /// Draws the map into `area` of the buffer, with markers at points (latitude, longitude, whether selected).
     pub fn render(&mut self, area: Rect, buf: &mut Buffer, markers: &[(f64, f64, bool)]) {
         self.area = area;

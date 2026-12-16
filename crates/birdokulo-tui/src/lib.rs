@@ -25,7 +25,7 @@ use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, List, ListItem, ListState, Paragraph},
+    widgets::{Block, List, ListItem, ListState, Paragraph, Wrap},
 };
 
 use birdokulo_core::Hit;
@@ -84,6 +84,8 @@ pub struct App<'a> {
     drag: Option<(u16, u16, bool)>,
     /// The block characters this terminal draws one cell wide (`g` switches among them).
     pub glyphs: Vec<map::Glyphs>,
+    /// The full attribution shown in place of the map (`a`); the next key or click closes it.
+    pub attribution: bool,
 }
 
 impl<'a> App<'a> {
@@ -105,6 +107,7 @@ impl<'a> App<'a> {
             focus: Focus::Search,
             drag: None,
             glyphs: vec![map::Glyphs::Quadrants, map::Glyphs::Sextants, map::Glyphs::Octants],
+            attribution: false,
         }
     }
 
@@ -167,6 +170,10 @@ impl<'a> App<'a> {
 
     /// Handles a key.
     pub fn key(&mut self, key: KeyEvent) {
+        if self.attribution {
+            self.attribution = false;
+            return;
+        }
         let count = self.hits.len();
         if self.focus == Focus::Map && self.map_active() && self.map_key(key) {
             return;
@@ -221,6 +228,7 @@ impl<'a> App<'a> {
             KeyCode::Char('-') => map.zoom_by(-map::ZOOM_STEP, None),
             KeyCode::Char('t') => map.next_theme(),
             KeyCode::Char('n') => map.names = !map.names,
+            KeyCode::Char('a') => self.attribution = true,
             KeyCode::Char('v') => map.look = map.look.next(map.cell_pixels.is_some() && map.image.is_some()),
             KeyCode::Char('g') => {
                 // The next that this terminal draws one cell wide; quadrants always are.
@@ -270,6 +278,12 @@ impl<'a> App<'a> {
 
     /// Handles the mouse.
     pub fn mouse(&mut self, event: MouseEvent) {
+        if self.attribution {
+            if matches!(event.kind, MouseEventKind::Down(_)) {
+                self.attribution = false;
+            }
+            return;
+        }
         if self.map_mouse(event) {
             return;
         }
@@ -392,11 +406,25 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             let block = Block::bordered().title(title).border_style(focused(Focus::Map));
             let inner = block.inner(map_box);
             frame.render_widget(block, map_box);
-            let markers: Vec<(f64, f64, bool)> =
-                app.hits.iter().enumerate().map(|(i, h)| (h.lat, h.lon, Some(i) == app.selected)).collect();
-            map.render(inner, frame.buffer_mut(), &markers);
+            if app.attribution {
+                // In place of the map, which keeps its area for the mouse; an image goes and comes back after.
+                map.area = inner;
+                if let Some(image) = map.image.as_mut() {
+                    image.hide();
+                }
+                let mut lines: Vec<Line> =
+                    vec![Line::styled("Map data", Style::default().add_modifier(Modifier::BOLD))];
+                lines.extend(map.attribution_lines().into_iter().map(Line::from));
+                lines.push(Line::from(""));
+                lines.push(Line::styled("any key closes", Style::default().add_modifier(Modifier::DIM)));
+                frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+            } else {
+                let markers: Vec<(f64, f64, bool)> =
+                    app.hits.iter().enumerate().map(|(i, h)| (h.lat, h.lon, Some(i) == app.selected)).collect();
+                map.render(inner, frame.buffer_mut(), &markers);
+            }
             let (lat, lon) = map.centre();
-            let line = format!(" z {:.1} · {lat:.4}, {lon:.4} · {}", map.zoom(), map.attribution());
+            let line = format!(" z {:.1} · {lat:.4}, {lon:.4} · [a] {}", map.zoom(), map.attribution());
             frame.render_widget(Paragraph::new(line), status);
         }
         (_, Some(map)) => {
@@ -636,6 +664,14 @@ mod tests {
         assert_eq!(app.map.as_ref().unwrap().zoom(), map_zoom - 0.5);
         app.key(KeyCode::Char('t').into());
         assert_eq!(app.query, "Bismarckstraße 27");
+        // `a`: the full attribution in place of the map; the next key closes it and does nothing else.
+        app.key(KeyCode::Char('a').into());
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let screen: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(screen.contains("openstreetmap.org/copyright"), "the full attribution");
+        app.key(KeyCode::Esc.into());
+        assert!(!app.attribution && !app.quit);
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
         // A click on the map without moving: the addresses near that point.
         let area = app.map.as_ref().unwrap().area;
         let at = (area.x + area.width / 2, area.y + area.height / 2);

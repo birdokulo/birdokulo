@@ -164,6 +164,33 @@ impl TileSource {
         }
         if parts.is_empty() { osm } else { parts.join(" · ") }
     }
+
+    /// The full attribution, a line each: every source the set names with its licence and where to read it, and the
+    /// date of the data where `meta.json` gives one.
+    pub fn attribution_lines(&self) -> Vec<String> {
+        let osm = &birdokulo_map_format::OPENSTREETMAP;
+        let line = |s: &birdokulo_map_format::Source| {
+            [s.text, s.licence, s.url].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join(" – ")
+        };
+        let mut lines: Vec<String> = Vec::new();
+        let infos = self.meta.as_ref().map(|m| m.source_info()).unwrap_or_default();
+        for (id, info) in &infos {
+            let text = match info {
+                Some(s) => line(s),
+                None => id.to_string(),
+            };
+            if !lines.contains(&text) {
+                lines.push(text);
+            }
+        }
+        if lines.is_empty() {
+            lines.push(line(osm));
+        }
+        if let Some(date) = self.meta.as_ref().and_then(|m| m.data_date.as_deref()) {
+            lines.push(format!("data as of {date}"));
+        }
+        lines
+    }
 }
 
 #[cfg(test)]
@@ -188,6 +215,10 @@ mod tests {
         assert!(source.tile(TileId::new(3, 5, 2)).is_none());
         assert_eq!(source.cache.len(), 2);
         assert!(source.attribution().contains("OpenStreetMap"), "{}", source.attribution());
+        assert_eq!(
+            source.attribution_lines(),
+            ["© OpenStreetMap contributors – ODbL-1.0 – https://www.openstreetmap.org/copyright"]
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
