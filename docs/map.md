@@ -389,7 +389,8 @@ GitHub releases are the right host for the archives every month or another host 
 
 ## Headless drawing in CI
 
-The job `snapshot` of `map.yml` draws four fixed views (2D in cigno, korvo and amtlich; 3D tilted and turned) of a
+The job `snapshot` of `map.yml` draws six fixed views (2D and 3D – tilted and turned – in cigno, korvo and amtlich;
+the 3D views of korvo and amtlich since 0.2.6) of a
 synthetic town (`tests/fixtures/map/musterstadt.osm`, converted with osmium and prepared with
 `birdokulo-map-prep build --buildings`) with the snapshot example on a Linux runner without a GPU: Mesa's lavapipe,
 Vulkan on the CPU (`scripts/render-fixtures.sh`). `scripts/compare-images.py` compares them with
@@ -403,7 +404,7 @@ check them in under `tests/fixtures/map/reference/` with the Mesa version from t
 change to the engine changes the pictures on purpose, or when the runner's Mesa changes them. **OPEN:** until the
 first references are checked in, the job only draws (the comparison says so and passes); the tolerance is a first
 guess until lavapipe's pictures of two runs have been compared. Locally the script draws the same views with the
-machine's GPU (checked 2026-12-12 on Metal).
+machine's GPU (checked 2026-12-12 on Metal, the six views on 2026-12-16).
 
 New in ABI 1.2 (0.2.1; see "Embedding"): `birdokulo_map_context_new`, `_context_free`, `_context_adapter`,
 `birdokulo_map_new_in`, `_new_for_surface`, `_present`, `_rotate_tilt_around`, `_fling`, `_ease_to`,
