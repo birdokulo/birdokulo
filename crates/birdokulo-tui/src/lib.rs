@@ -221,6 +221,7 @@ impl<'a> App<'a> {
             KeyCode::Char('-') => map.zoom_by(-map::ZOOM_STEP, None),
             KeyCode::Char('t') => map.next_theme(),
             KeyCode::Char('n') => map.names = !map.names,
+            KeyCode::Char('v') => map.look = map.look.next(),
             KeyCode::Char('g') => {
                 // The next that this terminal draws one cell wide; quadrants always are.
                 let mut next = map.glyphs.next();
@@ -380,7 +381,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     match (map_area, app.map.as_mut()) {
         (Some(area), Some(map)) => {
             let [map_box, status] = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(area);
-            let title = format!(" map – {} · {} ", map.theme().id(), map.glyphs.name());
+            let title = match map.look {
+                map::Look::Blocks => format!(" map – {} · {} ", map.theme().id(), map.glyphs.name()),
+                map::Look::Text => format!(" map – {} · text ", map.theme().id()),
+            };
             let block = Block::bordered().title(title).border_style(focused(Focus::Map));
             let inner = block.inner(map_box);
             frame.render_widget(block, map_box);

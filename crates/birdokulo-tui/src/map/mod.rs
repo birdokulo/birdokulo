@@ -13,7 +13,7 @@ use birdokulo_map_format::{lon_lat_to_world, world_to_lon_lat};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
-pub use cells::{Glyphs, Marker, View};
+pub use cells::{Glyphs, Look, Marker, View};
 pub use colour::ColourMode;
 pub use source::{SourceError, TileSource};
 
@@ -36,6 +36,8 @@ pub struct MapView {
     pub names: bool,
     /// The block characters cells are drawn with.
     pub glyphs: Glyphs,
+    /// Blocks or text (`v` switches).
+    pub look: Look,
     colour: ColourMode,
     aspect: f64,
     /// Where it was drawn last, for the mouse.
@@ -67,6 +69,7 @@ impl MapView {
             zoom,
             names: true,
             glyphs: Glyphs::default(),
+            look: Look::default(),
             colour,
             aspect: aspect.clamp(1.0, 4.0),
             area: Rect::default(),
@@ -181,7 +184,12 @@ impl MapView {
             &refs,
             &self.themes[self.theme],
             &view,
-            cells::Options { names: self.names, glyphs: self.glyphs, braille: self.colour == ColourMode::None },
+            cells::Options {
+                names: self.names,
+                glyphs: self.glyphs,
+                braille: self.colour == ColourMode::None,
+                look: self.look,
+            },
             &markers,
         );
         for (at, cell) in grid.iter().enumerate() {

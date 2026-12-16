@@ -55,6 +55,7 @@ which needs the GPU; moving them into the part without it, so that the terminal 
 | `--theme <id>` | the theme to start with: `cigno` (default), `korvo`, `amtlich` |
 | `--color true\|256\|16\|none` | the colours (below); guessed when not given |
 | `--glyphs quadrants\|sextants\|octants` | the block characters (below; default quadrants) |
+| `--look blocks\|text` | colour fields in block characters, or patterns and box-drawing lines (below) |
 | `--cell-aspect <n>` | how much higher a cell is than wide (default 2) |
 
 ```sh
@@ -105,6 +106,22 @@ cell** and only then turned into characters. A dot counts as 4 logical pixels (a
    empty box where the font lacks it; that the TUI cannot see. The table of characters is generated from the Unicode names (`scripts/block-glyphs.py`). Without
    colours (`--color none`) block characters show nothing, so areas stay empty and thin lines are Braille dots.
 5. **Labels and symbols** last, as text (below), on the cell's background.
+
+### The text look
+
+`--look text` (or `v`) draws the map as characters instead, in the manner of drawland's text styles:
+
+- **Areas** keep their colour as the cell's background, with a pattern on it in a darker shade (a lighter one on
+  dark themes), tiled over the world so it stays in place while the map moves: water `~`, forest and parks `♣`,
+  grass `,`, residential `·`, industrial `+`, pitches `#`, buildings `▒`.
+- **Lines** that run within 20° of level or upright are box drawing: a cell joins its neighbours north, east, south
+  and west, and the highest-ranked line in it draws the cell – motorways and trunk roads double (`═ ║ ╬`),
+  primary and secondary heavy (`━ ┃ ╋`), other roads, rivers and coasts light (`─ │ ┼`), paths dashed (`╌ ╎`),
+  railways heavy dashed (`╍ ╏`), boundaries and the rest dotted (`┈ ┊`); dashes and dots are solid where they turn
+  or meet. Lines that slant more are Braille dots. A line's colour is mixed in by its width, as in the block look.
+- Names and markers as in the block look.
+
+The characters are in the Basic Multilingual Plane; `♣` needs a font that has it (**OPEN** which lack it).
 
 A terminal cell is about twice as high as it is wide. The projection counts with a cell aspect of 1 : 2 by default;
 `--cell-aspect` changes it; reading the cell size from the terminal (`CSI 16 t`) where it answers: **OPEN**. A cell
@@ -171,6 +188,7 @@ narrower and lower, the map is hidden.
 | `t` | the next theme |
 | `n` | names on or off |
 | `g` | the next block characters: quadrants, sextants, octants |
+| `v` | blocks or text |
 | `m` (map focused), F4 | the map off; F4 also on again |
 | F2, F3, Esc | as today: the mouse, nearby, quit |
 

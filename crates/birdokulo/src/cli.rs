@@ -129,6 +129,9 @@ enum Command {
         /// finest). g switches.
         #[arg(long, default_value = "quadrants")]
         glyphs: String,
+        /// How the map is drawn: blocks (colour fields) or text (patterns and box-drawing lines). v switches.
+        #[arg(long, default_value = "blocks")]
+        look: String,
         /// How much higher a terminal cell is than wide.
         #[arg(long, default_value_t = 2.0)]
         cell_aspect: f64,
@@ -204,8 +207,9 @@ pub fn main() -> anyhow::Result<()> {
             eprintln!("birdokulo: {} results in {:.1?}", hits.len(), started.elapsed());
             println!("{}", serde_json::to_string_pretty(&hits)?);
         }
-        Command::Tui { data, map, theme, color, glyphs, cell_aspect } => {
-            use birdokulo_tui::map::{ColourMode, Glyphs, MapView, TileSource};
+        Command::Tui { data, map, theme, color, glyphs, look, cell_aspect } => {
+            use birdokulo_tui::map::{ColourMode, Glyphs, Look, MapView, TileSource};
+            let look = Look::parse(&look).ok_or_else(|| anyhow::anyhow!("--look {look}: blocks or text"))?;
             let glyphs = Glyphs::parse(&glyphs)
                 .ok_or_else(|| anyhow::anyhow!("--glyphs {glyphs}: one of quadrants, sextants, octants"))?;
             let map = match map {
@@ -217,6 +221,7 @@ pub fn main() -> anyhow::Result<()> {
                     };
                     let mut view = MapView::new(TileSource::open(&path)?, &theme, colour, cell_aspect);
                     view.glyphs = glyphs;
+                    view.look = look;
                     Some(view)
                 }
                 None => None,

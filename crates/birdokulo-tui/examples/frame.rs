@@ -2,25 +2,28 @@
 //! One frame of the terminal map written to standard output with true-colour escape codes, and how long it took
 //! (standard error) – to look at the map without the interface and to measure it (`docs/tui.md`).
 //!
-//!   cargo run --release -p birdokulo-tui --example frame -- <tiles> <lat> <lon> <zoom> [cols rows [theme [glyphs]]]
+//!   cargo run --release -p birdokulo-tui --example frame -- <tiles> <lat> <lon> <zoom> [cols rows [theme [glyphs|text]]]
 
 use std::io::Write;
 
 use birdokulo_map::Theme;
 use birdokulo_map_format::lon_lat_to_world;
 use birdokulo_tui::map::TileSource;
-use birdokulo_tui::map::cells::{self, Glyphs, Options, View};
+use birdokulo_tui::map::cells::{self, Glyphs, Look, Options, View};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [path, lat, lon, zoom, rest @ ..] = &args[..] else {
-        return Err("usage: frame <tiles> <lat> <lon> <zoom> [cols rows [theme [glyphs]]]".into());
+        return Err("usage: frame <tiles> <lat> <lon> <zoom> [cols rows [theme [glyphs|text]]]".into());
     };
     let (lat, lon, zoom): (f64, f64, f64) = (lat.parse()?, lon.parse()?, zoom.parse()?);
     let cols: u16 = rest.first().map_or(Ok(120), |s| s.parse())?;
     let rows: u16 = rest.get(1).map_or(Ok(40), |s| s.parse())?;
     let theme = Theme::builtin(rest.get(2).map_or("cigno", String::as_str)).ok_or("unknown theme")?;
-    let glyphs = Glyphs::parse(rest.get(3).map_or("quadrants", String::as_str)).ok_or("unknown glyphs")?;
+    // The fourth: quadrants, sextants, octants, or text (the text look).
+    let style = rest.get(3).map_or("quadrants", String::as_str);
+    let look = if style == "text" { Look::Text } else { Look::Blocks };
+    let glyphs = if look == Look::Text { Glyphs::Quadrants } else { Glyphs::parse(style).ok_or("unknown glyphs")? };
     let mut source = TileSource::open(std::path::Path::new(path))?;
     let (x, y) = lon_lat_to_world(lon, lat);
     let view = View { x, y, zoom, cols, rows, aspect: 2.0 };
@@ -30,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let tiles: Vec<_> = view.tiles(z).into_iter().filter_map(|id| source.tile(id).map(|t| (id, t))).collect();
         let read = started.elapsed();
         let refs: Vec<_> = tiles.iter().map(|(id, t)| (*id, t.as_ref())).collect();
-        let grid = cells::draw(&refs, &theme, &view, Options { names: true, glyphs, braille: false }, &[]);
+        let grid = cells::draw(&refs, &theme, &view, Options { names: true, glyphs, braille: false, look }, &[]);
         let total = started.elapsed();
         eprintln!(
             "{pass}: {} tiles of z{z}, read and decoded {:.1} ms, frame {:.1} ms in all",

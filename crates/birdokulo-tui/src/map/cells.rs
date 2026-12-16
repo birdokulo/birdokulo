@@ -139,6 +139,41 @@ impl Glyphs {
 /// 2 × 2 patterns (bit `row * 2 + column`).
 const QUADRANTS: [char; 16] = [' ', '▘', '▝', '▀', '▖', '▌', '▞', '▛', '▗', '▚', '▐', '▜', '▄', '▙', '▟', '█'];
 
+/// How the map is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Look {
+    /// Colour fields in block characters (`glyphs`): close to the GPU map.
+    #[default]
+    Blocks,
+    /// Characters as a drawn map: areas as patterns (`~` water, `♣` forest, `▒` buildings) on their colour, roads in
+    /// box-drawing lines (double, heavy, light, dashed) where they run level or upright, Braille where they slant.
+    Text,
+}
+
+impl Look {
+    pub fn parse(s: &str) -> Option<Look> {
+        match s {
+            "blocks" => Some(Look::Blocks),
+            "text" => Some(Look::Text),
+            _ => None,
+        }
+    }
+
+    pub fn next(self) -> Look {
+        match self {
+            Look::Blocks => Look::Text,
+            Look::Text => Look::Blocks,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Look::Blocks => "blocks",
+            Look::Text => "text",
+        }
+    }
+}
+
 /// What to draw besides areas and lines.
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
@@ -147,6 +182,7 @@ pub struct Options {
     pub glyphs: Glyphs,
     /// Thin lines as Braille dots instead of blocks: for a terminal without colours, where blocks show nothing.
     pub braille: bool,
+    pub look: Look,
 }
 
 /// A point to mark on the map: where (world) and whether it is the selected one.
@@ -215,11 +251,16 @@ struct Raster {
     h: usize,
     px: Vec<Rgb>,
     ink: Vec<Ink>,
+    /// The area or building class that covers a dot (`NO_CLASS`: none), for the text look's patterns.
+    class: Vec<u8>,
 }
+
+/// No area under a dot.
+const NO_CLASS: u8 = u8::MAX;
 
 impl Raster {
     fn new(w: usize, h: usize, bg: Rgb) -> Raster {
-        Raster { w, h, px: vec![bg; w * h], ink: vec![Ink::Area; w * h] }
+        Raster { w, h, px: vec![bg; w * h], ink: vec![Ink::Area; w * h], class: vec![NO_CLASS; w * h] }
     }
 
     fn put(&mut self, i: usize, j: usize, colour: [f32; 4], ink: Ink) {
@@ -231,7 +272,7 @@ impl Raster {
     }
 
     /// Fills a triangle given in dots, by the centre of each dot.
-    fn triangle(&mut self, p: [(f64, f64); 3], colour: [f32; 4], ink: Ink) {
+    fn triangle(&mut self, p: [(f64, f64); 3], colour: [f32; 4], ink: Ink, class: u8) {
         let area = (p[1].0 - p[0].0) * (p[2].1 - p[0].1) - (p[2].0 - p[0].0) * (p[1].1 - p[0].1);
         if area.abs() < 1e-12 {
             return;
@@ -253,6 +294,9 @@ impl Raster {
                     if area > 0.0 { e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0 } else { e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0 };
                 if inside {
                     self.put(i, j, colour, ink);
+                    if class != NO_CLASS {
+                        self.class[j * self.w + i] = class;
+                    }
                 }
             }
         }
@@ -283,8 +327,8 @@ impl Raster {
         if len > 1e-9 {
             let (nx, ny) = (-dy / len * r, dx / len * r);
             let q = [(a.0 + nx, a.1 + ny), (b.0 + nx, b.1 + ny), (b.0 - nx, b.1 - ny), (a.0 - nx, a.1 - ny)];
-            self.triangle([q[0], q[1], q[2]], colour, Ink::Line);
-            self.triangle([q[0], q[2], q[3]], colour, Ink::Line);
+            self.triangle([q[0], q[1], q[2]], colour, Ink::Line, NO_CLASS);
+            self.triangle([q[0], q[2], q[3]], colour, Ink::Line, NO_CLASS);
         }
         self.disc(a, r, colour);
         self.disc(b, r, colour);
@@ -424,7 +468,7 @@ pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Opti
         let tile = by_id[&id];
         let p = t.map(|i| tile.fill_vertices.get(i as usize).map(|v| to_dots(id, v.x, v.y)));
         if let [Some(a), Some(b), Some(c)] = p {
-            raster.triangle([a, b, c], look.color_at(zoom), Ink::Area);
+            raster.triangle([a, b, c], look.color_at(zoom), Ink::Area, class as u8);
         }
     }
     for &(id, tile) in tiles {
@@ -437,6 +481,7 @@ pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Opti
                     [to_dots(id, a.x, a.y), to_dots(id, b.x, b.y), to_dots(id, c.x, c.y)],
                     look.color_at(zoom),
                     Ink::Area,
+                    a.class as u8,
                 );
             }
         }
@@ -452,6 +497,10 @@ pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Opti
         }
     }
     segments.sort_by_key(|s| s.0);
+    if options.look == Look::Text {
+        let grid = text(&segments, &by_id, theme, view, &mut raster);
+        return finish(grid, tiles, theme, view, options, markers);
+    }
     let mut thin = Vec::new();
     for casing_pass in [true, false] {
         for &(class, id, a, b) in &segments {
@@ -503,7 +552,7 @@ pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Opti
         pick[3] *= width.min(1.0) as f32;
         raster.thin(pa, pb, pick);
     }
-    let mut grid: Vec<Cell> = (0..cols * rows)
+    let grid: Vec<Cell> = (0..cols * rows)
         .map(|at| {
             let (c, r) = (at % cols, at / cols);
             let dots: [(Rgb, Ink); 8] = std::array::from_fn(|k| {
@@ -513,6 +562,19 @@ pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Opti
             cell(&dots, options.glyphs, options.braille)
         })
         .collect();
+    finish(grid, tiles, theme, view, options, markers)
+}
+
+/// Names and markers over the cells.
+fn finish(
+    mut grid: Vec<Cell>,
+    tiles: &[(TileId, &Tile)],
+    theme: &Theme,
+    view: &View,
+    options: Options,
+    markers: &[Marker],
+) -> Vec<Cell> {
+    let (cols, rows) = (usize::from(view.cols), usize::from(view.rows));
     if options.names {
         labels(tiles, theme, view, &mut grid);
     }
@@ -529,6 +591,235 @@ pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Opti
         }
     }
     grid
+}
+
+/// How a line class is drawn in the text look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stroke {
+    Light,
+    Heavy,
+    Double,
+    Dashed,
+    HeavyDashed,
+    Dotted,
+}
+
+/// A line class's stroke and rank in the text look: where lines meet in a cell, the highest rank draws it.
+fn stroke(class: Class) -> (Stroke, u8) {
+    match class {
+        Class::Motorway => (Stroke::Double, 20),
+        Class::Trunk => (Stroke::Double, 19),
+        Class::Primary => (Stroke::Heavy, 18),
+        Class::Secondary => (Stroke::Heavy, 17),
+        Class::Tertiary => (Stroke::Light, 16),
+        Class::Rail => (Stroke::HeavyDashed, 15),
+        Class::Minor => (Stroke::Light, 14),
+        Class::Service => (Stroke::Light, 13),
+        Class::Path => (Stroke::Dashed, 12),
+        Class::River => (Stroke::Light, 11),
+        Class::Canal => (Stroke::Light, 10),
+        Class::Stream => (Stroke::Light, 9),
+        Class::Coastline => (Stroke::Light, 8),
+        Class::BoundaryCountry => (Stroke::Dotted, 7),
+        Class::BoundaryState => (Stroke::Dotted, 6),
+        _ => (Stroke::Dotted, 1),
+    }
+}
+
+/// Box-drawing characters by the directions a cell joins (north 1, east 2, south 4, west 8).
+const LIGHT: [char; 16] = [' ', '╵', '╶', '└', '╷', '│', '┌', '├', '╴', '┘', '─', '┴', '┐', '┤', '┬', '┼'];
+const HEAVY: [char; 16] = [' ', '╹', '╺', '┗', '╻', '┃', '┏', '┣', '╸', '┛', '━', '┻', '┓', '┫', '┳', '╋'];
+const DOUBLE: [char; 16] = [' ', '║', '═', '╚', '║', '║', '╔', '╠', '═', '╝', '═', '╩', '╗', '╣', '╦', '╬'];
+const NORTH: u8 = 1;
+const EAST: u8 = 2;
+const SOUTH: u8 = 4;
+const WEST: u8 = 8;
+
+/// The character for a cell's joins in a stroke. Dashes and dots have no junctions: where such a line turns or
+/// meets another it is drawn solid there.
+fn box_char(joins: u8, stroke: Stroke) -> char {
+    let level = joins & (NORTH | SOUTH) == 0;
+    let upright = joins & (EAST | WEST) == 0;
+    let at = usize::from(joins & 0b1111);
+    match stroke {
+        Stroke::Dashed if level => '╌',
+        Stroke::Dashed if upright => '╎',
+        Stroke::HeavyDashed if level => '╍',
+        Stroke::HeavyDashed if upright => '╏',
+        Stroke::Dotted if level => '┈',
+        Stroke::Dotted if upright => '┊',
+        Stroke::Heavy | Stroke::HeavyDashed => HEAVY[at],
+        Stroke::Double => DOUBLE[at],
+        _ => LIGHT[at],
+    }
+}
+
+/// The pattern an area or building class is drawn with in the text look, row by row; tiled over the world so it
+/// stays in place while the map moves.
+fn pattern(class: u8) -> &'static [&'static str] {
+    match Class::from_u8(class) {
+        Some(Class::Water) => &["~   ", "  ~ "],
+        Some(Class::Forest) => &["♣ ♣ ", " ♣ ♣"],
+        Some(Class::Park) => &["♣   ", "  ♣ "],
+        Some(Class::Grass) => &[",   ", "  , "],
+        Some(Class::Residential) => &["·   ", "  · "],
+        Some(Class::Industrial) => &["+   ", "  + "],
+        Some(Class::Pitch) => &["#   ", "  # "],
+        Some(Class::Pedestrian) => &["· ", " ·"],
+        _ if (8..16).contains(&class) => &["▒"],
+        _ => &[" "],
+    }
+}
+
+/// A colour that stands out from `c` a little: darker on light colours, lighter on dark ones.
+fn shade(c: Rgb) -> Rgb {
+    let lum = (0.2126 * f32::from(c[0]) + 0.7152 * f32::from(c[1]) + 0.0722 * f32::from(c[2])) / 255.0;
+    let (to, by) = if lum > 0.5 { (0.0, 0.35) } else { (255.0, 0.35) };
+    c.map(|v| (f32::from(v) + (to - f32::from(v)) * by).round() as u8)
+}
+
+/// The text look (`Look::Text`): areas as patterns on their colour, lines as box drawing where they run within 20°
+/// of level or upright (a cell joins its neighbours north, east, south, west; the highest-ranked line in a cell
+/// draws it), and as Braille dots where they slant. The areas are in `raster` already.
+fn text(
+    segments: &[(u8, TileId, u32, u32)],
+    by_id: &std::collections::HashMap<TileId, &Tile>,
+    theme: &Theme,
+    view: &View,
+    raster: &mut Raster,
+) -> Vec<Cell> {
+    let (cols, rows) = (usize::from(view.cols), usize::from(view.rows));
+    let zoom = view.zoom as f32;
+    let px_to_dots = DOTS.0 as f64 / CELL_PIXELS;
+    let mut joins = vec![0u8; cols * rows];
+    // The line drawing a cell: rank, stroke, colour, casing, how much of a dot its width covers.
+    type Drawn = (u8, Stroke, [f32; 4], Option<[f32; 4]>, f32);
+    let mut ink: Vec<Option<Drawn>> = vec![None; cols * rows];
+    let mut slanted = Vec::new();
+    for &(class, id, a, b) in segments {
+        let Some(class) = Class::from_u8(class) else { continue };
+        let look = theme.look(class);
+        let colour = look.color_at(zoom);
+        if !look.shown(zoom) || colour[3] <= 0.0 {
+            continue;
+        }
+        let tile = by_id[&id];
+        let (Some(va), Some(vb)) = (tile.line_vertices.get(a as usize), tile.line_vertices.get(b as usize)) else {
+            continue;
+        };
+        let (ox, oy, s) = tile_frame(id);
+        let pa = view.to_cell(ox + f64::from(va.x) * s, oy + f64::from(va.y) * s);
+        let pb = view.to_cell(ox + f64::from(vb.x) * s, oy + f64::from(vb.y) * s);
+        let casing = look.casing_at(zoom);
+        let extra =
+            if casing[3] > 0.0 && !look.casing_width.is_empty() { width_at(&look.casing_width, zoom) } else { 0.0 };
+        let cover = ((f64::from(width_at(&look.width, zoom) + 2.0 * extra) * px_to_dots).min(1.0)) as f32;
+        let casing = (extra > 0.0).then_some(casing);
+        let (stroke, rank) = stroke(class);
+        let (dx, dy) = (pb.0 - pa.0, (pb.1 - pa.1) * view.aspect);
+        let level = dy.atan2(dx).to_degrees().abs();
+        let level = level.min(180.0 - level);
+        let mut join = |c: i64, r: i64, bits: u8| {
+            if c < 0 || r < 0 || c >= cols as i64 || r >= rows as i64 {
+                return;
+            }
+            let at = r as usize * cols + c as usize;
+            joins[at] |= bits;
+            if ink[at].is_none_or(|i| i.0 < rank) {
+                ink[at] = Some((rank, stroke, colour, casing, cover));
+            }
+        };
+        if level <= 20.0 || level >= 70.0 {
+            // Along the main axis cell by cell; where the other coordinate steps, the cell joins across.
+            let upright = level >= 70.0;
+            let (a, b) = if upright { ((pa.1, pa.0), (pb.1, pb.0)) } else { (pa, pb) };
+            let (a, b) = if a.0 <= b.0 { (a, b) } else { (b, a) };
+            let (along, across) = if upright { (SOUTH, EAST) } else { (EAST, SOUTH) };
+            let back = |bits: u8| {
+                if bits == SOUTH {
+                    NORTH
+                } else if bits == EAST {
+                    WEST
+                } else {
+                    bits
+                }
+            };
+            let mut put = |m: i64, n: i64, bits: u8| if upright { join(n, m, bits) } else { join(m, n, bits) };
+            let (m0, m1) = (a.0.floor() as i64, b.0.floor() as i64);
+            let mut n = a.1.floor() as i64;
+            for m in m0..=m1 {
+                let out = if m < m1 {
+                    let x = (m + 1) as f64;
+                    (a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0)).floor() as i64
+                } else {
+                    b.1.floor() as i64
+                };
+                while n != out {
+                    let step = (out - n).signum();
+                    put(m, n, if step > 0 { across } else { back(across) });
+                    put(m, n + step, if step > 0 { back(across) } else { across });
+                    n += step;
+                }
+                if m < m1 {
+                    put(m, n, along);
+                    put(m + 1, n, back(along));
+                }
+            }
+        } else {
+            slanted.push((pa, pb, colour, casing, cover));
+        }
+    }
+    // Slanted lines as Braille dots, mixed in by their width as in the block look.
+    for (pa, pb, colour, casing, cover) in slanted {
+        let (da, db) = ((pa.0 * DOTS.0 as f64, pa.1 * DOTS.1 as f64), (pb.0 * DOTS.0 as f64, pb.1 * DOTS.1 as f64));
+        let mid = (((da.0 + db.0) / 2.0) as usize, ((da.1 + db.1) / 2.0) as usize);
+        let under = if mid.0 < raster.w && mid.1 < raster.h { raster.px[mid.1 * raster.w + mid.0] } else { [0; 3] };
+        let mut pick = match casing {
+            Some(c) if contrast(rgb(c), under) > contrast(rgb(colour), under) => c,
+            _ => colour,
+        };
+        pick[3] *= cover;
+        raster.thin(da, db, pick);
+    }
+    let (cw, ch) = view.cell_world();
+    (0..cols * rows)
+        .map(|at| {
+            let (c, r) = (at % cols, at / cols);
+            let dots: [usize; 8] = std::array::from_fn(|k| (r * DOTS.1 + k / 2) * raster.w + c * DOTS.0 + k % 2);
+            // The area under the cell: the colour and class most of its dots have (lines left out).
+            let mut counts: Vec<(Rgb, u8, u8)> = Vec::with_capacity(8);
+            for &d in &dots {
+                if raster.ink[d] == Ink::Thin {
+                    continue;
+                }
+                match counts.iter_mut().find(|k| k.0 == raster.px[d] && k.1 == raster.class[d]) {
+                    Some(k) => k.2 += 1,
+                    None => counts.push((raster.px[d], raster.class[d], 1)),
+                }
+            }
+            let (bg, class) = counts.iter().max_by_key(|k| k.2).map_or((raster.px[dots[0]], NO_CLASS), |k| (k.0, k.1));
+            if let Some((_, stroke, colour, casing, cover)) = ink[at].filter(|_| joins[at] != 0) {
+                let mut pick = match casing {
+                    Some(k) if contrast(rgb(k), bg) > contrast(rgb(colour), bg) => k,
+                    _ => colour,
+                };
+                pick[3] *= cover;
+                return Cell { ch: box_char(joins[at], stroke), fg: blend(bg, pick), bg };
+            }
+            let thin: u8 = (0..8).filter(|&k| raster.ink[dots[k]] == Ink::Thin).map(|k| 1u8 << k).sum();
+            if thin != 0 {
+                let fg = raster.px[dots[thin.trailing_zeros() as usize]];
+                let bits = (0..8).filter(|&k| thin & 1 << k != 0).map(|k| BRAILLE[k % 2][k / 2]).fold(0, |a, b| a | b);
+                return Cell { ch: char::from_u32(0x2800 + u32::from(bits)).unwrap_or(' '), fg, bg };
+            }
+            let rows_of = pattern(class);
+            let (wx, wy) = view.to_world(c as f64 + 0.5, r as f64 + 0.5);
+            let (gx, gy) = ((wx / cw).floor() as i64, (wy / ch).floor() as i64);
+            let row = rows_of[gy.rem_euclid(rows_of.len() as i64) as usize];
+            let ch = row.chars().nth(gx.rem_euclid(row.chars().count() as i64) as usize).unwrap_or(' ');
+            Cell { ch, fg: shade(bg), bg }
+        })
+        .collect()
 }
 
 /// A name is left out where the same name stands within this many rows and columns.
@@ -669,7 +960,7 @@ mod tests {
             &[(TileId::new(1, 0, 0), tile)],
             &theme,
             &view(cols, rows),
-            Options { names, glyphs: Glyphs::Quadrants, braille: true },
+            Options { names, glyphs: Glyphs::Quadrants, braille: true, look: Look::Blocks },
             &[],
         )
     }
@@ -790,7 +1081,7 @@ mod tests {
             &[(TileId::new(14, 0, 0), &tile)],
             &theme,
             &view,
-            Options { names: false, glyphs: Glyphs::Octants, braille: false },
+            Options { names: false, glyphs: Glyphs::Octants, braille: false, look: Look::Blocks },
             &[],
         );
         let line = rgb(look.color_at(17.0));
@@ -800,6 +1091,44 @@ mod tests {
         assert!(grid.iter().all(|c| !('\u{2800}'..='\u{28FF}').contains(&c.ch)));
         // Away from the road: the map's background.
         assert_eq!(row[2].bg, rgb(theme.background()));
+    }
+
+    #[test]
+    fn the_text_look_draws_patterns_and_box_lines() {
+        let e = EXTENT as i16;
+        let water = |x, y| FillVertex { x, y, class: Class::Water };
+        let road = |x, y, ex| LineVertex { x, y, ex, ey: 0, class: Class::Motorway as u8 };
+        let tile = Tile {
+            // The left half water; a motorway across the right half, level, at a quarter of the height.
+            fill_vertices: vec![water(0, 0), water(e / 2, 0), water(e / 2, e), water(0, e)],
+            fill_indices: vec![0, 1, 2, 0, 2, 3],
+            line_vertices: vec![
+                road(e / 2 + 100, e / 4, 63),
+                road(e / 2 + 100, e / 4, -63),
+                road(e - 100, e / 4, 63),
+                road(e - 100, e / 4, -63),
+            ],
+            line_indices: vec![0, 1, 2, 1, 3, 2],
+            ..Tile::default()
+        };
+        let theme = Theme::builtin("cigno").unwrap();
+        let n = f64::from(1u32 << 14);
+        let view = View { x: 0.5 / n, y: 0.5 / n, zoom: 15.0, cols: 64, rows: 32, aspect: 2.0 };
+        let options = Options { names: false, glyphs: Glyphs::Quadrants, braille: false, look: Look::Text };
+        let grid = draw(&[(TileId::new(14, 0, 0), &tile)], &theme, &view, options, &[]);
+        let text: String = grid.iter().map(|c| c.ch).collect();
+        assert!(text.contains('~'), "water as waves");
+        if theme.look(Class::Motorway).shown(15.0) {
+            let row: String = grid[8 * 64..9 * 64].iter().map(|c| c.ch).collect();
+            assert!(row.contains("══"), "a level motorway as a double line: {row:?}");
+        }
+        // The pattern is fixed to the world: moved by its period (4 columns), the water looks the same.
+        let moved = View { x: view.x - 4.0 * view.cell_world().0, ..view };
+        let again = draw(&[(TileId::new(14, 0, 0), &tile)], &theme, &moved, options, &[]);
+        assert_eq!(grid[20 * 64 + 10].ch, again[20 * 64 + 14].ch);
+        assert_eq!(box_char(NORTH | EAST | SOUTH | WEST, Stroke::Heavy), '╋');
+        assert_eq!(box_char(EAST | WEST, Stroke::Dashed), '╌');
+        assert_eq!(box_char(NORTH | EAST, Stroke::Dashed), '└');
     }
 
     #[test]
