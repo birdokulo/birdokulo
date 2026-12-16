@@ -23,6 +23,8 @@ pub use source::{SourceError, TileSource};
 
 /// Zoom steps of keys and the wheel.
 pub const ZOOM_STEP: f64 = 0.5;
+/// The cell aspects the map takes: from square cells to cells four times as high as wide.
+const ASPECT: (f64, f64) = (1.0, 4.0);
 /// Zoom levels beyond the set's highest that the map still enlarges its tiles to.
 const OVERZOOM: f64 = 5.0;
 
@@ -46,6 +48,9 @@ pub struct MapView {
     pub look: Look,
     colour: ColourMode,
     aspect: f64,
+    /// Take the cell aspect from the terminal at start (`set_aspect`), where it says its cell size; `--cell-aspect`
+    /// not given.
+    pub aspect_auto: bool,
     /// Where it was drawn last, for the mouse.
     pub area: Rect,
     /// The size of a cell in the terminal's pixels, where it shows images (`Look::Pixels`); `None` elsewhere.
@@ -85,11 +90,24 @@ impl MapView {
             glyphs_auto: false,
             look: Look::default(),
             colour,
-            aspect: aspect.clamp(1.0, 4.0),
+            aspect: aspect.clamp(ASPECT.0, ASPECT.1),
+            aspect_auto: false,
             area: Rect::default(),
             cell_pixels: None,
             image: None,
             protocol: None,
+        }
+    }
+
+    /// How much higher a cell is than wide, as the projection counts it.
+    pub fn aspect(&self) -> f64 {
+        self.aspect
+    }
+
+    /// Sets how much higher a cell is than wide (from the terminal's cell size), within 1 to 4.
+    pub fn set_aspect(&mut self, aspect: f64) {
+        if aspect.is_finite() {
+            self.aspect = aspect.clamp(ASPECT.0, ASPECT.1);
         }
     }
 
@@ -296,6 +314,13 @@ mod tests {
         assert_eq!(map.zoom(), 12.0);
         map.next_theme();
         assert_ne!(map.theme().id(), "korvo");
+        // The cell aspect from the terminal's cell size, kept within bounds.
+        map.set_aspect(17.0 / 8.0);
+        assert_eq!(map.aspect(), 2.125);
+        map.set_aspect(10.0);
+        assert_eq!(map.aspect(), 4.0);
+        map.set_aspect(f64::NAN);
+        assert_eq!(map.aspect(), 4.0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

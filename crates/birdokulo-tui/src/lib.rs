@@ -442,12 +442,18 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
     }
     let mut terminal = ratatui::try_init()?;
     if app.map.is_some() {
-        app.glyphs = drawn_one_cell_wide();
+        let answers;
+        (app.glyphs, answers) = drawn_one_cell_wide();
         let wanted = app.map.as_ref().and_then(|m| m.protocol);
-        let protocol = map::image::detect(wanted);
+        // A terminal that does not say where its cursor is answers nothing else either: each question would only
+        // wait for crossterm's timeout.
+        let protocol = if answers { map::image::detect(wanted) } else { None };
+        let cell = if answers { map::image::cell_pixels() } else { None };
         // Through tmux the size of a cell may be unknown; placeholders scale the image to its cells anyway.
-        let pixels = protocol
-            .and_then(|p| map::image::cell_pixels().or((p == map::image::Protocol::KittyTmux).then_some((10, 20))));
+        let pixels = protocol.and_then(|p| cell.or((p == map::image::Protocol::KittyTmux).then_some((10, 20))));
+        if let (Some(map), Some((w, h))) = (app.map.as_mut().filter(|m| m.aspect_auto), cell) {
+            map.set_aspect(f64::from(h) / f64::from(w));
+        }
         // Not `terminal.clear()`, which asks the terminal for the cursor too; the screen is blank as ratatui assumes.
         execute!(std::io::stdout(), terminal::Clear(terminal::ClearType::All))?;
         // Auto: the finest the terminal draws itself, so no font lacks them (which no answer would show).
@@ -518,9 +524,10 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
 /// The block characters this terminal draws one cell wide, found by writing one of each and asking where the cursor
 /// went (`CSI 6n`). Sextants and octants lie outside the Basic Multilingual Plane; a terminal whose font lacks them
 /// may draw a fallback two cells wide, which breaks every line of the map. A terminal that does not answer gets
-/// quadrants only.
-fn drawn_one_cell_wide() -> Vec<map::Glyphs> {
+/// quadrants only; the second value is false then.
+fn drawn_one_cell_wide() -> (Vec<map::Glyphs>, bool) {
     let mut out = vec![map::Glyphs::Quadrants];
+    let mut answers = true;
     for (glyphs, probe) in [(map::Glyphs::Sextants, '\u{1FB00}'), (map::Glyphs::Octants, '\u{1CD00}')] {
         let mut stdout = std::io::stdout();
         let wide =
@@ -531,10 +538,13 @@ fn drawn_one_cell_wide() -> Vec<map::Glyphs> {
             Some((1, 0)) => out.push(glyphs),
             Some(_) => {}
             // No answer: asking again would only wait again.
-            None => break,
+            None => {
+                answers = false;
+                break;
+            }
         }
     }
-    out
+    (out, answers)
 }
 
 #[cfg(test)]

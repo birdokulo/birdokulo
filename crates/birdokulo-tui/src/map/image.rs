@@ -372,14 +372,18 @@ pub fn detect(wanted: Option<Protocol>) -> Option<Protocol> {
     found
 }
 
-/// The size of a cell in pixels, from the terminal's size in pixels (`TIOCGWINSZ`), else asked of the terminal
-/// (`CSI 16 t`); `None` where neither says.
+/// The size of a cell in pixels, from the terminal's size in pixels (`TIOCGWINSZ`), else asked of the terminal:
+/// the cell's (`CSI 16 t`), else the text area's (`CSI 14 t`) divided by the cells; `None` where none says.
 pub fn cell_pixels() -> Option<(u16, u16)> {
+    use super::ask;
     let size = ratatui::crossterm::terminal::window_size().ok();
     size.filter(|s| s.width > 0 && s.height > 0 && s.columns > 0 && s.rows > 0)
-        .map(|s| (s.width / s.columns, s.height / s.rows))
-        .filter(|&(w, h)| w > 0 && h > 0)
-        .or_else(super::ask::cell_size)
+        .and_then(|s| ask::cell_from_window((s.width, s.height), (s.columns, s.rows)))
+        .or_else(ask::cell_size)
+        .or_else(|| {
+            let cells = ratatui::crossterm::terminal::size().ok()?;
+            ask::cell_from_window(ask::window_size()?, cells)
+        })
 }
 
 /// Standard base64 with padding (RFC 4648, section 4).

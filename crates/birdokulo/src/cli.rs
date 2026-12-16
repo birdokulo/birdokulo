@@ -137,9 +137,9 @@ enum Command {
         /// only kitty, through tmux by Unicode placeholders (allow-passthrough on).
         #[arg(long, default_value = "auto")]
         pixels: String,
-        /// How much higher a terminal cell is than wide.
-        #[arg(long, default_value_t = 2.0)]
-        cell_aspect: f64,
+        /// How much higher a terminal cell is than wide (default: from the terminal's cell size, else 2).
+        #[arg(long)]
+        cell_aspect: Option<f64>,
     },
     /// The API and the web app. It listens on this device only unless told otherwise; to serve others, put a
     /// reverse proxy with TLS in front (docs/operation.md).
@@ -236,7 +236,8 @@ pub fn main() -> anyhow::Result<()> {
                             .ok_or_else(|| anyhow::anyhow!("--color {c}: one of true, 256, 16, none"))?,
                         None => ColourMode::guess(|name| std::env::var(name).ok()),
                     };
-                    let mut view = MapView::new(TileSource::open(&path)?, &theme, colour, cell_aspect);
+                    let mut view = MapView::new(TileSource::open(&path)?, &theme, colour, cell_aspect.unwrap_or(2.0));
+                    view.aspect_auto = cell_aspect.is_none();
                     view.glyphs = glyphs;
                     view.glyphs_auto = glyphs_auto;
                     view.look = look;
