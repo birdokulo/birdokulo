@@ -1076,12 +1076,62 @@ fn haloed(bg: Rgb, halo: [u8; 4]) -> Rgb {
     blend(bg, [r, g, b, a * HALO])
 }
 
+/// The cells of a name of `n` characters along a line (points in cells), centred on it: a character at each cell
+/// step (the larger of the steps across and down), so it follows the line's curves. Read left to right – from the
+/// end further left, else the other way –, each character in a cell next to the last one's, never further left and,
+/// in the same column, never higher, so the name reads in order and no cell holds two. `None` where the line is too
+/// short (a cell to spare each side), its middle lies outside the tile (`in_tile`; the neighbours carry the same
+/// line) or it turns too sharply for that.
+fn along(points: &[(f64, f64)], n: usize, in_tile: impl Fn((f64, f64)) -> bool) -> Option<Vec<(i64, i64)>> {
+    let step = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0).abs().max((b.1 - a.1).abs());
+    let total: f64 = points.windows(2).map(|w| step(w[0], w[1])).sum();
+    if n == 0 || total < n as f64 + 2.0 {
+        return None;
+    }
+    let try_from = |pts: &[(f64, f64)]| -> Option<Vec<(i64, i64)>> {
+        let point_at = |mut t: f64| {
+            for w in pts.windows(2) {
+                let l = step(w[0], w[1]);
+                if t <= l && l > 0.0 {
+                    let f = t / l;
+                    return (w[0].0 + (w[1].0 - w[0].0) * f, w[0].1 + (w[1].1 - w[0].1) * f);
+                }
+                t -= l;
+            }
+            pts[pts.len() - 1]
+        };
+        let start = (total - n as f64) / 2.0;
+        if !in_tile(point_at(start + n as f64 / 2.0)) {
+            return None;
+        }
+        let at: Vec<(i64, i64)> = (0..n)
+            .map(|k| {
+                let p = point_at(start + k as f64 + 0.5);
+                (p.1.floor() as i64, p.0.floor() as i64)
+            })
+            .collect();
+        let readable = at.windows(2).all(|p| {
+            let (dr, dc) = (p[1].0 - p[0].0, p[1].1 - p[0].1);
+            dr.abs() <= 1 && (0..=1).contains(&dc) && !(dc == 0 && dr <= 0)
+        });
+        readable.then_some(at)
+    };
+    let mut pts = points.to_vec();
+    if pts.last()?.0 < pts.first()?.0 {
+        pts.reverse();
+    }
+    try_from(&pts).or_else(|| {
+        pts.reverse();
+        try_from(&pts)
+    })
+}
+
 /// Below this zoom, places and points keep a free row above and below and two free columns each side.
 const SPARSE_BELOW: f64 = 10.0;
 
 /// Names as text: point labels by class, then rank, with their symbol before them; street names along the longest
 /// segment that holds them, in a row where it runs within ±20° of level, else a character per column (or row), a
-/// step down at each. A name takes its cells and one free cell each side – places and points below zoom 10 a row
+/// step down at each; where no straight segment holds them, along the curve (`along`). A name takes its cells and one free cell each side – places and points below zoom 10 a row
 /// above and below and two cells each side too, so the towns of a country do not crowd –; one that would touch a
 /// placed name is left out. The cells of a name get the theme's halo over their background (`haloed`).
 fn labels(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, grid: &mut [Cell]) {
@@ -1176,7 +1226,18 @@ fn labels(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, grid: &mut [Cel
                     slant_best = Some((steps, at));
                 }
             }
-            if let Some((_, at)) = level_best.or(slant_best) {
+            // No straight segment holds it: along the curve, a character per cell step.
+            let curved = || {
+                if !narrow {
+                    return None;
+                }
+                let points: Vec<(f64, f64)> =
+                    l.points.iter().map(|p| to_cell(id, f64::from(p.0), f64::from(p.1))).collect();
+                let (lo, hi) = (to_cell(id, 0.0, 0.0), to_cell(id, f64::from(EXTENT), f64::from(EXTENT)));
+                let in_tile = |p: (f64, f64)| p.0 >= lo.0 && p.0 < hi.0 && p.1 >= lo.1 && p.1 < hi.1;
+                along(&points, l.name.chars().count(), in_tile)
+            };
+            if let Some(at) = level_best.or(slant_best).map(|b| b.1).or_else(curved) {
                 found.push(Candidate {
                     priority: label_priority(l.class),
                     rank: u32::from(l.rank),
@@ -1355,6 +1416,34 @@ mod tests {
         let off = render(&tile, 64, 32, false);
         let row: String = off[16 * 64..17 * 64].iter().map(|c| c.ch).collect();
         assert!(!row.contains("Erfurt"), "names off: {row:?}");
+    }
+
+    #[test]
+    fn names_follow_curves_where_no_straight_segment_holds_them() {
+        let inside = |_: (f64, f64)| true;
+        // A quarter circle of radius 12 cells, from the left going right and down, in short segments.
+        let arc: Vec<(f64, f64)> = (0..=24)
+            .map(|k| {
+                let a = std::f64::consts::FRAC_PI_2 * f64::from(k) / 24.0;
+                (10.0 + 12.0 * a.sin(), 5.0 + 12.0 - 12.0 * a.cos())
+            })
+            .collect();
+        let at = along(&arc, 9, inside).unwrap();
+        assert_eq!(at.len(), 9);
+        for p in at.windows(2) {
+            let (dr, dc) = (p[1].0 - p[0].0, p[1].1 - p[0].1);
+            assert!(dr.abs() <= 1 && (0..=1).contains(&dc) && (dc, dr) != (0, 0), "{at:?}");
+        }
+        // The same read from the other end: still left to right.
+        let mut back = arc.clone();
+        back.reverse();
+        assert_eq!(along(&back, 9, inside), Some(at));
+        // Too short, or the middle in the neighbour's tile.
+        assert_eq!(along(&arc, 30, inside), None);
+        assert_eq!(along(&arc, 9, |_| false), None);
+        // A hairpin cannot be read in order.
+        let hairpin = [(0.0, 0.0), (10.0, 0.0), (10.0, 1.0), (0.0, 1.0)];
+        assert_eq!(along(&hairpin, 15, inside), None);
     }
 
     #[test]
