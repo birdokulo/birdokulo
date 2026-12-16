@@ -441,16 +441,13 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
         // Not `terminal.clear()`, which asks the terminal for the cursor too; the screen is blank as ratatui assumes.
         execute!(std::io::stdout(), terminal::Clear(terminal::ClearType::All))?;
         if let Some(map) = app.map.as_mut().filter(|m| !app.glyphs.contains(&m.glyphs)) {
-            app.message = format!(
-                "this terminal draws {} two cells wide (or does not answer) – the map uses quadrants; g switches",
-                map.glyphs.name()
-            );
+            app.message = format!("{} drawn two cells wide here – quadrants instead", map.glyphs.name());
             map.glyphs = map::Glyphs::Quadrants;
         }
         if let Some(map) = app.map.as_mut() {
             map.cell_pixels = pixels;
             if map.look == map::Look::Pixels && pixels.is_none() {
-                app.message = "this terminal shows no Kitty images (or not its cell size) – the map uses blocks".into();
+                app.message = "no Kitty images here – blocks instead".into();
                 map.look = map::Look::Blocks;
             }
         }
