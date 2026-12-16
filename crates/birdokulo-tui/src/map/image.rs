@@ -138,11 +138,6 @@ impl Image {
         self.key == Some(key) && self.hide.is_none()
     }
 
-    /// Whether the key has to cover the names and markers too (the protocol draws them anew with each image).
-    pub fn keyed_by_overlay(&self) -> bool {
-        self.protocol.covers_text()
-    }
-
     pub fn set(&mut self, key: Key, area: Rect, size: (usize, usize), pixels: Vec<[u8; 3]>, overlay: Vec<Cell>) {
         self.key = Some(key);
         self.pending = Some(Pending { area, size, pixels, overlay });

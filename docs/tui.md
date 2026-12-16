@@ -178,7 +178,10 @@ longer.
 as many pixels per cell as the terminal has, on the CPU – no GPU, no new dependency (the PNG encoder of
 `birdokulo-map`). Edges are smoothed: areas are drawn at twice the resolution and scaled down (no seams where two
 triangles of an area meet), lines are mixed in by how much of each pixel they cover. A new image is sent only when
-the view changes.
+the view or the names and markers change, and the cells and the image go out as one update (synchronized output,
+DEC mode 2026): text written into a cell can take the image from it, and without it a terminal showed blank cells
+where names had been until the next image was there – black trails while dragging (seen in the maintainer's
+terminal, gone with it, 2026-12-16).
 
 | Protocol | How | Terminals (their documentation, checked 2026-12-16) |
 |---|---|---|

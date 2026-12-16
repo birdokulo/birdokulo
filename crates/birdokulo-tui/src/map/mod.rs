@@ -204,13 +204,12 @@ impl MapView {
         let grid = match (pixels, self.image.as_mut()) {
             (Some(per_cell), Some(image)) => {
                 let overlay = cells::overlay(&refs, theme, &view, options, &markers);
-                // A new image only when the view changed (and, where the image covers the names, they did): sending
-                // one costs more than a frame of cells.
+                // A new image only when the view or the names and markers changed: sending one costs more than a
+                // frame of cells. The names count too, since text written into a cell can take the image from it
+                // (iTerm2 and Sixel always; WezTerm's Kitty images, it seems), and the next image puts it back.
                 let mut key = std::hash::DefaultHasher::new();
                 (self.x.to_bits(), self.y.to_bits(), self.zoom.to_bits(), self.theme, area, per_cell).hash(&mut key);
-                if image.keyed_by_overlay() {
-                    overlay.hash(&mut key);
-                }
+                overlay.hash(&mut key);
                 let key = key.finish();
                 if !image.shows(key) {
                     let (w, h, px) = cells::pixels(&refs, theme, &view, per_cell);

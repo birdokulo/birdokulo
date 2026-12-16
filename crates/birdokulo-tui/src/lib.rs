@@ -474,9 +474,19 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
                     execute!(std::io::stdout(), DisableMouseCapture)?;
                 }
             }
+            // The cells and the image as one update (synchronized output, DEC mode 2026): a terminal that knows it
+            // shows neither half alone – no blank cells where names were before the new image is there; others
+            // ignore it.
+            let images = app.map.as_ref().is_some_and(|m| m.image.is_some());
+            if images {
+                execute!(std::io::stdout(), terminal::BeginSynchronizedUpdate)?;
+            }
             terminal.draw(|frame| draw(frame, &mut app))?;
             if let Some(image) = app.map.as_mut().and_then(|m| m.image.as_mut()) {
                 image.flush(&mut std::io::stdout())?;
+            }
+            if images {
+                execute!(std::io::stdout(), terminal::EndSynchronizedUpdate)?;
             }
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => app.key(key),
