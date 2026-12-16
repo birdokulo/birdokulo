@@ -496,7 +496,15 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
         execute!(std::io::stdout(), terminal::Clear(terminal::ClearType::All))?;
         // Auto: the finest the terminal draws itself, so no font lacks them (which no answer would show).
         if let Some(map) = app.map.as_mut().filter(|m| m.glyphs_auto) {
-            let drawn = map::ask::version().map_or(map::Glyphs::Quadrants, |v| map::Glyphs::drawn_by(&v));
+            let version = if answers { map::ask::version() } else { None };
+            // Alacritty and Windows Terminal do not answer; their environment names them, but not their version.
+            if let Some((name, since)) =
+                version.is_none().then(|| unnamed_terminal(|v| std::env::var(v).ok())).flatten()
+                && app.glyphs.contains(&map::Glyphs::Sextants)
+            {
+                app.message = format!("{name} draws sextants itself from {since} on – g switches to them");
+            }
+            let drawn = version.map_or(map::Glyphs::Quadrants, |v| map::Glyphs::drawn_by(&v));
             map.glyphs = [map::Glyphs::Octants, map::Glyphs::Sextants]
                 .into_iter()
                 .find(|g| *g <= drawn && app.glyphs.contains(g))
@@ -557,6 +565,24 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
     }
     ratatui::restore();
     result
+}
+
+/// A terminal that does not answer XTVERSION, by its environment, and the version from which it draws sextants
+/// itself: Alacritty (`ALACRITTY_WINDOW_ID`, set for its shells on Unix) and Windows Terminal (`WT_SESSION`). Not in
+/// tmux or screen, which a variable of the terminal outside may reach. The version is not in the environment, and an
+/// older one takes sextants from its font, which may draw empty boxes – so this only suggests them.
+fn unnamed_terminal(var: impl Fn(&str) -> Option<String>) -> Option<(&'static str, &'static str)> {
+    let set = |name: &str| var(name).is_some_and(|v| !v.is_empty());
+    if set("TMUX") || set("STY") || var("TERM").is_some_and(|t| t.starts_with("screen") || t.starts_with("tmux")) {
+        return None;
+    }
+    if set("ALACRITTY_WINDOW_ID") {
+        Some(("Alacritty", "0.13.2"))
+    } else if set("WT_SESSION") {
+        Some(("Windows Terminal", "1.25"))
+    } else {
+        None
+    }
 }
 
 /// How many cells wide the terminal draws a character: written at the top left, then the cursor asked for
@@ -635,6 +661,18 @@ mod tests {
         assert_eq!(point("52.5;13.4"), Some((52.5, 13.4)));
         app.key(KeyCode::Esc.into());
         assert!(app.quit);
+    }
+
+    #[test]
+    fn terminals_that_do_not_answer_are_named_by_their_environment() {
+        let env = |pairs: &'static [(&str, &str)]| {
+            move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+        };
+        assert_eq!(unnamed_terminal(env(&[("ALACRITTY_WINDOW_ID", "94")])), Some(("Alacritty", "0.13.2")));
+        assert_eq!(unnamed_terminal(env(&[("WT_SESSION", "0f6c…")])), Some(("Windows Terminal", "1.25")));
+        assert_eq!(unnamed_terminal(env(&[("WT_SESSION", "x"), ("TMUX", "/tmp/tmux-1/default,1,0")])), None);
+        assert_eq!(unnamed_terminal(env(&[("ALACRITTY_WINDOW_ID", "1"), ("TERM", "screen-256color")])), None);
+        assert_eq!(unnamed_terminal(env(&[("TERM", "xterm-256color")])), None);
     }
 
     #[test]
