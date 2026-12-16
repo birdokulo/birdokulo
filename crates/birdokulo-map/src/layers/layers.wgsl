@@ -4,6 +4,12 @@
 // atlas) and raster tiles. Group 0 is the map's (viewport, terrain exaggeration, glyph atlas); group 1 one draw's
 // matrix and parameters; group 3 an image (the symbol atlas or a raster tile). Heights arrive in true metres and
 // are exaggerated here.
+//
+// Depth (since 0.2.6): in 3D a layer is tested against the depth of the ground and the buildings, without writing
+// it. For the test each point is moved towards the camera along its ray (`lifted`) – by a fixed distance, so that
+// buildings near a point (a shop in a house, a pin in a street) do not hide it while hills do, and by 0.3 % of the
+// distance, so that features lying on the ground win against the ground mesh. Points are projected here too, from
+// their position in a tile's units: the host's points need no work per frame on the CPU.
 
 struct Globals {
     viewport: vec2<f32>,
@@ -22,6 +28,9 @@ struct Draw {
     params: vec4<f32>,
     // Raster tiles: tile units / 4096 · xy + zw → texture coordinates.
     uv: vec4<f32>,
+    // x: how far points move towards the camera for the depth test (physical pixels; 0: no test), y: the camera's
+    // distance from the centre of the screen (physical pixels), z, w: the projection's depth factor and near plane.
+    depth: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -35,6 +44,20 @@ fn place(p: vec3<f32>) -> vec4<f32> {
     return draw.matrix * vec4<f32>(p.xy, p.z * globals.params.y, 1.0);
 }
 
+// A clip position with its depth moved towards the camera along the ray through it (x, y and w stay, so the point
+// stays where it is on the screen): eye coordinates from clip space, the distance shortened, the depth of the
+// projection (`Camera::tile_matrix`: f · (w − near) at a depth w) for the shorter one.
+fn lifted(c: vec4<f32>) -> vec4<f32> {
+    if (draw.depth.x <= 0.0) {
+        return c;
+    }
+    let half_view = globals.viewport * 0.5;
+    let e = vec3<f32>(c.x * half_view.x / draw.depth.y, c.y * half_view.y / draw.depth.y, c.w);
+    let dist = max(length(e), 1e-3);
+    let s = max(1.0 - (draw.depth.x + 0.003 * dist) / dist, 0.5);
+    return vec4<f32>(c.x, c.y, draw.depth.z * (c.w - draw.depth.w / s), c.w);
+}
+
 struct ColorOut {
     @builtin(position) position: vec4<f32>,
     @location(0) color: vec4<f32>,
@@ -44,7 +67,7 @@ struct ColorOut {
 @vertex
 fn vs_layer_fill(@location(0) p: vec3<f32>, @location(1) color: vec4<f32>) -> ColorOut {
     var out: ColorOut;
-    out.position = place(p);
+    out.position = lifted(place(p));
     let a = color.a * draw.params.z;
     out.color = vec4<f32>(color.rgb * a, a);
     return out;
@@ -80,6 +103,8 @@ fn vs_layer_segment(@builtin(vertex_index) i: u32, @location(0) a: vec3<f32>, @l
     if (cb.w < near) {
         cb = mix(cb, ca, (near - cb.w) / (ca.w - cb.w));
     }
+    ca = lifted(ca);
+    cb = lifted(cb);
     let half_view = globals.viewport * 0.5;
     let sa = ca.xy / ca.w * half_view;
     let sb = cb.xy / cb.w * half_view;
@@ -107,7 +132,9 @@ fn vs_layer_segment(@builtin(vertex_index) i: u32, @location(0) a: vec3<f32>, @l
     return out;
 }
 
-// Points: one instance per point or cluster, a quad around it in physical pixels.
+// Points: one instance per point or cluster, a quad around its place on the screen in physical pixels. The
+// position is in the draw's tile units (x, y) and true metres; sizes in logical pixels (the draw's pixel ratio
+// makes them physical), a negative width taking the layer's radius at this zoom (`draw.params.x`, physical).
 struct PointOut {
     @builtin(position) position: vec4<f32>,
     // Pixels from the centre.
@@ -121,23 +148,37 @@ struct PointOut {
 };
 
 @vertex
-fn vs_layer_point(@builtin(vertex_index) i: u32, @location(0) pos: vec2<f32>, @location(1) half_size: vec2<f32>,
+fn vs_layer_point(@builtin(vertex_index) i: u32, @location(0) pos: vec3<f32>, @location(1) size: vec2<f32>,
                   @location(2) extra: vec2<f32>, @location(3) uv: vec4<f32>, @location(4) fill: vec4<f32>,
                   @location(5) stroke: vec4<f32>, @location(6) stroke_width: f32) -> PointOut {
     var corners = array<vec2<f32>, 6>(
         vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(-1.0, 1.0),
         vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0));
+    let ratio = draw.params.y;
+    var half_size = size * ratio;
+    if (size.x < 0.0) {
+        half_size = vec2<f32>(draw.params.x);
+    }
     let local = corners[i] * (half_size + vec2<f32>(1.0));
-    // extra.x moves the symbol up by that many pixels (anchor at the bottom).
-    let px = pos + vec2<f32>(0.0, -extra.x) + local;
     var out: PointOut;
-    out.position = vec4<f32>(px.x / globals.viewport.x * 2.0 - 1.0, 1.0 - px.y / globals.viewport.y * 2.0, 0.0, 1.0);
     out.local = local;
     out.half_size = half_size;
-    out.mode = vec2<f32>(extra.y, stroke_width);
+    out.mode = vec2<f32>(extra.y, stroke_width * ratio);
     out.uv = uv;
     out.fill = fill;
     out.stroke = stroke;
+    let c = place(pos);
+    // Behind the camera or too close to it (as `Camera::to_screen_at` on the CPU): not drawn.
+    if (c.w <= draw.depth.y * 0.05) {
+        out.position = vec4<f32>(0.0, 0.0, -2.0, 1.0);
+        return out;
+    }
+    let at = vec2<f32>((c.x / c.w * 0.5 + 0.5) * globals.viewport.x, (0.5 - c.y / c.w * 0.5) * globals.viewport.y);
+    // extra.x moves the symbol up by that many logical pixels (anchor at the bottom).
+    let px = at + vec2<f32>(0.0, -extra.x * ratio) + local;
+    let d = lifted(c);
+    out.position = vec4<f32>(px.x / globals.viewport.x * 2.0 - 1.0, 1.0 - px.y / globals.viewport.y * 2.0,
+                             clamp(d.z / d.w, 0.0, 1.0), 1.0);
     return out;
 }
 
@@ -186,11 +227,13 @@ struct TextOut {
     @location(2) halo: vec4<f32>,
 };
 
+// The depth of a text's point comes from the CPU (`Projector::depth`), 0 where nothing tests it.
 @vertex
 fn vs_layer_text(@location(0) pos: vec2<f32>, @location(1) uv: vec2<f32>, @location(2) color: vec4<f32>,
-                 @location(3) halo: vec4<f32>) -> TextOut {
+                 @location(3) halo: vec4<f32>, @location(4) depth: f32) -> TextOut {
     var out: TextOut;
-    out.position = vec4<f32>(pos.x / globals.viewport.x * 2.0 - 1.0, 1.0 - pos.y / globals.viewport.y * 2.0, 0.0, 1.0);
+    out.position =
+        vec4<f32>(pos.x / globals.viewport.x * 2.0 - 1.0, 1.0 - pos.y / globals.viewport.y * 2.0, depth, 1.0);
     out.uv = uv / globals.atlas_size;
     out.color = color;
     out.halo = halo;
@@ -214,7 +257,7 @@ struct RasterOut {
 @vertex
 fn vs_layer_raster(@location(0) p: vec3<f32>) -> RasterOut {
     var out: RasterOut;
-    out.position = place(p);
+    out.position = lifted(place(p));
     out.uv = p.xy / 4096.0 * draw.uv.xy + draw.uv.zw;
     return out;
 }

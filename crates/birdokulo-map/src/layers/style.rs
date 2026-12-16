@@ -73,6 +73,9 @@ pub struct LayerStyle {
     pub max_zoom: f32,
     /// Drawn over the map's labels (and over everything else) instead of below them.
     pub above_labels: bool,
+    /// In 3D, hidden where hills (and buildings more than [`crate::layers::DEPTH_LIFT_METRES`] in front) stand
+    /// between them and the camera; `false` draws them over everything of their stage, as before 0.2.6.
+    pub depth_test: bool,
     /// Colour of features whose token has no entry in `colors`.
     pub color: [u8; 4],
     /// Token → colour.
@@ -103,6 +106,7 @@ impl Default for LayerStyle {
             min_zoom: 0.0,
             max_zoom: 24.0,
             above_labels: false,
+            depth_test: true,
             color: [0x25, 0x63, 0xeb, 0xff],
             colors: Vec::new(),
             opacity: 1.0,
@@ -248,6 +252,7 @@ impl LayerStyle {
                 "min_zoom" => self.min_zoom = number(v, p, 0.0, 24.0)?,
                 "max_zoom" => self.max_zoom = number(v, p, 0.0, 24.0)?,
                 "above_labels" => self.above_labels = boolean(v, p)?,
+                "depth_test" => self.depth_test = boolean(v, p)?,
                 "color" => self.color = color(v, p)?,
                 "colors" => {
                     let Value::Array(items) = v else { return err(p, "expected an array of colours") };
@@ -348,8 +353,8 @@ impl LayerStyle {
                     return unknown(
                         "",
                         p,
-                        "visible, min_zoom, max_zoom, above_labels, color, colors, opacity, width, radius, stroke, \
-                         stroke_width, selected, symbol, symbols, anchor, symbol_scale, cluster, label",
+                        "visible, min_zoom, max_zoom, above_labels, depth_test, color, colors, opacity, width, radius, \
+                         stroke, stroke_width, selected, symbol, symbols, anchor, symbol_scale, cluster, label",
                     );
                 }
             }

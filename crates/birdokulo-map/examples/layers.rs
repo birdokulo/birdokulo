@@ -2,7 +2,9 @@
 //! Host layers on real tiles, with synthetic data, into a PNG – and how long loading and drawing take:
 //! `cargo run --release -p birdokulo-map --example layers -- <tiles> <lon> <lat> <zoom> <width> <height> <ratio> <out.png>`
 //! (environment: `BIRDOKULO_PITCH`, `BIRDOKULO_BEARING`, `BIRDOKULO_POLYGONS` (25000), `BIRDOKULO_POINTS` (50000),
-//! `BIRDOKULO_CLUSTER` (1: cluster the points), `BIRDOKULO_RASTER` (1: a raster layer of synthetic tiles)).
+//! `BIRDOKULO_CLUSTER` (1: cluster the points), `BIRDOKULO_RASTER` (1: a raster layer of synthetic tiles),
+//! `BIRDOKULO_ADDON=<dir>` (a 3D add-on with terrain and buildings, as in the snapshot example), `BIRDOKULO_DEPTH`
+//! (0: the layers' `depth_test` off)).
 //! The data is random around the centre: polygons (every fifth with a hole), lines, points with tokens and labels.
 
 use std::fs;
@@ -114,6 +116,19 @@ fn main() -> Result<(), String> {
     let loaded_ms = started.elapsed().as_secs_f64() * 1000.0;
     eprintln!("{polygons} polygons, 200 lines, {points} points handed over in {loaded_ms:.1} ms");
 
+    if env("BIRDOKULO_DEPTH", 1.0) <= 0.0 {
+        for layer in [fills, lines, pins] {
+            map.layer_set_style(layer, r#"{"depth_test": false}"#).map_err(|e| e.to_string())?;
+        }
+    }
+    let addon = match std::env::var("BIRDOKULO_ADDON") {
+        Ok(path) => {
+            let path = PathBuf::from(path);
+            let meta = fs::read_to_string(path.join("meta.json")).map_err(|e| format!("{}: {e}", path.display()))?;
+            Some((map.add_addon(&meta)?, path))
+        }
+        Err(_) => None,
+    };
     let raster = (env("BIRDOKULO_RASTER", 0.0) > 0.0).then(|| map.raster_add(0, 18));
     if let Some(r) = raster {
         map.layer_set_style(r, r#"{"opacity": 0.35}"#).map_err(|e| e.to_string())?;
@@ -123,8 +138,15 @@ fn main() -> Result<(), String> {
     loop {
         let wanted = map.requests();
         let rasters = map.raster_requests();
-        if wanted.is_empty() && rasters.is_empty() {
+        let extra = map.addon_requests();
+        if wanted.is_empty() && rasters.is_empty() && extra.is_empty() {
             break;
+        }
+        for (a, id) in extra {
+            match addon.as_ref().filter(|(x, _)| *x == a).and_then(|(_, dir)| fs::read(dir.join(id.path())).ok()) {
+                Some(bytes) => map.addon_loaded(a, id, &bytes).map_err(|e| format!("add-on {id}: {e}"))?,
+                None => map.addon_missing(a, id),
+            }
         }
         for id in wanted {
             match fs::read(dir.join(id.path())) {

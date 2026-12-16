@@ -1783,9 +1783,12 @@ data again. Limits: 65 536 tokens; labels at most 64 characters.
 
 **Drawing.** Features are bucketed by z10 tiles (by the centre of their box) in f32 tile units – no precision loss
 at any zoom –, polygons triangulated with earcutr. Lines and outlines are segments widened on the screen (so their
-width is in pixels at every pitch). Points are discs, rings or symbols, projected on the CPU each frame and drawn as
-quads of a fixed pixel size. Everything is lifted onto the terrain (heights looked up on the CPU per vertex, again
-when terrain tiles arrive). Order, from below:
+width is in pixels at every pitch). Points are discs, rings or symbols drawn as quads of a fixed pixel size; since
+0.2.6 they are bucketed by z10 tiles too, written into buffers of their own (again when the points, their look, the
+symbols or the terrain change) and projected in the vertex shader – a frame does no work per point on the CPU. Only
+clusters (at zoom levels a layer clusters at) and points with labels are still projected on the CPU each frame.
+Everything is lifted onto the terrain (heights looked up on the CPU per vertex, again when terrain tiles arrive).
+Order, from below:
 
 | Stage | Where | What |
 |---|---|---|
@@ -1793,8 +1796,20 @@ when terrain tiles arrive). Order, from below:
 | points | after buildings, before the map's labels | point layers |
 | top | after the map's labels | every layer with `above_labels` |
 
-Within a stage the layers' order applies (`layer_set_order`; later is on top), within a layer the input order.
-Host layers do not test depth: hills do not hide them (OPEN).
+Within a stage the layers' order applies (`layer_set_order`; later is on top), within a layer the input order (points
+drawn from buckets: within each z10 tile; since 0.2.6).
+
+**Depth** (since 0.2.6): in 3D (terrain shown) host layers test the depth of the ground and the buildings without
+writing it, so hills hide what lies behind them. For the test every point of a feature is moved towards the camera
+along its ray – by 60 m (`DEPTH_LIFT_METRES`) plus 0.3 % of its distance –, so that features lying on the ground
+win against the ground mesh, and buildings near a point (the house a shop is in, the houses along a street) do not
+hide it, while hills and buildings farther in front do. A cluster's count is tested at its point's depth; a host
+label is left out where the map's label test (see "Labels", hidden by buildings and hills) finds its point hidden.
+`"depth_test": false` in a layer's style draws it over everything of its stage, as before 0.2.6; in 2D nothing is
+tested. Polygons and lines are not cut to the terrain: a long edge over a hill runs straight and may dip into it –
+features with long edges over hilly ground need more points, or `depth_test` off. Checked on Metal with the
+`layers` example over the Wetterstein (with the 3D add-on for Germany, pitch 80°): points and lines behind the ridges are
+hidden, the others unchanged; WebGPU and WebGL 2 in the browser: OPEN.
 
 **Style** – a JSON object; keys left out keep their value, unknown keys are refused with their path:
 
@@ -1802,6 +1817,7 @@ Host layers do not test depth: hills do not hide them (OPEN).
 |---|---|---|
 | `visible`, `min_zoom`, `max_zoom` | bool, zoom levels | `true`, 0, 24 |
 | `above_labels` | draw over the map's labels | `false` |
+| `depth_test` | in 3D, hidden by hills (and by buildings more than 60 m in front; see "Depth"; since 0.2.6) | `true` |
 | `color`, `colors` | colour; colours by token (`#rgb`, `#rrggbb`, `#rrggbbaa`) | `#2563eb`, none |
 | `opacity` | polygon fill, raster image | 1 |
 | `width`, `radius` | line width, point radius in logical pixels: a number or `[[zoom, px], …]` | 2, 5 |
@@ -1896,7 +1912,17 @@ with 25 000 polygons – every fifth with a hole –, 200 lines, 50 000 points, 
 
 Handing over all of it: 11–12 ms; the first frame (bucketing, triangulation, clusters, upload): 105–146 ms against
 31 ms without host data; a pick 1.7–3 ms (44 or 165 hits). 50 000 points drawn unclustered cost about 8 ms of CPU
-per frame (projection on the CPU) – smooth with clustering, borderline without (OPEN: projection on the GPU). In the
+per frame (projection on the CPU) – smooth with clustering, borderline without. Since 0.2.6 they are projected on the
+GPU (see "Drawing"): the same benchmark on 2026-12-16 (same machine, best of five runs each, old and new build in
+turn on a heavily loaded machine – the absolute numbers are higher than above, compare within a row):
+
+| | CPU before (0.2.5) | CPU after (0.2.6) | Frame before | Frame after |
+|---|---|---|---|---|
+| not clustered, z11.5 | 3.7–5.1 ms | 1.5–1.8 ms | 15–19 ms | 10–16 ms |
+| clustered, z11.5 (still on the CPU) | 0.73–0.81 ms | 0.72–0.75 ms | 5.9–6.9 ms | 6.0–7.6 ms |
+| not clustered, z16.3, pitch 55, bearing 30 | 2.5–2.6 ms | 1.5–1.7 ms | 8.4–11.9 ms | 7.6–8.3 ms |
+
+The GPU part did not grow measurably (its numbers vary by a factor of two between runs here). In the
 browser pane (WebGPU and WebGL 2) the Solid example with 5 000 points and 300 polygons ran and picked (0.3–0.9 ms).
 
 ## Measurements

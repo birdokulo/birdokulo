@@ -138,6 +138,8 @@ pub struct HostBox {
     pub over: bool,
     pub options: [[f32; 4]; 2],
     pub placed: Option<usize>,
+    /// Its point in the world, where hills and buildings may hide it (as the map's labels: left out then).
+    pub world: Option<(f64, f64)>,
 }
 
 /// Places the labels of the drawn tiles and the marker in the theme's looks; returns the quads, the number of
@@ -226,6 +228,12 @@ impl Placer<'_> {
     /// A host label at the first of its places that is on the screen and free.
     fn host(&mut self, b: &mut HostBox) {
         let (w, h) = (self.camera.width as f32, self.camera.height as f32);
+        if let (Some(s), Some((x, y))) = (self.surface, b.world)
+            && s.hidden(self.camera, x, y)
+        {
+            b.placed = None;
+            return;
+        }
         b.placed = b
             .options
             .iter()

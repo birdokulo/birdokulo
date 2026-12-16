@@ -28,6 +28,8 @@ export interface LayerStyle {
   max_zoom?: number;
   /** Drawn over the map's labels instead of below them. */
   above_labels?: boolean;
+  /** In 3D, hidden where hills stand between them and the camera (default `true`; since 0.2.6). */
+  depth_test?: boolean;
   /** Colour of features whose token has no entry in `colors`. */
   color?: LayerColor;
   /** Token → colour. */
