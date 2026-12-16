@@ -15,8 +15,11 @@ categories = ["science::geo", "command-line-interface"]
 [dependencies]
 birdokulo-service.workspace = true
 birdokulo-core.workspace = true
+birdokulo-map.workspace = true
+birdokulo-map-format.workspace = true
 ratatui.workspace = true
 thiserror.workspace = true
+unicode-width = "=0.2.2"
 
 [lints]
 workspace = true

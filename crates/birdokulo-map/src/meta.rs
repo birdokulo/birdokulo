@@ -5,6 +5,7 @@
 
 use birdokulo_map_format::Source;
 
+#[cfg(feature = "gpu")]
 use crate::Map;
 use crate::json::{self, Value};
 
@@ -100,6 +101,7 @@ impl TileSetMeta {
     }
 }
 
+#[cfg(feature = "gpu")]
 impl Map {
     /// Reads the tile set's `meta.json`: limits tile requests to its bounds and keeps its date and sources
     /// ([`Map::meta`]). An invalid file changes nothing; the error says why.

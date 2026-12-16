@@ -112,10 +112,22 @@ enum Command {
         #[command(flatten)]
         data: Data,
     },
-    /// The terminal interface.
+    /// The terminal interface; with `--map`, a map beside the results (docs/tui.md).
     Tui {
         #[command(flatten)]
         data: Data,
+        /// Tiles for a map beside the results: an archive (.bmap) or a tile directory (z/x/y.bmt, meta.json).
+        #[arg(long)]
+        map: Option<PathBuf>,
+        /// The map's theme: cigno, korvo or amtlich (t switches).
+        #[arg(long, default_value = "cigno")]
+        theme: String,
+        /// Colours: true, 256, 16 or none (default: guessed from NO_COLOR, COLORTERM and TERM).
+        #[arg(long)]
+        color: Option<String>,
+        /// How much higher a terminal cell is than wide.
+        #[arg(long, default_value_t = 2.0)]
+        cell_aspect: f64,
     },
     /// The API and the web app. It listens on this device only unless told otherwise; to serve others, put a
     /// reverse proxy with TLS in front (docs/operation.md).
@@ -188,7 +200,21 @@ pub fn main() -> anyhow::Result<()> {
             eprintln!("birdokulo: {} results in {:.1?}", hits.len(), started.elapsed());
             println!("{}", serde_json::to_string_pretty(&hits)?);
         }
-        Command::Tui { data } => birdokulo_tui::run(&data.load()?)?,
+        Command::Tui { data, map, theme, color, cell_aspect } => {
+            use birdokulo_tui::map::{ColourMode, MapView, TileSource};
+            let map = match map {
+                Some(path) => {
+                    let colour = match color.as_deref() {
+                        Some(c) => ColourMode::parse(c)
+                            .ok_or_else(|| anyhow::anyhow!("--color {c}: one of true, 256, 16, none"))?,
+                        None => ColourMode::guess(|name| std::env::var(name).ok()),
+                    };
+                    Some(MapView::new(TileSource::open(&path)?, &theme, colour, cell_aspect))
+                }
+                None => None,
+            };
+            birdokulo_tui::run(&data.load()?, map)?;
+        }
         Command::Serve { port, listen, no_web, threads, data } => {
             let workspace = data.load()?;
             let address = listen.unwrap_or_else(|| std::net::SocketAddr::from(([127, 0, 0, 1], port)));

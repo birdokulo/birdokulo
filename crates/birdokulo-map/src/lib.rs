@@ -6,47 +6,72 @@
 //! ([`Map::tile_loaded`], [`Map::tile_missing`]). Input arrives as pan and zoom calls; [`Map::render`] draws into
 //! any texture view of the format the map was created with.
 
+#[cfg(feature = "gpu")]
 pub mod addons;
+#[cfg(feature = "gpu")]
 mod edges;
+#[cfg(feature = "gpu")]
 mod error;
+#[cfg(feature = "gpu")]
 mod gpu;
 mod json;
+#[cfg(feature = "gpu")]
 pub mod labels;
+#[cfg(feature = "gpu")]
 pub mod layers;
 pub mod meta;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub mod offscreen;
 pub mod style;
 pub mod text;
 pub mod theme;
 // 0.2.1: embedding and platform features.
+#[cfg(feature = "gpu")]
 mod capture;
+#[cfg(feature = "gpu")]
 pub mod context;
+#[cfg(feature = "gpu")]
 mod dash;
+#[cfg(feature = "gpu")]
 pub mod memory;
+#[cfg(feature = "gpu")]
 pub mod motion;
+#[cfg(feature = "gpu")]
 mod occlusion;
 pub mod png;
 
+#[cfg(feature = "gpu")]
 use std::collections::HashMap;
 
 pub use birdokulo_map_format as format;
+#[cfg(feature = "gpu")]
 use birdokulo_map_format::{EXTENT, Source, TileId, TileView, lon_lat_to_world, world_to_lon_lat};
+#[cfg(feature = "gpu")]
 pub use capture::Capture;
+#[cfg(feature = "gpu")]
 pub use context::MapContext;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub use context::block_on;
+#[cfg(feature = "gpu")]
 pub use error::{MapError, request_device, required_limits};
+#[cfg(feature = "gpu")]
 pub use gpu::SAMPLE_COUNT;
+#[cfg(feature = "gpu")]
 use gpu::{Draw, Gpu, GpuTile};
+#[cfg(feature = "gpu")]
 pub use labels::{LABELS_ALL, LABELS_HOUSE_NUMBERS, LABELS_PLACES, LABELS_POIS, LABELS_ROADS, LABELS_WATER};
+#[cfg(feature = "gpu")]
 pub use layers::{Anchor, Hit, HitKind, LayerError, LayerKind, LayerStyle, Shape};
+#[cfg(feature = "gpu")]
 pub use memory::{Limits, MemoryReport};
 pub use meta::TileSetMeta;
+#[cfg(feature = "gpu")]
 pub use motion::CameraTarget;
+#[cfg(feature = "gpu")]
 use text::Atlas;
 pub use text::TextVertex;
 pub use theme::{Library, StyleError, Theme};
+#[cfg(feature = "gpu")]
 pub use wgpu;
 
 /// Attribution the data needs; hosts show it on the map.
@@ -58,16 +83,20 @@ pub const DEFAULT_ZOOM_RANGE: (f64, f64) = (2.0, 19.0);
 /// The widest zoom range a host may set. Above z19 the engine is not measured (OPEN): tiles are overzoomed from z14,
 /// the camera's matrices are computed in `f64` relative to the centre.
 pub const ZOOM_LIMITS: (f64, f64) = (0.0, 22.0);
+#[cfg(feature = "gpu")]
 /// Tiles fetched at the same time.
 const MAX_IN_FLIGHT: usize = 12;
+#[cfg(feature = "gpu")]
 const MAX_LABELS: usize = 600;
 
 /// Vertical field of view: the camera is 1.5 viewport heights above the centre (as in other web maps).
 const FOV_Y: f64 = 0.643_501_108_793_284_4; // 2 · atan(1/3)
 /// The highest pitch: above it, the horizon would come into view.
 pub const MAX_PITCH: f64 = 60.0;
+#[cfg(feature = "gpu")]
 /// Buildings grow from nothing between these zoom levels.
 const BUILDINGS_FROM: f64 = 14.8;
+#[cfg(feature = "gpu")]
 const BUILDINGS_FULL: f64 = 15.3;
 
 /// Where the map looks: centre in world coordinates (`0..1`), zoom, pitch (degrees from straight down) and bearing
@@ -152,6 +181,7 @@ impl Camera {
         Some((self.x + x / s, self.y + y / s))
     }
 
+    #[cfg(feature = "gpu")]
     /// The camera's position over the ground (world coordinates) and its height (world units).
     fn position(&self) -> (f64, f64, f64) {
         let (sb, cb, sp, cp) = self.angles();
@@ -160,6 +190,7 @@ impl Camera {
         (self.x - sb * d * sp / s, self.y + cb * d * sp / s, d * cp / s)
     }
 
+    #[cfg(feature = "gpu")]
     /// Matrix (column-major) from a tile's units – x, y in `0..EXTENT` and height in metres – to clip space.
     fn tile_matrix(&self, id: TileId) -> [f32; 16] {
         let n = (1u64 << id.z) as f64;
@@ -193,15 +224,20 @@ impl Camera {
     }
 }
 
+#[cfg(feature = "gpu")]
 /// The direction towards the light (x east, y south, z up), as `LIGHT` in the shader.
 const LIGHT: [f64; 3] = [-0.42, -0.56, 0.71];
+#[cfg(feature = "gpu")]
 /// Shadows are cast within this many metres of the middle of the visible ground (and fade out towards it); the
 /// shadow map covers that disc, so its texels grow with it.
 const SHADOW_MAX_METRES: f64 = 1500.0;
+#[cfg(feature = "gpu")]
 const SHADOW_MIN_METRES: f64 = 150.0;
+#[cfg(feature = "gpu")]
 /// Room for the shadows of tall buildings beyond the disc, and their heights, in metres.
 const SHADOW_MARGIN_METRES: f64 = 400.0;
 
+#[cfg(feature = "gpu")]
 /// The box the shadow map covers, in ground pixels around the centre of the screen (x east, y south, z up):
 /// its middle, half its width and half its depth along the light.
 #[derive(Clone, Copy, Debug, Default)]
@@ -214,6 +250,7 @@ pub(crate) struct LightFrame {
     forward: [f64; 3],
 }
 
+#[cfg(feature = "gpu")]
 impl Camera {
     /// The shadow box for this view: around the visible ground (corners of the screen, those above the horizon
     /// taken at the largest distance), at most `SHADOW_MAX_METRES` from the centre of the screen.
@@ -289,6 +326,7 @@ impl Camera {
 /// Earth's circumference at the equator in metres (Web Mercator sphere).
 const EARTH_CIRCUMFERENCE: f64 = 40_075_016.686;
 
+#[cfg(feature = "gpu")]
 /// Whether a convex polygon and an axis-aligned rectangle overlap (separating axes).
 fn overlaps(poly: &[(f64, f64)], r: [f64; 4]) -> bool {
     let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
@@ -311,12 +349,14 @@ fn overlaps(poly: &[(f64, f64)], r: [f64; 4]) -> bool {
     true
 }
 
+#[cfg(feature = "gpu")]
 enum Slot {
     Requested,
     Empty,
     Ready(Box<GpuTile>),
 }
 
+#[cfg(feature = "gpu")]
 /// What the last frame took.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameStats {
@@ -332,6 +372,7 @@ pub struct FrameStats {
     pub labels: u32,
 }
 
+#[cfg(feature = "gpu")]
 /// The map.
 pub struct Map {
     gpu: Gpu,
@@ -387,12 +428,14 @@ pub struct Map {
     addons: addons::Addons,
 }
 
+#[cfg(feature = "gpu")]
 impl std::fmt::Debug for Map {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Map").field("camera", &self.camera).field("tiles", &self.tiles.len()).finish()
     }
 }
 
+#[cfg(feature = "gpu")]
 /// Monotonic milliseconds (0 on the web, where hosts measure with `performance.now()` themselves).
 fn now_ms() -> f64 {
     #[cfg(not(target_arch = "wasm32"))]
@@ -408,6 +451,7 @@ fn now_ms() -> f64 {
     }
 }
 
+#[cfg(feature = "gpu")]
 impl Map {
     /// A map drawing into textures of `format` (use a non-sRGB format: the style's colours are sRGB values).
     /// `width`/`height` in physical pixels; `max_zoom` is the highest zoom level the tiles have.
@@ -1181,7 +1225,7 @@ impl Map {
 }
 
 /// The camera, the view and the theme on a real map; skipped where the machine has no GPU adapter.
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(all(test, feature = "gpu", not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 

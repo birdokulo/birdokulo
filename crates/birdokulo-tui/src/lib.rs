@@ -4,6 +4,11 @@
 //! those near the selected result. Keyboard and mouse – a click on a result selects it, on an action does what its key
 //! does, the wheel moves like the arrow keys. It works through the
 //! workspace of `birdokulo-service` only, like every other interface.
+//!
+//! With a tile set (`--map`) a map sits beside the results (`docs/tui.md`): drawn from the tiles into character
+//! cells, results marked on it; Tab moves the focus to it, a click on it searches backwards from that point.
+
+pub mod map;
 
 use ratatui::{
     Frame,
@@ -31,8 +36,20 @@ pub enum TuiError {
     Terminal(#[from] std::io::Error),
 }
 
-/// The actions at the bottom: what they do and their key – clickable as well.
-const ACTIONS: [(&str, &str); 3] = [("F2", "mouse"), ("F3", "nearby"), ("Esc", "quit")];
+/// The actions at the bottom: what they do and their key – clickable as well. F4 only with a map.
+const ACTIONS: [(&str, &str); 4] = [("F2", "mouse"), ("F3", "nearby"), ("F4", "map"), ("Esc", "quit")];
+
+/// Below this many columns the map is hidden (`docs/tui.md`, "Interaction").
+pub const MAP_MIN_WIDTH: u16 = 100;
+/// The zoom a selected result is shown at, at least.
+const RESULT_ZOOM: f64 = 16.0;
+
+/// Where the keys go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Focus {
+    Search,
+    Map,
+}
 
 /// How many results to show.
 const LIMIT: usize = 20;
@@ -51,6 +68,13 @@ pub struct App<'a> {
     pub quit: bool,
     list: Rect,
     actions: Vec<(Rect, KeyCode)>,
+    /// The map, if there is a tile set.
+    pub map: Option<map::MapView>,
+    /// Whether the map is shown (F4, `m`).
+    pub map_shown: bool,
+    pub focus: Focus,
+    /// Where a drag on the map started (and moved to so far), and whether it moved.
+    drag: Option<(u16, u16, bool)>,
 }
 
 impl<'a> App<'a> {
@@ -67,7 +91,35 @@ impl<'a> App<'a> {
             quit: false,
             list: Rect::default(),
             actions: Vec::new(),
+            map: None,
+            map_shown: true,
+            focus: Focus::Search,
+            drag: None,
         }
+    }
+
+    /// The interface with a map beside the results.
+    pub fn with_map(mut self, map: map::MapView) -> Self {
+        self.map = Some(map);
+        self
+    }
+
+    /// Whether the map takes keys and the mouse now: there, shown and drawn.
+    fn map_active(&self) -> bool {
+        self.map_shown && self.map.as_ref().is_some_and(|m| m.area.width > 0)
+    }
+
+    /// Centres the map on the selected result.
+    fn follow(&mut self) {
+        if let (Some(map), Some(hit)) = (self.map.as_mut(), self.selected.and_then(|at| self.hits.get(at))) {
+            map.centre_on(hit.lat, hit.lon, RESULT_ZOOM);
+        }
+    }
+
+    /// Searches backwards from a point.
+    fn search_point(&mut self, lat: f64, lon: f64) {
+        self.query = format!("{lat:.6}, {lon:.6}");
+        self.search();
     }
 
     fn search(&mut self) {
@@ -83,6 +135,7 @@ impl<'a> App<'a> {
                 }
             }
             self.selected = (!self.hits.is_empty()).then_some(0);
+            self.follow();
             return;
         }
         match self.workspace.find(
@@ -99,23 +152,41 @@ impl<'a> App<'a> {
             }
         }
         self.selected = (!self.hits.is_empty()).then_some(0);
+        self.follow();
     }
 
     /// Handles a key.
     pub fn key(&mut self, key: KeyEvent) {
         let count = self.hits.len();
+        if self.focus == Focus::Map && self.map_active() && self.map_key(key) {
+            return;
+        }
         match key.code {
             KeyCode::Esc => self.quit = true,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => self.quit = true,
             KeyCode::F(2) => self.mouse = !self.mouse,
-            KeyCode::F(3) => {
-                if let Some(hit) = self.selected.and_then(|at| self.hits.get(at)) {
-                    self.query = format!("{:.6}, {:.6}", hit.lat, hit.lon);
-                    self.search();
+            KeyCode::F(4) if self.map.is_some() => {
+                self.map_shown = !self.map_shown;
+                if !self.map_shown {
+                    self.focus = Focus::Search;
                 }
             }
-            KeyCode::Down if count > 0 => self.selected = Some(self.selected.map_or(0, |s| (s + 1).min(count - 1))),
-            KeyCode::Up if count > 0 => self.selected = Some(self.selected.map_or(0, |s| s.saturating_sub(1))),
+            KeyCode::Tab | KeyCode::BackTab if self.map_active() => {
+                self.focus = if self.focus == Focus::Search { Focus::Map } else { Focus::Search };
+            }
+            KeyCode::F(3) => {
+                if let Some((lat, lon)) = self.selected.and_then(|at| self.hits.get(at)).map(|h| (h.lat, h.lon)) {
+                    self.search_point(lat, lon);
+                }
+            }
+            KeyCode::Down if count > 0 => {
+                self.selected = Some(self.selected.map_or(0, |s| (s + 1).min(count - 1)));
+                self.follow();
+            }
+            KeyCode::Up if count > 0 => {
+                self.selected = Some(self.selected.map_or(0, |s| s.saturating_sub(1)));
+                self.follow();
+            }
             KeyCode::Backspace => {
                 self.query.pop();
                 self.search();
@@ -128,8 +199,61 @@ impl<'a> App<'a> {
         }
     }
 
+    /// A key for the focused map; false if the map does not take it (Esc, F-keys, Tab go on as usual).
+    fn map_key(&mut self, key: KeyEvent) -> bool {
+        let Some(map) = self.map.as_mut() else { return false };
+        match key.code {
+            KeyCode::Left | KeyCode::Char('h') => map.pan(-0.25, 0.0),
+            KeyCode::Right | KeyCode::Char('l') => map.pan(0.25, 0.0),
+            KeyCode::Up | KeyCode::Char('k') => map.pan(0.0, -0.25),
+            KeyCode::Down | KeyCode::Char('j') => map.pan(0.0, 0.25),
+            KeyCode::Char('+' | '=') => map.zoom_by(map::ZOOM_STEP, None),
+            KeyCode::Char('-') => map.zoom_by(-map::ZOOM_STEP, None),
+            KeyCode::Char('t') => map.next_theme(),
+            KeyCode::Char('n') => map.names = !map.names,
+            KeyCode::Char('m') => {
+                self.map_shown = false;
+                self.focus = Focus::Search;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The mouse on the map: the wheel zooms around the pointer, a drag moves the map, a click searches backwards
+    /// from that point. False if the event is not the map's.
+    fn map_mouse(&mut self, event: MouseEvent) -> bool {
+        let at = (event.column, event.row);
+        let Some(map) = self.map.as_mut().filter(|_| self.map_shown) else { return false };
+        let on_map = map.point_at(at).is_some();
+        match event.kind {
+            MouseEventKind::ScrollUp if on_map => map.zoom_by(map::ZOOM_STEP, Some(at)),
+            MouseEventKind::ScrollDown if on_map => map.zoom_by(-map::ZOOM_STEP, Some(at)),
+            MouseEventKind::Down(MouseButton::Left) if on_map => {
+                self.drag = Some((event.column, event.row, false));
+                self.focus = Focus::Map;
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let Some((x, y, _)) = self.drag else { return false };
+                map.drag(i32::from(event.column) - i32::from(x), i32::from(event.row) - i32::from(y));
+                self.drag = Some((event.column, event.row, true));
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                let Some((_, _, moved)) = self.drag.take() else { return false };
+                if !moved && let Some((lat, lon)) = map.point_at(at) {
+                    self.search_point(lat, lon);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// Handles the mouse.
     pub fn mouse(&mut self, event: MouseEvent) {
+        if self.map_mouse(event) {
+            return;
+        }
         let at = Position::new(event.column, event.row);
         match event.kind {
             MouseEventKind::ScrollDown => self.key(KeyCode::Down.into()),
@@ -141,6 +265,7 @@ impl<'a> App<'a> {
                     let row = usize::from(at.y - self.list.y).checked_sub(1);
                     if let Some(row) = row.filter(|row| *row < self.hits.len()) {
                         self.selected = Some(row);
+                        self.follow();
                     }
                 }
             }
@@ -184,11 +309,23 @@ fn quality_name(hit: &Hit) -> &'static str {
 
 /// Draws the interface and remembers where the clickable parts are.
 pub fn draw(frame: &mut Frame, app: &mut App) {
-    let [input, list, detail, bar] =
-        Layout::vertical([Constraint::Length(3), Constraint::Min(3), Constraint::Length(3), Constraint::Length(1)])
-            .areas(frame.area());
+    let [main, bar] = Layout::vertical([Constraint::Min(7), Constraint::Length(1)]).areas(frame.area());
+    let wide = main.width >= MAP_MIN_WIDTH;
+    let (search, map_area) = if app.map.is_some() && app.map_shown && wide {
+        let [left, right] = Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)]).areas(main);
+        (left, Some(right))
+    } else {
+        (main, None)
+    };
+    let [input, list, detail] =
+        Layout::vertical([Constraint::Length(3), Constraint::Min(3), Constraint::Length(3)]).areas(search);
+    let focus = app.focus;
+    let focused = |f: Focus| {
+        if focus == f && map_area.is_some() { Style::default().add_modifier(Modifier::BOLD) } else { Style::default() }
+    };
     frame.render_widget(
-        Paragraph::new(format!("{}▏", app.query)).block(Block::bordered().title(" birdokulo – address ")),
+        Paragraph::new(format!("{}▏", app.query))
+            .block(Block::bordered().title(" birdokulo – address ").border_style(focused(Focus::Search))),
         input,
     );
     let rows: Vec<ListItem> = app.hits.iter().map(|hit| ListItem::new(row(hit))).collect();
@@ -217,16 +354,42 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         _ => text,
     };
     frame.render_widget(Paragraph::new(text).block(Block::bordered()), detail);
+    match (map_area, app.map.as_mut()) {
+        (Some(area), Some(map)) => {
+            let [map_box, status] = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(area);
+            let title = format!(" map – {} ", map.theme().id());
+            let block = Block::bordered().title(title).border_style(focused(Focus::Map));
+            let inner = block.inner(map_box);
+            frame.render_widget(block, map_box);
+            let markers: Vec<(f64, f64, bool)> =
+                app.hits.iter().enumerate().map(|(i, h)| (h.lat, h.lon, Some(i) == app.selected)).collect();
+            map.render(inner, frame.buffer_mut(), &markers);
+            let (lat, lon) = map.centre();
+            let line = format!(" z {:.1} · {lat:.4}, {lon:.4} · {}", map.zoom(), map.attribution());
+            frame.render_widget(Paragraph::new(line), status);
+        }
+        (_, Some(map)) => {
+            map.area = Rect::default();
+            if app.focus == Focus::Map {
+                app.focus = Focus::Search;
+            }
+        }
+        _ => {}
+    }
     app.actions.clear();
     let mut spans = Vec::new();
     let mut x = bar.x;
     for (key, label) in ACTIONS {
+        if key == "F4" && app.map.is_none() {
+            continue;
+        }
         let label = if key == "F2" && !app.mouse { "mouse off" } else { label };
         let text = format!(" {key} {label} ");
         let width = text.chars().count() as u16;
         let code = match key {
             "F2" => KeyCode::F(2),
             "F3" => KeyCode::F(3),
+            "F4" => KeyCode::F(4),
             _ => KeyCode::Esc,
         };
         app.actions.push((Rect::new(x, bar.y, width, 1), code));
@@ -237,9 +400,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     frame.render_widget(Line::from(spans), bar);
 }
 
-/// Runs the terminal interface on a workspace until it is left.
-pub fn run(workspace: &Workspace) -> Result<(), TuiError> {
+/// Runs the terminal interface on a workspace until it is left; with a map beside the results if one is given.
+pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiError> {
     let mut app = App::new(workspace);
+    if let Some(map) = map {
+        app = app.with_map(map);
+    }
     let mut terminal = ratatui::try_init()?;
     let mut mouse = false;
     let result = (|| -> Result<(), TuiError> {
@@ -314,5 +480,52 @@ mod tests {
         assert_eq!(point("52.5;13.4"), Some((52.5, 13.4)));
         app.key(KeyCode::Esc.into());
         assert!(app.quit);
+    }
+
+    #[test]
+    fn the_map_beside_the_results_takes_focus_zoom_and_clicks() {
+        let workspace =
+            Workspace::load(&[concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/musterstadt.csv")]).unwrap();
+        let dir = std::env::temp_dir().join(format!("birdokulo-tui-app-{}", std::process::id()));
+        let id = birdokulo_map_format::TileId::new(0, 0, 0);
+        std::fs::create_dir_all(dir.join("0/0")).unwrap();
+        std::fs::write(dir.join(id.path()), birdokulo_map_format::Tile::default().encode(id)).unwrap();
+        let source = map::TileSource::open(&dir).unwrap();
+        let mut app = App::new(&workspace).with_map(map::MapView::new(source, "cigno", map::ColourMode::True, 2.0));
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        for c in "Bismarckstraße 27".chars() {
+            app.key(KeyCode::Char(c).into());
+        }
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let screen: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(screen.contains("map – cigno"), "the map is drawn beside the results");
+        assert!(screen.contains("OpenStreetMap"), "with its attribution");
+        let map_zoom = app.map.as_ref().unwrap().zoom();
+        assert!(map_zoom >= 16.0, "centred on the selected result: zoom {map_zoom}");
+        // Tab: keys go to the map; `-` zooms out, letters do not reach the search.
+        app.key(KeyCode::Tab.into());
+        assert_eq!(app.focus, Focus::Map);
+        app.key(KeyCode::Char('-').into());
+        assert_eq!(app.map.as_ref().unwrap().zoom(), map_zoom - 0.5);
+        app.key(KeyCode::Char('t').into());
+        assert_eq!(app.query, "Bismarckstraße 27");
+        // A click on the map without moving: the addresses near that point.
+        let area = app.map.as_ref().unwrap().area;
+        let at = (area.x + area.width / 2, area.y + area.height / 2);
+        let mouse = |kind| MouseEvent { kind, column: at.0, row: at.1, modifiers: KeyModifiers::NONE };
+        app.mouse(mouse(MouseEventKind::Down(MouseButton::Left)));
+        app.mouse(mouse(MouseEventKind::Up(MouseButton::Left)));
+        assert!(app.query.contains(", "), "{}", app.query);
+        assert!(app.hits.iter().all(|h| h.distance.is_some()) && !app.hits.is_empty(), "{}", app.message);
+        // F4 hides the map; too narrow a terminal does too.
+        app.key(KeyCode::F(4).into());
+        assert!(!app.map_shown);
+        assert_eq!(app.focus, Focus::Search);
+        app.key(KeyCode::F(4).into());
+        let mut narrow = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        narrow.draw(|frame| draw(frame, &mut app)).unwrap();
+        let screen: String = narrow.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(!screen.contains("map –"), "no map below {MAP_MIN_WIDTH} columns");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

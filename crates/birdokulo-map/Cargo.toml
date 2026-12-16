@@ -14,13 +14,20 @@ categories = ["science::geo", "rendering", "graphics"]
 
 [dependencies]
 birdokulo-map-format.workspace = true
-earcutr = "=0.5.0"
+earcutr = { version = "=0.5.0", optional = true }
 fontdue = "=0.9.5"
 miniz_oxide = "=0.9.1"
-wgpu = "=30.0.2"
+wgpu = { version = "=30.0.2", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-pollster = "=1.0.1"
+pollster = { version = "=1.0.1", optional = true }
+
+[features]
+# The renderer: `Map`, its device and everything that draws (wgpu). Without it the crate keeps what needs no GPU –
+# themes and styles, the camera's arithmetic, text and PNG – for hosts that draw on their own, such as the terminal
+# interface (`docs/tui.md`).
+default = ["gpu"]
+gpu = ["dep:wgpu", "dep:earcutr", "dep:pollster"]
 
 [lints]
 workspace = true
@@ -28,3 +35,11 @@ workspace = true
 [dev-dependencies]
 naga = { version = "=30.0.2", features = ["wgsl-in"] }
 png = "=0.18.1"
+
+[[example]]
+name = "layers"
+required-features = ["gpu"]
+
+[[example]]
+name = "snapshot"
+required-features = ["gpu"]

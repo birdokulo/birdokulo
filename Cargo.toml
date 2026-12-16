@@ -16,7 +16,8 @@ homepage = "https://birdokulo.dev/"
 birdokulo-http = { path = "crates/birdokulo-http", version = "0.2.4" }
 birdokulo-service = { path = "crates/birdokulo-service", version = "0.2.4" }
 birdokulo-core = { path = "crates/birdokulo-core", version = "0.2.4" }
-birdokulo-map = { path = "crates/birdokulo-map", version = "0.2.4" }
+# Without the renderer by default (feature `gpu`): the crates that draw on the GPU ask for it.
+birdokulo-map = { path = "crates/birdokulo-map", version = "0.2.4", default-features = false }
 birdokulo-map-format = { path = "crates/birdokulo-map-format", version = "0.2.4" }
 birdokulo-sources = { path = "crates/birdokulo-sources", version = "0.2.4" }
 birdokulo-store = { path = "crates/birdokulo-store", version = "0.2.4" }

@@ -12,6 +12,7 @@ use std::fmt;
 
 use birdokulo_map_format::{Class, Icon};
 
+#[cfg(feature = "gpu")]
 use crate::Map;
 use crate::json::{self, Value};
 use crate::style::{self, IconLook, LabelLook, SLOTS};
@@ -988,6 +989,7 @@ fn to_u8(c: [f32; 4]) -> [u8; 4] {
     c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
+#[cfg(feature = "gpu")]
 impl Map {
     /// Switches to another theme; the next frame draws with it (no tiles are fetched again).
     pub fn set_theme(&mut self, theme: Theme) {

@@ -224,6 +224,13 @@ The engine does **no I/O** and owns no event loop. The host asks `requests()` fo
 `render()` when `needs_redraw()` says so. That keeps the core the same on every platform: fetching, threads and
 caching over HTTP belong to the host.
 
+**Feature `gpu` (on by default; after 0.2.4).** The renderer – `Map`, its device, the pipelines, layers and label
+placement – needs wgpu; themes and styles (`Theme`, `Library`, `style`), the camera's arithmetic (`Camera`), text
+and PNG do not. Built with `default-features = false`, `birdokulo-map` leaves wgpu out and keeps those, for hosts
+that draw on their own: the terminal interface ([TUI](tui.md)) reads the same themes as the GPU map. CI builds and
+tests both. A next step (**OPEN**) moves the camera's state, the tile cache and label placement out of `Map` into a
+part without wgpu, so that the terminal shares them too.
+
 **Packages (decided 2026-12-11, split 2026-12-12):** the Flutter package `birdokulo_sdk` (`packages/flutter`) and the
 TypeScript SDK `@birdokulo/sdk` (`packages/ts`) are thin wrappers of the Rust core (`crates/birdokulo-map-ffi`,
 `crates/birdokulo-map-wasm`): every feature is built in Rust and exposed 1:1, the wrappers add only platform glue

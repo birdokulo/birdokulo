@@ -323,9 +323,12 @@ name = "birdokulo-tui"
 version = "0.2.4"
 dependencies = [
  "birdokulo-core",
+ "birdokulo-map",
+ "birdokulo-map-format",
  "birdokulo-service",
  "ratatui",
  "thiserror 2.0.21",
+ "unicode-width",
 ]
 
 [[package]]

@@ -5,11 +5,11 @@ nav_order: 6.5
 
 # The terminal interface and its map
 
-**Status: planned, not implemented** (specification draft, 2026-12-14). Today `birdokulo tui` searches as you type,
-shows the addresses near a point and near a result, with keyboard and mouse – but no map. This page specifies the
-map it is to get: drawn from birdokulo's own tiles straight into the terminal's character cells, on the CPU, so it
-works in any terminal and over SSH on a server without a GPU. Nothing here is built yet; where a choice is still
-open it says **OPEN**.
+**Status: first version built** (specified 2026-12-14, built 2026-12-16, not yet released). `birdokulo tui` searches
+as you type and shows the addresses near a point and near a result; with `--map` a map sits beside the results,
+drawn from birdokulo's own tiles straight into the terminal's character cells, on the CPU, so it works in any
+terminal and over SSH on a server without a GPU. Where a choice is still open it says **OPEN**; "Later" lists what
+is not built.
 
 The idea comes from [drawland](https://github.com/piLeoni/drawland) (MIT), whose `drawland term` draws maps from
 OpenStreetMap in Braille dots, block characters and text cells. birdokulo takes the idea, not the code: its map
@@ -40,10 +40,11 @@ something else need it.
 `birdokulo-tui` keeps going through `birdokulo-service` for every search. Tiles are not addresses: reading them is
 the TUI's own business, through `birdokulo-map-format` (`TileView`, `Tile::decode`, `Archive`).
 
-**Themes without the GPU:** the parser of styles and themes lives in `birdokulo-map` (`theme.rs`, `style.rs`), a
-crate that depends on `wgpu`. Before the TUI can read themes, that parser moves to a crate without the GPU –
-`birdokulo-map-format`, or a feature of `birdokulo-map` that leaves `wgpu` out (**OPEN**, decided when it is built).
-The engine and the TUI then read the same style files with the same checks.
+**Themes without the GPU** (decided 2026-12-16): `birdokulo-map` has a cargo feature `gpu`, on by default, that holds
+the renderer and `wgpu`. The TUI uses the crate without it and reads the same themes and styles with the same checks
+([map](map.md#architecture)). The engine's camera state, tile cache and label placement still live in its `Map`,
+which needs the GPU; moving them into the part without it, so that the terminal shares them too, is a next step
+(**OPEN**).
 
 ## Data
 
@@ -51,6 +52,13 @@ The engine and the TUI then read the same style files with the same checks.
 |---|---|
 | `--data <index>` | the addresses, as today |
 | `--map <file or directory>` | a tile archive (`.bmap`) or a tile directory (`z/x/y.bmt` and `meta.json`) |
+| `--theme <id>` | the theme to start with: `cigno` (default), `korvo`, `amtlich` |
+| `--color true\|256\|16\|none` | the colours (below); guessed when not given |
+| `--cell-aspect <n>` | how much higher a cell is than wide (default 2) |
+
+```sh
+birdokulo tui --data de.birdokulo --map de-base.bmap
+```
 
 Without `--map` the TUI is what it is today, without a map. An archive is read at positions, a directory entry and
 a tile at a time, like the tile server does (`Archive::from_start`, `lookup`, `add_directory`); `meta.json` gives
@@ -77,30 +85,34 @@ A cell has one foreground and one background colour, so the layers are merged pe
 1. **Areas:** the background colour, then the fill classes in their order (land use first, water last, as the
    engine draws them). Each fill triangle is rasterised to the 1 × 2 grid by the centre of each half cell.
 2. **Lines** over the areas: a cell crossed by a line becomes a Braille cell; its background is the colour of the
-   area that covers most of it, its foreground the colour of the line class drawn last in it. Lines are drawn from
+   area that covers its upper half, its foreground the colour of the line class drawn last in it – the line's colour
+   or its casing's, whichever stands out more from that area (a dot cannot show both: on a light map white roads with
+   grey casings are drawn grey). Lines are drawn from
    their centre line – a line vertex is stored twice, extruded to either side (see the
    [tile format](map.md#tile-format-bmt-version-8)), so the centre is the middle of each pair – with Bresenham's
-   algorithm on the dot grid. Where a road is wider than a cell at the current zoom it is drawn as an area of its
-   own colour in half blocks instead (threshold by class and zoom: **OPEN**, set from the style's widths).
+   algorithm on the dot grid. Where a line's width in the theme at the current zoom is at least one cell (8 logical
+   pixels) it is drawn as an area of its own colour in half blocks instead.
 3. **Buildings** (only in z14 tiles, so from zoom 14 on) as footprints in their class colour, flat, after the areas and
    before the lines.
 4. **Labels and symbols** last, as text (below).
 
 A terminal cell is about twice as high as it is wide. The projection counts with a cell aspect of 1 : 2 by default;
-`--cell-aspect` changes it; reading the cell size from the terminal (`CSI 16 t`) where it answers: **OPEN**.
+`--cell-aspect` changes it; reading the cell size from the terminal (`CSI 16 t`) where it answers: **OPEN**. A cell
+counts as 8 logical pixels wide, so a 256-pixel tile is 32 columns wide.
 
 ### Labels
 
 Names are text in cells, never drawn as dots. Point labels (places, stations, points of interest, house numbers,
 water and area names) are placed by class first, then by rank (population for places), as in the engine; a label
 takes the cells it covers plus one cell of space each side, and a label that would touch a placed one is left out.
-The cells of a name keep the area's background (the theme's halo is not drawn: **OPEN** whether a halo colour as
-background reads better). Street names are written along streets where a segment runs within ±20° of horizontal and
-is long enough for the whole name; slanted and curved names are left out (**OPEN**: diagonal names a character per
-row). House numbers from zoom 17 on (a proposal: **OPEN**).
+The cells of a name keep the area's background (the theme's halo is not drawn). The same name within 3 rows and 16
+columns of a placed one is left out (a district and its station, a street in two tiles). Street names are written
+along streets where a segment runs within ±20° of horizontal and is long enough for the whole name and a cell each
+side, once per tile; slanted and curved names are left out (**OPEN**: diagonal names a character per row). Names
+and house numbers show from the zoom the theme and the tile give them.
 
-Point symbols (station, school, hospital, …, the icon byte of a label) are one character each, only characters of
-single width – no emoji, whose width terminals disagree on. The table of characters: **OPEN**.
+Point symbols (station, school, hospital, …, the icon byte of a label) are to be one character each, only characters
+of single width – no emoji, whose width terminals disagree on. Not drawn yet; the table of characters: **OPEN**.
 
 ### Colours
 
@@ -108,7 +120,7 @@ single width – no emoji, whose width terminals disagree on. The table of chara
 |---|---|
 | `COLORTERM` is `truecolor` or `24bit` | the theme's colours as they are |
 | otherwise, 256 colours | the nearest of the 6 × 6 × 6 cube and the 24 greys |
-| 16 colours | the nearest of the 16, areas reduced to background, water and forest (**OPEN**: which classes keep a colour) |
+| 16 colours | the nearest of the 16 (as xterm shows them by default); reducing areas to background, water and forest: **OPEN** |
 | `NO_COLOR` set, or `--color none` | no colours: areas left empty, lines in Braille, names as text |
 
 `--color true|256|16|none` overrides the guess.
@@ -116,15 +128,27 @@ single width – no emoji, whose width terminals disagree on. The table of chara
 ### Zoom and tiles
 
 The view is a centre and a zoom level in steps of ½; the tile level is the zoom rounded down, at most the highest of
-the set. Decoded tiles stay in a cache of a fixed size (**OPEN**: how much; the order of 20 MB), least recently used
-out first. A frame is drawn only after a change (a key, the mouse, a resize, a search result). Target: a frame of a
-200 × 60 terminal at zoom 14 in under 50 ms on the reference machine of the [measurements](map.md#measurements)
-(**a target, not measured**).
+the set. Decoded tiles stay in a cache of 64 MB, least recently used out first. A frame is drawn only after a change
+(a key, the mouse, a resize, a search result).
+
+Measured 2026-12-16 (Apple M1 Max, release build, the example `frame` of `birdokulo-tui`, the Germany base map of
+0.2.3, 200 × 60 cells, theme cigno, one run each; "first" reads and decodes the tiles, "again" finds them in the
+cache):
+
+| View | Tiles | First | Again |
+|---|---|---|---|
+| Weimar, zoom 14 | 35 of z14 | 56 ms | 20 ms |
+| Berlin, zoom 12 | 35 of z12 | 70 ms | 34 ms |
+| Germany, zoom 7 | 19 of z7 | 20 ms | 8 ms |
+
+The target of under 50 ms for a 200 × 60 frame at zoom 14 holds once the tiles are read; the first frame of a new
+place takes longer. (Measured before names were deduplicated and casings chosen; a later run at 160 × 50: 17, 23 and
+7 ms again.)
 
 ## Interaction
 
-The window is split: search and results on the left (today's interface), the map on the right. Below a width the
-map is hidden (**OPEN**: about 100 columns).
+The window is split: search and results on the left (40 %), the map on the right with a line below it. Below 100
+columns the map is hidden.
 
 | Key or mouse | Does |
 |---|---|
@@ -136,7 +160,7 @@ map is hidden (**OPEN**: about 100 columns).
 | selecting a result | centres the map on it and marks it in the theme's search-marker colour |
 | `t` | the next theme |
 | `n` | names on or off |
-| `m` | the map on or off |
+| `m` (map focused), F4 | the map off; F4 also on again |
 | F2, F3, Esc | as today: the mouse, nearby, quit |
 
 All results in the list are marked on the map, the selected one stronger. The line below the map shows the zoom, the
@@ -145,13 +169,19 @@ centre and the attribution.
 ## Attribution
 
 The map's sources are named on screen whenever the map is: `© OpenStreetMap contributors, ODbL 1.0` and the further
-sources of the set's `meta.json` ([attribution](map.md#attribution-and-metajson)), shortened to the width with the
-full text on a key (**OPEN**: which key).
+sources of the set's `meta.json` ([attribution](map.md#attribution-and-metajson)), cut at the width; the full text
+on a key: **OPEN**.
 
 ## Tests
 
-The part that turns tiles into cells is tested without a terminal: synthetic tiles in, a grid of cells (character,
-foreground, background) out, compared to text snapshots; the interface with ratatui's test backend, as now.
+The part that turns tiles into cells (`crates/birdokulo-tui/src/map/cells.rs`) is tested without a terminal:
+synthetic tiles in, a grid of cells (character, foreground, background) out; the interface with ratatui's test
+backend – focus, zoom, a click on the map, hiding it. The example `frame` writes one frame with colour codes to
+standard output and its time to standard error:
+
+```sh
+cargo run --release -p birdokulo-tui --example frame -- de-base.bmap 50.9795 11.3235 14 200 60
+```
 
 ## Later
 
@@ -165,8 +195,7 @@ foreground, background) out, compared to text snapshots; the interface with rata
 
 ## OPEN
 
-- Where the style parser goes so the TUI can read themes without `wgpu`.
-- Threshold for drawing roads as areas; characters for point symbols; colours in 16-colour terminals.
-- Halo or no halo behind names; slanted street names.
-- Cell size from the terminal; width below which the map is hidden; size of the tile cache.
-- A tile server as source.
+- Moving the engine's camera, tile cache and label placement out of `Map` (feature `gpu`) so the terminal shares them.
+- Point symbols and their characters; slanted street names; areas in 16 colours; halo behind names.
+- Fewer lines at low zoom: at zoom 6 the road network fills most cells with dots.
+- Cell size from the terminal; the key for the full attribution; a tile server as source.

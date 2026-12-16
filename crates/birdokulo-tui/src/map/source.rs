@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Where the terminal map's tiles come from (`docs/tui.md`, "Data"): an archive (`.bmap`), read at positions, or a
+//! tile directory (`z/x/y.bmt` and `meta.json`). Decoded tiles stay in a cache of a fixed size, the least recently
+//! used out first.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use birdokulo_map::TileSetMeta;
+use birdokulo_map_format::archive::{Archive, FIRST_FETCH, Header, Lookup};
+use birdokulo_map_format::{Tile, TileId, decompress};
+
+/// How many bytes of decoded tiles the cache keeps (a tile of zoom 14 in a city: one to two megabytes).
+pub const CACHE_BYTES: usize = 64 << 20;
+
+/// Why a tile set could not be opened.
+#[derive(Debug, thiserror::Error)]
+pub enum SourceError {
+    #[error("{path}: {source}")]
+    Io { path: String, source: std::io::Error },
+    #[error("{path}: not a tile archive or directory: {reason}")]
+    Format { path: String, reason: String },
+}
+
+enum Store {
+    Dir(PathBuf),
+    Archive { file: Mutex<File>, archive: Mutex<Archive> },
+}
+
+/// A tile set: its tiles, its `meta.json` and a cache.
+pub struct TileSource {
+    store: Store,
+    /// The set's `meta.json`, if it has one that reads.
+    pub meta: Option<TileSetMeta>,
+    cache: HashMap<TileId, (Option<std::sync::Arc<Tile>>, u64, usize)>,
+    bytes: usize,
+    clock: u64,
+}
+
+impl std::fmt::Debug for TileSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TileSource").field("cached", &self.cache.len()).field("bytes", &self.bytes).finish()
+    }
+}
+
+fn read_at(file: &mut File, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
+    let mut buf = vec![0; len];
+    file.seek(SeekFrom::Start(offset))?;
+    file.read_exact(&mut buf)?;
+    Ok(buf)
+}
+
+impl TileSource {
+    /// Opens an archive or a directory.
+    pub fn open(path: &Path) -> Result<TileSource, SourceError> {
+        let io = |source| SourceError::Io { path: path.display().to_string(), source };
+        let format = |reason: String| SourceError::Format { path: path.display().to_string(), reason };
+        let (store, meta) = if path.is_dir() {
+            let meta = std::fs::read_to_string(path.join("meta.json")).ok();
+            (Store::Dir(path.to_path_buf()), meta)
+        } else {
+            let mut file = File::open(path).map_err(io)?;
+            let len = file.metadata().map_err(io)?.len();
+            let start = read_at(&mut file, 0, (FIRST_FETCH as u64).min(len) as usize).map_err(io)?;
+            let header = Header::parse(&start).map_err(|e| format(e.to_string()))?;
+            if !birdokulo_map_format::reads_version(header.tile_version) {
+                return Err(format(format!(
+                    "tile format {}, this program reads {}",
+                    header.tile_version,
+                    birdokulo_map_format::supported_versions()
+                )));
+            }
+            let root = read_at(&mut file, header.root.0, header.root.1 as usize).map_err(io)?;
+            let archive = Archive::new(header, &root).map_err(|e| format(e.to_string()))?;
+            let meta =
+                read_at(&mut file, header.meta.0, header.meta.1 as usize).ok().and_then(|b| String::from_utf8(b).ok());
+            (Store::Archive { file: Mutex::new(file), archive: Mutex::new(archive) }, meta)
+        };
+        let meta = meta.and_then(|m| TileSetMeta::from_json(&m).ok());
+        Ok(TileSource { store, meta, cache: HashMap::new(), bytes: 0, clock: 0 })
+    }
+
+    /// The highest zoom with tiles (`meta.json`; 14 without one, as the preparation builds them).
+    pub fn max_zoom(&self) -> u8 {
+        self.meta.as_ref().and_then(|m| m.max_zoom).unwrap_or(14)
+    }
+
+    /// Whether the tile can be there at all: inside the set's bounds.
+    fn inside(&self, id: TileId) -> bool {
+        let Some([lon0, lat0, lon1, lat1]) = self.meta.as_ref().and_then(|m| m.bounds) else { return true };
+        let (x0, y1) = birdokulo_map_format::lon_lat_to_world(lon0, lat0);
+        let (x1, y0) = birdokulo_map_format::lon_lat_to_world(lon1, lat1);
+        let n = f64::from(1u32 << id.z);
+        let (tx0, ty0) = (f64::from(id.x) / n, f64::from(id.y) / n);
+        tx0 + 1.0 / n >= x0 && tx0 <= x1 && ty0 + 1.0 / n >= y0 && ty0 <= y1
+    }
+
+    fn bytes(&self, id: TileId) -> Option<Vec<u8>> {
+        match &self.store {
+            Store::Dir(dir) => std::fs::read(dir.join(id.path())).ok(),
+            Store::Archive { file, archive } => {
+                let mut file = file.lock().ok()?;
+                let mut archive = archive.lock().ok()?;
+                loop {
+                    match archive.lookup(id) {
+                        Lookup::Tile { offset, len } => return read_at(&mut file, offset, len as usize).ok(),
+                        Lookup::Directory { offset, len } => {
+                            let dir = read_at(&mut file, offset, len as usize).ok()?;
+                            archive.add_directory(offset, &dir).ok()?;
+                        }
+                        Lookup::Missing => return None,
+                    }
+                }
+            }
+        }
+    }
+
+    /// A tile, decoded, from the cache or the set; `None` where the set has none (remembered as well).
+    pub fn tile(&mut self, id: TileId) -> Option<std::sync::Arc<Tile>> {
+        self.clock += 1;
+        if let Some(entry) = self.cache.get_mut(&id) {
+            entry.1 = self.clock;
+            return entry.0.clone();
+        }
+        let decoded = self
+            .inside(id)
+            .then(|| self.bytes(id))
+            .flatten()
+            .and_then(|raw| decompress(&raw).ok().map(|b| b.into_owned()))
+            .and_then(|b| Tile::decode(&b).ok().map(|(_, t)| (std::sync::Arc::new(t), b.len())));
+        let (tile, size) = match decoded {
+            Some((t, n)) => (Some(t), n * 2),
+            None => (None, 64),
+        };
+        self.bytes += size;
+        self.cache.insert(id, (tile.clone(), self.clock, size));
+        while self.bytes > CACHE_BYTES && self.cache.len() > 1 {
+            let Some((&old, _)) = self.cache.iter().filter(|(k, _)| **k != id).min_by_key(|(_, v)| v.1) else { break };
+            if let Some((_, _, n)) = self.cache.remove(&old) {
+                self.bytes -= n;
+            }
+        }
+        tile
+    }
+
+    /// The attribution: every source the set names, as one line; OpenStreetMap's without a `meta.json`.
+    pub fn attribution(&self) -> String {
+        let osm = format!("{}, ODbL 1.0", birdokulo_map_format::OPENSTREETMAP.text);
+        let Some(meta) = &self.meta else { return osm };
+        let mut parts: Vec<String> = Vec::new();
+        for (id, info) in meta.source_info() {
+            let text = match info {
+                Some(s) if s.id == "osm" || s.licence == "ODbL-1.0" => osm.clone(),
+                Some(s) if s.licence.is_empty() => s.text.to_string(),
+                Some(s) => format!("{}, {}", s.text, s.licence),
+                None => id.to_string(),
+            };
+            if !parts.contains(&text) {
+                parts.push(text);
+            }
+        }
+        if parts.is_empty() { osm } else { parts.join(" · ") }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_directory_of_tiles_reads_and_caches() {
+        let dir = std::env::temp_dir().join(format!("birdokulo-tui-source-{}", std::process::id()));
+        let id = TileId::new(3, 4, 2);
+        std::fs::create_dir_all(dir.join("3/4")).unwrap();
+        let tile = Tile { flags: 0, ..Tile::default() };
+        std::fs::write(dir.join(id.path()), tile.encode(id)).unwrap();
+        std::fs::write(
+            dir.join("meta.json"),
+            r#"{"format":"birdokulo-map-tiles","version":8,"maxzoom":12,"sources":[{"id":"osm"}]}"#,
+        )
+        .unwrap();
+        let mut source = TileSource::open(&dir).unwrap();
+        assert_eq!(source.max_zoom(), 12);
+        assert!(source.tile(id).is_some());
+        assert!(source.tile(TileId::new(3, 5, 2)).is_none());
+        assert_eq!(source.cache.len(), 2);
+        assert!(source.attribution().contains("OpenStreetMap"), "{}", source.attribution());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

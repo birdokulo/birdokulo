@@ -29,7 +29,7 @@ nothing to Germany or a single state, with the exact sources, commands, time and
 birdokulo build --hk adressen-be.txt --osm brandenburg-latest.osm.pbf --out bb-be.csv
 birdokulo index --data bb-be.csv --out bb-be.birdokulo
 birdokulo serve --data bb-be.birdokulo       # the API and the web app on http://127.0.0.1:18095
-birdokulo tui --data bb-be.birdokulo         # or search in the terminal
+birdokulo tui --data bb-be.birdokulo         # or search in the terminal (--map tiles.bmap: with a map)
 ```
 
 | Path | What |

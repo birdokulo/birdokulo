@@ -51,6 +51,13 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets
       - run: cargo test --locked
+      # The map engine without its renderer (`gpu`), as the terminal interface uses it: no wgpu in the build.
+      - name: birdokulo-map without the feature gpu
+        if: runner.os == 'Linux'
+        run: |
+          cargo clippy --locked -p birdokulo-map --no-default-features --all-targets
+          cargo test --locked -p birdokulo-map --no-default-features
+          ! cargo tree --locked -p birdokulo-map --no-default-features -e normal | grep -q wgpu
       - name: api/openapi.json matches the code
         run: |
           cargo run --locked -q -p birdokulo -- openapi > api/openapi.json

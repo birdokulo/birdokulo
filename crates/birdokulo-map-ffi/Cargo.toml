@@ -14,7 +14,7 @@ publish = false
 crate-type = ["cdylib", "staticlib"]
 
 [dependencies]
-birdokulo-map.workspace = true
+birdokulo-map = { workspace = true, features = ["gpu"] }
 
 # Drawing into IOSurfaces (ABI 1.4, `src/v14.rs`): the Metal texture behind wgpu's, made from the host's IOSurface. The
 # same versions wgpu uses already (no new crates).
