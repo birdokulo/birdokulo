@@ -8,6 +8,25 @@ nav_order: 10
 What changed from release to release – newest first. A release (`.github/workflows/release.yml`) takes its notes from
 its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the code has (`scripts/release-version.py`).
 
+## [0.2.6] – unreleased
+
+Terminal interface:
+
+- **Cell aspect from the terminal:** without `--cell-aspect` the map takes the cell's height over its width from the
+  terminal's cell size (`TIOCGWINSZ`, else `CSI 16 t`, else `CSI 14 t` divided by the cells); the cell size of
+  `--look pixels` takes the last fallback too. A terminal that does not answer the cursor is asked nothing further.
+- **Sixel through tmux:** `--pixels sixel` in a tmux that does not draw Sixel itself passes the image through tmux
+  (`set -g allow-passthrough on`), placed at the pane's position.
+- **Names:** the theme's halo behind them; street names follow curves where no straight segment holds them.
+- **16 colours:** areas reduced to background, buildings, water and forest in colours of the 16.
+- **Ambiguous width:** where the terminal draws `♣` two cells wide, the text look's patterns take `^ . %` for
+  `♣ · ▒`, and a note says why borders break.
+- **`a`:** the map's full attribution – every source with licence and link, the data's date.
+- Alacritty and Windows Terminal, which do not answer XTVERSION, are named by their environment; the start message
+  suggests sextants (`g`), `auto` keeps quadrants since their version is unknown.
+
+See [TUI](tui.md); what was not tried in a terminal is marked **OPEN** there.
+
 ## [0.2.5] – 2026-12-16
 
 A map in the terminal, a map engine that builds without a GPU, and Thüringen's official data back.

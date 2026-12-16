@@ -5,7 +5,7 @@ nav_order: 6.5
 
 # The terminal interface and its map
 
-**Status: first version built** (specified 2026-12-14, built 2026-12-16, not yet released). `birdokulo tui` searches
+**Status: released with 0.2.5** (specified 2026-12-14, built 2026-12-16; additions for 0.2.6 marked so). `birdokulo tui` searches
 as you type and shows the addresses near a point and near a result; with `--map` a map sits beside the results,
 drawn from birdokulo's own tiles straight into the terminal's character cells, on the CPU, so it works in any
 terminal and over SSH on a server without a GPU. Where a choice is still open it says **OPEN**; "Later" lists what
@@ -57,7 +57,7 @@ which needs the GPU; moving them into the part without it, so that the terminal 
 | `--glyphs auto\|quadrants\|sextants\|octants` | the block characters (below; default auto) |
 | `--look blocks\|text\|pixels` | colour fields in block characters, patterns and box-drawing lines, or an image (below) |
 | `--pixels auto\|kitty\|iterm2\|sixel` | how the image reaches the terminal (default: asked at start) |
-| `--cell-aspect <n>` | how much higher a cell is than wide (default 2) |
+| `--cell-aspect <n>` | how much higher a cell is than wide (default: from the terminal's cell size, else 2) |
 
 ```sh
 birdokulo tui --data de.birdokulo --map de-base.bmap
@@ -110,7 +110,14 @@ cell** and only then turned into characters. A dot counts as 4 logical pixels (a
    takes the finest of the table that terminal draws (the versions in brackets; each terminal's source and
    changelog, checked 2026-12-16), quadrants where it does not say (tmux answers for itself; Alacritty and Windows
    Terminal do not answer). Answers crossterm does not read are read from the terminal directly, each question
-   followed by one for the cursor, so reading never waits for an answer that does not come (Unix only). The table of characters is generated from the Unicode names (`scripts/block-glyphs.py`). Without
+   followed by one for the cursor, so reading never waits for an answer that does not come (Unix only); a terminal
+   that does not answer the cursor at all is asked nothing further. Alacritty and Windows Terminal (0.2.6) are named
+   by their environment instead – `ALACRITTY_WINDOW_ID` (which Alacritty sets for its shells on Unix, in its
+   `alacritty_terminal/src/tty/unix`) and `WT_SESSION` –, not in tmux or screen, where a variable of the terminal
+   outside may reach: their version is not in it, and a version older than the one that draws sextants itself takes
+   them from the font, which may lack them; so `auto` keeps quadrants there and the start message suggests `g`.
+   Whether a font lacks a character cannot be found out at all: a terminal reports where the cursor went, not what
+   it drew, and no sequence asks it whether its font has a glyph. The table of characters is generated from the Unicode names (`scripts/block-glyphs.py`). Without
    colours (`--color none`) block characters show nothing, so areas stay empty and thin lines are Braille dots.
 5. **Labels and symbols** last, as text (below), on the cell's background.
 
@@ -120,7 +127,11 @@ cell** and only then turned into characters. A dot counts as 4 logical pixels (a
 
 - **Areas** keep their colour as the cell's background, with a pattern on it in a darker shade (a lighter one on
   dark themes), tiled over the world so it stays in place while the map moves: water `~`, forest and parks `♣`,
-  grass `,`, residential `·`, industrial `+`, pitches `#`, buildings `▒`.
+  grass `,`, residential `·`, industrial `+`, pitches `#`, buildings `▒`. `♣`, `·` and `▒` are of ambiguous East
+  Asian width (one cell in most terminals, two in those set to draw such characters as East Asian fonts do); at
+  start the TUI writes `♣` and asks where the cursor went (`CSI 6n`), and where it is two cells wide the patterns
+  take `^`, `.` and `%` instead and a note says so (0.2.6). The box-drawing lines are ambiguous too, as are the
+  borders of every ratatui interface: such a terminal breaks those whatever the map does.
 - **Lines** that run within 20° of level or upright are box drawing: a cell joins its neighbours north, east, south
   and west, and the highest-ranked line in it draws the cell – motorways and trunk roads double (`═ ║ ╬`),
   primary and secondary heavy (`━ ┃ ╋`), other roads, rivers and coasts light (`─ │ ┼`), paths dashed (`╌ ╎`),
@@ -130,8 +141,11 @@ cell** and only then turned into characters. A dot counts as 4 logical pixels (a
 
 The characters are in the Basic Multilingual Plane; `♣` needs a font that has it (**OPEN** which lack it).
 
-A terminal cell is about twice as high as it is wide. The projection counts with a cell aspect of 1 : 2 by default;
-`--cell-aspect` changes it (reading it from the terminal: **OPEN**; the image of `--look pixels` does). A cell
+A terminal cell is about twice as high as it is wide. The projection takes the cell's height over its width from
+the terminal's cell size (0.2.6) – from its size in pixels (`TIOCGWINSZ`), else asked (`CSI 16 t`, answered
+`CSI 6 ; height ; width t`), else the text area's size in pixels asked (`CSI 14 t`, answered `CSI 4 ; height ;
+width t`) divided by the cells –, within 1 to 4; where none says, 2. `--cell-aspect` sets it and asks nothing.
+Reading the answers is tested on their text; **OPEN:** tried in a terminal without `TIOCGWINSZ` pixels. A cell
 counts as 8 logical pixels wide, so a 256-pixel tile is 32 columns wide.
 
 ### Labels
@@ -141,13 +155,17 @@ water and area names) are placed by class first, then by rank (population for pl
 takes the cells it covers plus one cell of space each side – places and points below zoom 10 also a row above and
 below and two cells each side, so the towns of a country do not crowd –, and a label that would touch a placed one is
 left out.
-The cells of a name keep the area's background (the theme's halo is not drawn). The same name within 3 rows and 16
-columns of a placed one is left out (a district and its station, a street in two tiles). Street names are written
-along the longest segment, once per tile, that is long enough for the whole name and a cell each side: in a row
-where it runs within ±20° of level, else a character per column – a step down where the street goes down; on
-streets steeper than a row per column a character per row, top to bottom. Curved names follow no curve (the longest
-straight segment only), and names with wide characters stay level. Names and house numbers show from the zoom the
-theme and the tile give them.
+The cells of a name get the theme's halo of its class over their background, at 70 % of the halo's opacity (0.2.6):
+enough that a name reads over a road, a block edge or a pattern, little enough that the area under it still shows.
+The same name within 3 rows and 16 columns of a placed one is left out (a district and its station, a street in two
+tiles). Street names are written along the longest segment, once per tile, that is long enough for the whole name
+and a cell each side: in a row where it runs within ±20° of level, else a character per column – a step down where
+the street goes down; on streets steeper than a row per column a character per row, top to bottom. Where no straight
+segment holds a name, it follows the street's curve (0.2.6): a character at each cell step along the line (the
+larger of the steps across and down), centred on it, read left to right, each character in a cell next to the last
+one's, never further left and, in the same column, never higher; a street that turns too sharply for that gets no
+name. Names with wide characters stay level. Names and house numbers show from the zoom the theme and the tile give
+them.
 
 Point symbols (the icon of a label) are one character each, before the name, in the colour of the symbol's disc in
 the theme: station `⇆`, halt and stop `◦`, school `✎`, hospital `✚`, pharmacy `℞`, town hall `⌂`, church `✝`,
@@ -160,7 +178,7 @@ university `⚑`, sport `⊗`, police `✪` – all of neutral East Asian width 
 |---|---|
 | `COLORTERM` is `truecolor` or `24bit` | the theme's colours as they are |
 | otherwise, 256 colours | the nearest of the 6 × 6 × 6 cube and the 24 greys |
-| 16 colours | the nearest of the 16 (as xterm shows them by default); reducing areas to background, water and forest: **OPEN** |
+| 16 colours | lines, names and markers the nearest of the 16 (as xterm shows them by default); areas reduced to four (0.2.6): the background white (black on dark themes), buildings light grey (dark grey), water cyan (blue), forests and parks green, every other area the background – its pattern stays in the text look |
 | `NO_COLOR` set, or `--color none` | no colours: areas left empty, lines in Braille, names as text |
 
 `--color true|256|16|none` overrides the guess.
@@ -201,14 +219,15 @@ terminal, gone with it, 2026-12-16).
 | Kitty in tmux | the same, passed through tmux (`set -g allow-passthrough on`) and shown by [Unicode placeholders](https://sw.kovidgoyal.net/kitty/graphics-protocol/#unicode-placeholders): cells of U+10EEEE whose colour names the image and whose diacritics its row and column, text that tmux keeps in place | Kitty, Ghostty (placeholders); tmux 3.3 and later (passthrough) |
 | [iTerm2 inline images](https://iterm2.com/documentation-images.html) | a PNG in the cells; names and markers written over it again after each image | iTerm2, WezTerm, Konsole, Rio |
 | Sixel | up to 256 colours – the most frequent, every other pixel the nearest of them –, the background left transparent; names written over it again | foot, WezTerm, Windows Terminal, xterm, Konsole, iTerm2, contour; VS Code with images on |
+| Sixel through tmux (0.2.6) | with `--pixels sixel` in a tmux that does not draw Sixel itself: the image passed through tmux (`set -g allow-passthrough on`; the sequence in `ESC Ptmux; … ESC \` with its escapes doubled), placed by a cursor move inside the passthrough to the pane's position, which tmux is asked for (`display-message -p '#{pane_left} #{pane_top} #{status} #{status-position}'`), the terminal's cursor saved and put back around it | the Sixel terminals above; tmux 3.3 and later (passthrough) |
 
 At start each protocol in turn places a small image at the top left by a sequence that moves the cursor past it
 where it is shown and is ignored where not, and the cursor is asked for: the first that moved it is used. In tmux
 Kitty images pass through tmux unseen and its cursor is its own, so there only Sixel is asked for (tmux 3.4 and
-later draws it itself where built with images) and `--pixels kitty` sends Kitty images through tmux. `--pixels
-kitty|iterm2|sixel` names the protocol (and tries only it); the title shows the one in use. The size of a cell comes
+later draws it itself where built with images), `--pixels kitty` sends Kitty images through tmux and `--pixels
+sixel`, where tmux does not draw Sixel itself, sends Sixel through it. `--pixels kitty|iterm2|sixel` names the protocol (and tries only it); the title shows the one in use. The size of a cell comes
 from the terminal's size in pixels (`TIOCGWINSZ`), else from asking the terminal (`CSI 16 t`, answered
-`CSI 6 ; height ; width t`); in tmux, where both may be missing, 10 × 20 pixels for placeholders, which scale the
+`CSI 6 ; height ; width t`, else `CSI 14 t` divided by the cells, as for the cell aspect); in tmux, where both may be missing, 10 × 20 pixels for placeholders, which scale the
 image to their cells anyway. Without either, `v` leaves pixels out and `--look pixels` falls back to blocks with
 a note.
 
@@ -218,7 +237,10 @@ edges make the PNG about four times as large as without (110 to 270 kB).
 
 Tested by the maintainer (2026-12-16): Kitty, iTerm2 and Sixel and the smoothed edges. **OPEN:** whether each
 terminal draws `z=-1` under the text; Kitty images through tmux without `--pixels` (tmux does not pass the answer
-on); the questions to the terminal on Windows.
+on); the questions to the terminal on Windows. Sixel through tmux is tested on the bytes it writes, **not tried in a
+terminal** (**OPEN**): whether the terminal outside places it right, with tmux's status line at the top and in
+split panes; tmux does not know the image is there, so a redraw of the pane by tmux (switching windows, a resize)
+takes it away until the next change of the view.
 
 ## Interaction
 
@@ -236,6 +258,7 @@ narrower and lower, the map is hidden.
 | selecting a result | centres the map on it and marks it in the theme's search-marker colour |
 | `t` | the next theme |
 | `n` | names on or off |
+| `a` | the full attribution in place of the map (0.2.6); the next key or click closes it |
 | `g` | the next block characters: quadrants, sextants, octants |
 | `v` | blocks, text, pixels (where the terminal shows images) |
 | `m` (map focused), F4 | the map off; F4 also on again |
@@ -247,8 +270,10 @@ centre and the attribution.
 ## Attribution
 
 The map's sources are named on screen whenever the map is: `© OpenStreetMap contributors, ODbL 1.0` and the further
-sources of the set's `meta.json` ([attribution](map.md#attribution-and-metajson)), cut at the width; the full text
-on a key: **OPEN**.
+sources of the set's `meta.json` ([attribution](map.md#attribution-and-metajson)), cut at the width, after `[a]`.
+`a` (the map focused) shows the full text in place of the map (0.2.6): every source with its licence and the address
+of its terms, a line each, and the data's date where `meta.json` gives it; the next key or click closes it (and does
+nothing else), and an image of `--look pixels` comes back after it.
 
 ## Tests
 
@@ -271,7 +296,10 @@ cargo run --release -p birdokulo-tui --example frame -- de-base.bmap 50.9795 11.
 ## OPEN
 
 - Moving the engine's camera, tile cache and label placement out of `Map` (feature `gpu`) so the terminal shares them.
-- Names along curves; areas in 16 colours; halo behind names; `♣` in the text look is of ambiguous East Asian width
-  (two cells in terminals set to draw those wide).
-- The block characters in Alacritty and Windows Terminal, which do not say who they are.
-- The cell aspect from the terminal; the key for the full attribution; a tile server as source.
+- A tile server as source (`--map https://…`).
+- The block characters in Alacritty and Windows Terminal: named by their environment, but not their version, so
+  `auto` only suggests sextants there (above). Whether a font draws sextants or octants as empty boxes cannot be
+  asked of a terminal at all.
+- Not tried in a terminal (0.2.6; tested on their text and bytes only): the cell size from `CSI 14 t`, Sixel through
+  tmux, the width check of `♣` in a terminal set to draw ambiguous characters wide, the hint in Alacritty and
+  Windows Terminal, the halo and curved names on real tiles.
