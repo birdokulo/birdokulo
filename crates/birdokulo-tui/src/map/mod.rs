@@ -6,6 +6,7 @@
 pub mod cells;
 pub mod colour;
 mod glyphs;
+pub mod kitty;
 pub mod source;
 
 use birdokulo_map::Theme;
@@ -42,6 +43,10 @@ pub struct MapView {
     aspect: f64,
     /// Where it was drawn last, for the mouse.
     pub area: Rect,
+    /// The size of a cell in the terminal's pixels, where it shows images (`Look::Pixels`); `None` elsewhere.
+    pub cell_pixels: Option<(u16, u16)>,
+    /// The image to send after the frame, and what is on the screen.
+    pub image: kitty::Image,
 }
 
 impl MapView {
@@ -73,6 +78,8 @@ impl MapView {
             colour,
             aspect: aspect.clamp(1.0, 4.0),
             area: Rect::default(),
+            cell_pixels: None,
+            image: kitty::Image::default(),
         }
     }
 
@@ -180,21 +187,37 @@ impl MapView {
                 Marker { x, y, strong }
             })
             .collect();
-        let grid = cells::draw(
-            &refs,
-            &self.themes[self.theme],
-            &view,
-            cells::Options {
-                names: self.names,
-                glyphs: self.glyphs,
-                braille: self.colour == ColourMode::None,
-                look: self.look,
-            },
-            &markers,
-        );
+        let options = cells::Options {
+            names: self.names,
+            glyphs: self.glyphs,
+            braille: self.colour == ColourMode::None,
+            look: self.look,
+        };
+        let theme = &self.themes[self.theme];
+        let pixels = self.cell_pixels.filter(|_| self.look == Look::Pixels);
+        let grid = match pixels {
+            Some(per_cell) => {
+                // A new image only when the view changed: sending one costs the terminal more than a frame of cells.
+                let key = (self.x.to_bits(), self.y.to_bits(), self.zoom.to_bits(), self.theme, area, per_cell);
+                if !self.image.shows(key) {
+                    let (w, h, rgba) = cells::pixels(&refs, theme, &view, per_cell);
+                    self.image.set(key, area, birdokulo_map::png::encode(w, h, &rgba));
+                }
+                cells::overlay(&refs, theme, &view, options, &markers)
+            }
+            None => {
+                self.image.hide();
+                cells::draw(&refs, theme, &view, options, &markers)
+            }
+        };
         for (at, cell) in grid.iter().enumerate() {
             let (col, row) = ((at % usize::from(area.width)) as u16, (at / usize::from(area.width)) as u16);
             let Some(target) = buf.cell_mut((area.x + col, area.y + row)) else { continue };
+            if cell.ch == cells::SEE_THROUGH {
+                // Left blank in the terminal's default colours: the image under the text shows there.
+                target.reset();
+                continue;
+            }
             match (self.colour.colour(cell.fg), self.colour.colour(cell.bg)) {
                 (Some(fg), Some(bg)) => {
                     target.set_char(cell.ch).set_fg(fg).set_bg(bg);

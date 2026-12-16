@@ -221,7 +221,7 @@ impl<'a> App<'a> {
             KeyCode::Char('-') => map.zoom_by(-map::ZOOM_STEP, None),
             KeyCode::Char('t') => map.next_theme(),
             KeyCode::Char('n') => map.names = !map.names,
-            KeyCode::Char('v') => map.look = map.look.next(),
+            KeyCode::Char('v') => map.look = map.look.next(map.cell_pixels.is_some()),
             KeyCode::Char('g') => {
                 // The next that this terminal draws one cell wide; quadrants always are.
                 let mut next = map.glyphs.next();
@@ -383,7 +383,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             let [map_box, status] = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(area);
             let title = match map.look {
                 map::Look::Blocks => format!(" map – {} · {} ", map.theme().id(), map.glyphs.name()),
-                map::Look::Text => format!(" map – {} · text ", map.theme().id()),
+                look => format!(" map – {} · {} ", map.theme().id(), look.name()),
             };
             let block = Block::bordered().title(title).border_style(focused(Focus::Map));
             let inner = block.inner(map_box);
@@ -397,6 +397,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         }
         (_, Some(map)) => {
             map.area = Rect::default();
+            map.image.hide();
             if app.focus == Focus::Map {
                 app.focus = Focus::Search;
             }
@@ -436,6 +437,7 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
     let mut terminal = ratatui::try_init()?;
     if app.map.is_some() {
         app.glyphs = drawn_one_cell_wide();
+        let pixels = map::kitty::supported().then(map::kitty::cell_pixels).flatten();
         // Not `terminal.clear()`, which asks the terminal for the cursor too; the screen is blank as ratatui assumes.
         execute!(std::io::stdout(), terminal::Clear(terminal::ClearType::All))?;
         if let Some(map) = app.map.as_mut().filter(|m| !app.glyphs.contains(&m.glyphs)) {
@@ -444,6 +446,13 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
                 map.glyphs.name()
             );
             map.glyphs = map::Glyphs::Quadrants;
+        }
+        if let Some(map) = app.map.as_mut() {
+            map.cell_pixels = pixels;
+            if map.look == map::Look::Pixels && pixels.is_none() {
+                app.message = "this terminal shows no Kitty images (or not its cell size) – the map uses blocks".into();
+                map.look = map::Look::Blocks;
+            }
         }
     }
     let mut mouse = false;
@@ -458,6 +467,9 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
                 }
             }
             terminal.draw(|frame| draw(frame, &mut app))?;
+            if let Some(map) = app.map.as_mut() {
+                map.image.flush(&mut std::io::stdout())?;
+            }
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => app.key(key),
                 Event::Mouse(event) if app.mouse => app.mouse(event),
@@ -468,6 +480,10 @@ pub fn run(workspace: &Workspace, map: Option<map::MapView>) -> Result<(), TuiEr
     })();
     if mouse {
         let _ = execute!(std::io::stdout(), DisableMouseCapture);
+    }
+    if let Some(map) = app.map.as_mut() {
+        map.image.hide();
+        let _ = map.image.flush(&mut std::io::stdout());
     }
     ratatui::restore();
     result

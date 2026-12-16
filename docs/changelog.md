@@ -18,8 +18,9 @@ its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the cod
   them with their casings – and each cell becomes the block character for its two colours: quadrants (default),
   sextants or octants (`--glyphs`, `g`; sextants and octants only where the terminal draws them one cell wide,
   which it is asked at start); or, with `--look text` (`v`), as a drawn map in characters: patterns on the areas
-  (`~` water, `♣` forest, `▒` buildings) and box-drawing roads, double, heavy, light and dashed by class; names as
-  text. In true colour, 256 or 16 colours or none (`--color`), with
+  (`~` water, `♣` forest, `▒` buildings) and box-drawing roads, double, heavy, light and dashed by class; or, with `--look pixels`,
+  as an image in the terminal's own pixels where it shows Kitty images (Kitty, Ghostty, WezTerm and others; found at
+  start); names as text. In true colour, 256 or 16 colours or none (`--color`), with
   the themes cigno, korvo and amtlich (`--theme`, `t`). Results are marked on it and a selected one centred; Tab
   focuses it (arrows or `hjkl` move, `+`/`-` and the wheel zoom, drag moves), a click searches the addresses near
   that point, F4 hides it; in a window narrower than 100 columns it sits below the results (from 32 rows) or is hidden. The attribution of the tile set is shown below it. See

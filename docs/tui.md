@@ -55,7 +55,7 @@ which needs the GPU; moving them into the part without it, so that the terminal 
 | `--theme <id>` | the theme to start with: `cigno` (default), `korvo`, `amtlich` |
 | `--color true\|256\|16\|none` | the colours (below); guessed when not given |
 | `--glyphs quadrants\|sextants\|octants` | the block characters (below; default quadrants) |
-| `--look blocks\|text` | colour fields in block characters, or patterns and box-drawing lines (below) |
+| `--look blocks\|text\|pixels` | colour fields in block characters, patterns and box-drawing lines, or an image (below) |
 | `--cell-aspect <n>` | how much higher a cell is than wide (default 2) |
 
 ```sh
@@ -171,6 +171,27 @@ Measured 2026-12-16 (Apple M1 Max, release build, the example `frame` of `birdok
 The target of under 50 ms for a 200 × 60 frame holds once the tiles are read; the first frame of a new place takes
 longer.
 
+### Pixels
+
+`--look pixels` draws the map as an image in the terminal's own pixels, by the
+[Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/): the same raster as the block look, but
+with as many pixels per cell as the terminal has (a line narrower than a pixel mixed in by its width), on the CPU –
+no GPU, no new dependency (the PNG encoder of `birdokulo-map`). The image is placed over the map's cells at `z=-1`,
+under the text, so names and markers stay cells over it. A new image is sent only when the view changes, under the
+other of two ids, and the old one deleted after it, so the map does not flicker; about 100 kB to 300 kB of PNG for
+1000 × 800 pixels, drawn and encoded in 80 to 160 ms (Berlin z12 and z16, Weimar z14; M-series Mac).
+
+At start the terminal is asked: a one-pixel image is placed without keeping the cursor, and the cursor is asked for
+– a terminal that shows Kitty images has moved it past the image, one that does not has ignored the sequence. The
+size of a cell comes from the terminal's size in pixels (`TIOCGWINSZ`). Without either, `v` leaves pixels out and
+`--look pixels` falls back to blocks with a note.
+
+Kitty, Ghostty, WezTerm, Rio and Warp state Kitty graphics support; Konsole in part; iTerm2 lists it in its
+documentation (sources: each project's documentation, checked 2026-12-16). **OPEN:** tested here only through the
+unit tests and the PNG – not yet in each of those terminals; whether each draws `z=-1` under the text; Sixel (foot,
+Windows Terminal, xterm, VS Code with images on) and iTerm2's own protocol; tmux (from 3.9, or Unicode placeholders);
+the cell size where `TIOCGWINSZ` gives no pixels (`CSI 16 t`).
+
 ## Interaction
 
 The window is split: search and results on the left (40 %), the map on the right with a line below it. A window
@@ -188,7 +209,7 @@ narrower and lower, the map is hidden.
 | `t` | the next theme |
 | `n` | names on or off |
 | `g` | the next block characters: quadrants, sextants, octants |
-| `v` | blocks or text |
+| `v` | blocks, text, pixels (where the terminal shows images) |
 | `m` (map focused), F4 | the map off; F4 also on again |
 | F2, F3, Esc | as today: the mouse, nearby, quit |
 
@@ -214,13 +235,10 @@ cargo run --release -p birdokulo-tui --example frame -- de-base.bmap 50.9795 11.
 
 ## Later
 
-- **Pixels where the terminal shows images** (Kitty graphics protocol, iTerm2, Sixel): the map drawn by the engine
-  without a window (`birdokulo-map`'s offscreen frame), names still as text over it. Needs a GPU or a software
-  rasteriser ([when the GPU cannot draw](map.md#when-the-gpu-cannot-draw)) and brings `wgpu` in, so behind a cargo
-  feature; the cell map stays the fallback.
+- **Pixels from the engine:** the GPU map's own frame (`birdokulo-map`'s offscreen frame, 3D, smoothed edges) in
+  place of the CPU raster; brings `wgpu` in, so behind a cargo feature.
 - **The map on the command line:** a view written once to standard output as text with colour codes
   (`birdokulo map --lat … --lon … --zoom … -o -`), from the same module.
-- **Box drawing** for roads (`─ │ ┼`) as another look, joined where roads cross.
 
 ## OPEN
 

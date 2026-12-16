@@ -129,7 +129,8 @@ enum Command {
         /// finest). g switches.
         #[arg(long, default_value = "quadrants")]
         glyphs: String,
-        /// How the map is drawn: blocks (colour fields) or text (patterns and box-drawing lines). v switches.
+        /// How the map is drawn: blocks (colour fields), text (patterns and box-drawing lines) or pixels (an image, where
+        /// the terminal shows Kitty images). v switches.
         #[arg(long, default_value = "blocks")]
         look: String,
         /// How much higher a terminal cell is than wide.
@@ -209,7 +210,7 @@ pub fn main() -> anyhow::Result<()> {
         }
         Command::Tui { data, map, theme, color, glyphs, look, cell_aspect } => {
             use birdokulo_tui::map::{ColourMode, Glyphs, Look, MapView, TileSource};
-            let look = Look::parse(&look).ok_or_else(|| anyhow::anyhow!("--look {look}: blocks or text"))?;
+            let look = Look::parse(&look).ok_or_else(|| anyhow::anyhow!("--look {look}: blocks, text or pixels"))?;
             let glyphs = Glyphs::parse(&glyphs)
                 .ok_or_else(|| anyhow::anyhow!("--glyphs {glyphs}: one of quadrants, sextants, octants"))?;
             let map = match map {

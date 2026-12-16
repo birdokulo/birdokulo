@@ -148,6 +148,8 @@ pub enum Look {
     /// Characters as a drawn map: areas as patterns (`~` water, `♣` forest, `▒` buildings) on their colour, roads in
     /// box-drawing lines (double, heavy, light, dashed) where they run level or upright, Braille where they slant.
     Text,
+    /// An image in the terminal's own pixels (the Kitty graphics protocol), names as text over it.
+    Pixels,
 }
 
 impl Look {
@@ -155,14 +157,17 @@ impl Look {
         match s {
             "blocks" => Some(Look::Blocks),
             "text" => Some(Look::Text),
+            "pixels" => Some(Look::Pixels),
             _ => None,
         }
     }
 
-    pub fn next(self) -> Look {
+    /// The next look; pixels only where the terminal shows images.
+    pub fn next(self, pixels: bool) -> Look {
         match self {
             Look::Blocks => Look::Text,
-            Look::Text => Look::Blocks,
+            Look::Text if pixels => Look::Pixels,
+            Look::Text | Look::Pixels => Look::Blocks,
         }
     }
 
@@ -170,6 +175,7 @@ impl Look {
         match self {
             Look::Blocks => "blocks",
             Look::Text => "text",
+            Look::Pixels => "pixels",
         }
     }
 }
@@ -438,16 +444,24 @@ fn cell(dots: &[(Rgb, Ink); 8], glyphs: Glyphs, braille: bool) -> Cell {
     Cell { ch: glyphs.char(mask), fg, bg }
 }
 
-/// Draws the tiles into a grid of `view.cols × view.rows` cells, row by row.
-pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Options, markers: &[Marker]) -> Vec<Cell> {
+/// A line segment to draw: class, tile, and the indices of its two centre vertices.
+type Segment = (u8, TileId, u32, u32);
+
+/// Areas and buildings into a raster of `per_cell` pixels across and down each cell, in class order; and the line
+/// segments, in class order, for what draws them next.
+fn areas<'t>(
+    tiles: &[(TileId, &'t Tile)],
+    theme: &Theme,
+    view: &View,
+    per_cell: (usize, usize),
+) -> (Raster, Vec<Segment>, std::collections::HashMap<TileId, &'t Tile>) {
     let (cols, rows) = (usize::from(view.cols), usize::from(view.rows));
     let zoom = view.zoom as f32;
-    let background = rgb(theme.background());
-    let mut raster = Raster::new(cols * DOTS.0, rows * DOTS.1, background);
-    let to_dots = |id: TileId, x: i16, y: i16| {
+    let mut raster = Raster::new(cols * per_cell.0, rows * per_cell.1, rgb(theme.background()));
+    let to_px = |id: TileId, x: i16, y: i16| {
         let (ox, oy, s) = tile_frame(id);
         let (c, r) = view.to_cell(ox + f64::from(x) * s, oy + f64::from(y) * s);
-        (c * DOTS.0 as f64, r * DOTS.1 as f64)
+        (c * per_cell.0 as f64, r * per_cell.1 as f64)
     };
     let mut fills: Vec<(u8, TileId, [u32; 3])> = Vec::new();
     for &(id, tile) in tiles {
@@ -466,7 +480,7 @@ pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Opti
             continue;
         }
         let tile = by_id[&id];
-        let p = t.map(|i| tile.fill_vertices.get(i as usize).map(|v| to_dots(id, v.x, v.y)));
+        let p = t.map(|i| tile.fill_vertices.get(i as usize).map(|v| to_px(id, v.x, v.y)));
         if let [Some(a), Some(b), Some(c)] = p {
             raster.triangle([a, b, c], look.color_at(zoom), Ink::Area, class as u8);
         }
@@ -478,7 +492,7 @@ pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Opti
             let look = theme.look(a.class);
             if look.shown(zoom) {
                 raster.triangle(
-                    [to_dots(id, a.x, a.y), to_dots(id, b.x, b.y), to_dots(id, c.x, c.y)],
+                    [to_px(id, a.x, a.y), to_px(id, b.x, b.y), to_px(id, c.x, c.y)],
                     look.color_at(zoom),
                     Ink::Area,
                     a.class as u8,
@@ -486,10 +500,7 @@ pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Opti
             }
         }
     }
-    // Lines: centre lines (both vertices of a pair share the point), in class order; all casings first, then the
-    // lines, so crossings join as on the GPU map. Logical pixels to dots: a dot is a cell's width over 2.
-    let px_to_dots = DOTS.0 as f64 / CELL_PIXELS;
-    let mut segments: Vec<(u8, TileId, u32, u32)> = Vec::new();
+    let mut segments: Vec<Segment> = Vec::new();
     for &(id, tile) in tiles {
         for q in tile.line_indices.as_chunks::<6>().0 {
             let Some(v) = tile.line_vertices.get(q[0] as usize) else { continue };
@@ -497,13 +508,34 @@ pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Opti
         }
     }
     segments.sort_by_key(|s| s.0);
-    if options.look == Look::Text {
-        let grid = text(&segments, &by_id, theme, view, &mut raster);
-        return finish(grid, tiles, theme, view, options, markers);
-    }
-    let mut thin = Vec::new();
+    (raster, segments, by_id)
+}
+
+/// Lines into the raster: centre lines (both vertices of a pair share the point), in class order; all casings first,
+/// then the lines, so crossings join as on the GPU map. A line narrower with its casing than `thin` raster pixels is
+/// one pixel wide, in its colour or its casing's, whichever stands out more from what lies under its middle (a white
+/// road with a grey casing on a light map: the casing), mixed in by its width as smoothed edges do – so at low zoom
+/// the road network stays as light as on the GPU map.
+fn lines(
+    segments: &[Segment],
+    by_id: &std::collections::HashMap<TileId, &Tile>,
+    theme: &Theme,
+    view: &View,
+    raster: &mut Raster,
+    per_cell: (usize, usize),
+    thin: f64,
+) {
+    let zoom = view.zoom as f32;
+    // Logical pixels to raster pixels: a cell is `CELL_PIXELS` wide.
+    let scale = per_cell.0 as f64 / CELL_PIXELS;
+    let to_px = |id: TileId, x: i16, y: i16| {
+        let (ox, oy, s) = tile_frame(id);
+        let (c, r) = view.to_cell(ox + f64::from(x) * s, oy + f64::from(y) * s);
+        (c * per_cell.0 as f64, r * per_cell.1 as f64)
+    };
+    let mut thins = Vec::new();
     for casing_pass in [true, false] {
-        for &(class, id, a, b) in &segments {
+        for &(class, id, a, b) in segments {
             let Some(class) = Class::from_u8(class) else { continue };
             let look = theme.look(class);
             if !look.shown(zoom) {
@@ -513,19 +545,19 @@ pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Opti
             let (Some(va), Some(vb)) = (tile.line_vertices.get(a as usize), tile.line_vertices.get(b as usize)) else {
                 continue;
             };
-            let (pa, pb) = (to_dots(id, va.x, va.y), to_dots(id, vb.x, vb.y));
+            let (pa, pb) = (to_px(id, va.x, va.y), to_px(id, vb.x, vb.y));
             let colour = look.color_at(zoom);
             let casing = look.casing_at(zoom);
-            let width = f64::from(width_at(&look.width, zoom)) * px_to_dots;
+            let width = f64::from(width_at(&look.width, zoom)) * scale;
             // No casing stops: no casing (not the 1 pixel `width_at` gives a line without stops).
             let extra = if casing[3] > 0.0 && !look.casing_width.is_empty() {
-                f64::from(width_at(&look.casing_width, zoom)) * px_to_dots
+                f64::from(width_at(&look.casing_width, zoom)) * scale
             } else {
                 0.0
             };
-            if width + 2.0 * extra < THIN_DOTS {
+            if width + 2.0 * extra < thin {
                 if !casing_pass && colour[3] > 0.0 {
-                    thin.push((pa, pb, colour, (extra > 0.0).then_some(casing), width + 2.0 * extra));
+                    thins.push((pa, pb, colour, (extra > 0.0).then_some(casing), width + 2.0 * extra));
                 }
                 continue;
             }
@@ -538,13 +570,9 @@ pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Opti
             }
         }
     }
-    // Thin lines last, over everything: a dot is too small for a line and its casing, so each takes whichever of
-    // the two stands out more from what lies under its middle (a white road with a grey casing on a light map: the
-    // casing). A line thinner than a dot covers it only in part, so it is mixed in by its width (as smoothed edges
-    // do): at low zoom the road network stays as light as on the GPU map.
-    for (pa, pb, colour, casing, width) in thin {
+    for (pa, pb, colour, casing, width) in thins {
         let mid = (((pa.0 + pb.0) / 2.0) as usize, ((pa.1 + pb.1) / 2.0) as usize);
-        let under = if mid.0 < raster.w && mid.1 < raster.h { raster.px[mid.1 * raster.w + mid.0] } else { background };
+        let under = if mid.0 < raster.w && mid.1 < raster.h { raster.px[mid.1 * raster.w + mid.0] } else { [0; 3] };
         let mut pick = match casing {
             Some(c) if contrast(rgb(c), under) > contrast(rgb(colour), under) => c,
             _ => colour,
@@ -552,6 +580,17 @@ pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Opti
         pick[3] *= width.min(1.0) as f32;
         raster.thin(pa, pb, pick);
     }
+}
+
+/// Draws the tiles into a grid of `view.cols × view.rows` cells, row by row.
+pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Options, markers: &[Marker]) -> Vec<Cell> {
+    let (cols, rows) = (usize::from(view.cols), usize::from(view.rows));
+    let (mut raster, segments, by_id) = areas(tiles, theme, view, DOTS);
+    if options.look == Look::Text {
+        let grid = text(&segments, &by_id, theme, view, &mut raster);
+        return finish(grid, tiles, theme, view, options, markers);
+    }
+    lines(&segments, &by_id, theme, view, &mut raster, DOTS, THIN_DOTS);
     let grid: Vec<Cell> = (0..cols * rows)
         .map(|at| {
             let (c, r) = (at % cols, at / cols);
@@ -562,6 +601,34 @@ pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Opti
             cell(&dots, options.glyphs, options.braille)
         })
         .collect();
+    finish(grid, tiles, theme, view, options, markers)
+}
+
+/// The map as pixels, for a terminal that shows images: `per_cell` pixels across and down each cell, everything the
+/// block look draws but at the terminal's own resolution (a line narrower than a pixel mixed in by its width). RGBA,
+/// row by row; names and markers are not in it – `overlay` gives them as text to draw over the image.
+pub fn pixels(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, per_cell: (u16, u16)) -> (u32, u32, Vec<u8>) {
+    let per_cell = (usize::from(per_cell.0.max(1)), usize::from(per_cell.1.max(1)));
+    let (mut raster, segments, by_id) = areas(tiles, theme, view, per_cell);
+    lines(&segments, &by_id, theme, view, &mut raster, per_cell, 1.0);
+    let rgba = raster.px.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+    (raster.w as u32, raster.h as u32, rgba)
+}
+
+/// A cell `overlay` leaves to the image under it.
+pub const SEE_THROUGH: char = '\0';
+
+/// Names and markers alone, for drawing over the image of `pixels`: every other cell is `SEE_THROUGH`. A name's
+/// cells take the map's background colour behind them, so they read on any part of the map.
+pub fn overlay(
+    tiles: &[(TileId, &Tile)],
+    theme: &Theme,
+    view: &View,
+    options: Options,
+    markers: &[Marker],
+) -> Vec<Cell> {
+    let bg = rgb(theme.background());
+    let grid = vec![Cell { ch: SEE_THROUGH, fg: bg, bg }; usize::from(view.cols) * usize::from(view.rows)];
     finish(grid, tiles, theme, view, options, markers)
 }
 
