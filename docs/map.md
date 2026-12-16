@@ -37,8 +37,8 @@ the code asset `package:birdokulo_sdk/birdokulo_map_ffi` (`engine.dart` binds it
 it builds it with cargo for the target Flutter asks for; from pub.dev it downloads the release's build
 (`birdokulo_map_ffi-<platform>.<ext>`, made by `.github/workflows/map-native.yml`) and checks it against the SHA-256 in
 `hook/hashes.json`, which the release writes into the package. Platforms: macOS arm64 and x64, iOS arm64, Android
-arm64, x64 and armv7, Windows x64 and arm64, Linux x64 and arm64 (the four added in 0.2.1: OPEN until the first CI
-run). The web SDK ships its WASM core in the npm package; the release carries it too ("Using the WASM module
+arm64, x64 and armv7, Windows x64 and arm64, Linux x64 and arm64 (the four added in 0.2.1 built in every release
+since). The web SDK ships its WASM core in the npm package; the release carries it too ("Using the WASM module
 directly").
 
 ## Build and run
@@ -830,8 +830,8 @@ ask for software:
 Not in the engine: an automatic switch to raster tiles or to the fallback adapter (the host knows whether a slow map
 or a server's tiles suit it), and a software context on the web (a browser chooses its adapter itself). Checked on
 macOS (Metal: no fallback adapter, the test is skipped); the fallback path on Linux and Windows is proven only by CI
-(`cargo test` of `birdokulo-map-ffi` on the Linux runner, which has no GPU; OPEN until the first run whether it finds
-lavapipe there – the runner of `ci.yml` installs no Mesa, so the test may skip).
+(`cargo test` of `birdokulo-map-ffi` on the Linux runner, which has no GPU; the test passes there, but
+in no time – the runner of `ci.yml` installs no Mesa, so it most likely skips: whether it finds lavapipe stays OPEN).
 
 ## Attribution and meta.json
 
@@ -1454,8 +1454,8 @@ target/release/birdokulo-map-prep serve --archive de.bmap --raster
   `serve --raster` on Ubuntu with lavapipe, once as found and once with `--raster-software`; each must name its
   adapter and answer a 256- and a 512-pixel PNG tile and a `static` image of the synthetic town (PNG signature,
   more than 2 000 bytes). Locally (macOS, Metal) the script passes for the first run and fails, as expected, for
-  the second; **whether lavapipe passes is proven only by the first CI run (OPEN until then)**, as are render
-  times on a CPU.
+  the second; lavapipe passes (llvmpipe, Vulkan; checked in the run of 2026-12-16); render times on a CPU are
+  not measured (OPEN).
 - **Release programs:** `birdokulo-map-prep` is built with the feature on macOS (arm64) and Windows (x64), where the
   GPU drivers are part of the system (`binaries.yml`, 0.2.2). The static musl programs for Linux stay without it:
   wgpu loads the Vulkan or GL driver at run time with `dlopen`, which a static musl program cannot do. **Since 0.2.3**
@@ -1466,7 +1466,7 @@ target/release/birdokulo-map-prep serve --archive de.bmap --raster
   argument), and the release builds a container image of them with Mesa
   (`ghcr.io/birdokulo/birdokulo-map-prep:<version>`, `packaging/Containerfile.raster`). Running them on a VM without
   a GPU – packages per distribution, a systemd unit, the image: [Operation](operation.md), "Raster images without a
-  GPU". All of it is proven only by CI (OPEN until the first run; no Linux here).
+  GPU". Proven by CI (job `raster-programs`, x64 and arm64, passed; no Linux here).
 - Render time per image, `Server-Timing` header (M1 Max, Metal, Germany set with LoD2 and terrain, machine shared
   with other jobs, load average 36–53; tile reading and PNG encoding included, 64 distinct tiles each): 256 px z9
   median 9.9 ms (p90 14.5), z13 12.3 ms (p90 16.3), z15 11.9 ms (p90 37.5); `@2x` z15 29.1 ms (p90 45.0), z16
