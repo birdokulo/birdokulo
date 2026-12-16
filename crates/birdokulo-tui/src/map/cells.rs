@@ -1031,6 +1031,8 @@ struct Candidate {
     at: Vec<(i64, i64)>,
     text: String,
     colour: Rgb,
+    /// The theme's halo of the name's class: mixed into the background of its cells (`haloed`).
+    halo: [u8; 4],
     /// A symbol before the name (`icon`), in its colour.
     symbol: Option<(char, Rgb)>,
     /// A place or point (not a line's name): kept further apart from others at low zoom.
@@ -1064,6 +1066,16 @@ fn icon_char(icon: Icon) -> Option<char> {
     })
 }
 
+/// How much of the theme's halo covers the cells of a name: enough that a name reads over a road or a pattern, little
+/// enough that the area under it still shows.
+const HALO: f32 = 0.7;
+
+/// A name cell's background: the halo (by its alpha and `HALO`) over what the cell shows.
+fn haloed(bg: Rgb, halo: [u8; 4]) -> Rgb {
+    let [r, g, b, a] = halo.map(|v| f32::from(v) / 255.0);
+    blend(bg, [r, g, b, a * HALO])
+}
+
 /// Below this zoom, places and points keep a free row above and below and two free columns each side.
 const SPARSE_BELOW: f64 = 10.0;
 
@@ -1071,7 +1083,7 @@ const SPARSE_BELOW: f64 = 10.0;
 /// segment that holds them, in a row where it runs within ±20° of level, else a character per column (or row), a
 /// step down at each. A name takes its cells and one free cell each side – places and points below zoom 10 a row
 /// above and below and two cells each side too, so the towns of a country do not crowd –; one that would touch a
-/// placed name is left out. The cells keep their background.
+/// placed name is left out. The cells of a name get the theme's halo over their background (`haloed`).
 fn labels(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, grid: &mut [Cell]) {
     let (cols, rows) = (i64::from(view.cols), i64::from(view.rows));
     let zoom = view.zoom as f32;
@@ -1102,6 +1114,7 @@ fn labels(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, grid: &mut [Cel
                 at: level(width, r.floor() as i64, col),
                 text: l.name.clone(),
                 colour: [look.color[0], look.color[1], look.color[2]],
+                halo: look.halo,
                 symbol,
                 point: true,
             });
@@ -1170,6 +1183,7 @@ fn labels(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, grid: &mut [Cel
                     at,
                     text: l.name.clone(),
                     colour: [look.color[0], look.color[1], look.color[2]],
+                    halo: look.halo,
                     symbol: None,
                     point: false,
                 });
@@ -1226,7 +1240,7 @@ fn labels(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, grid: &mut [Cel
                     continue;
                 }
                 let at = (row * cols + col) as usize;
-                let bg = grid[at].bg;
+                let bg = haloed(grid[at].bg, l.halo);
                 grid[at] = Cell { ch, fg: l.colour, bg };
                 // A wide character covers the next cell too; that cell is left as a space for the terminal to
                 // overdraw.
@@ -1239,7 +1253,7 @@ fn labels(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, grid: &mut [Cel
         } else {
             for (ch, &(r, c)) in l.text.chars().zip(&l.at) {
                 let at = (r * cols + c) as usize;
-                grid[at] = Cell { ch, fg: l.colour, bg: grid[at].bg };
+                grid[at] = Cell { ch, fg: l.colour, bg: haloed(grid[at].bg, l.halo) };
             }
         }
     }
@@ -1332,6 +1346,12 @@ mod tests {
         let row: String = grid[16 * 64..17 * 64].iter().map(|c| c.ch).collect();
         assert!(row.contains("Erfurt"), "the larger town wins: {row:?}");
         assert!(!row.contains("Weimar"), "{row:?}");
+        // The theme's halo over the background behind the name.
+        let at = (16 * 64..17 * 64).find(|&at| grid[at].ch == 'E').unwrap();
+        let halo = theme.label(Class::Town, 2.0).unwrap().halo;
+        assert_eq!(grid[at].bg, haloed(rgb(theme.background()), halo));
+        assert_eq!(haloed([0, 0, 0], [255, 255, 255, 255]), [179, 179, 179]);
+        assert_eq!(haloed([10, 20, 30], [255, 255, 255, 0]), [10, 20, 30], "no halo, no change");
         let off = render(&tile, 64, 32, false);
         let row: String = off[16 * 64..17 * 64].iter().map(|c| c.ch).collect();
         assert!(!row.contains("Erfurt"), "names off: {row:?}");
