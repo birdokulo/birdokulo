@@ -9,7 +9,9 @@
 # context holds the program as <platform>/birdokulo-map-prep (e.g. linux/amd64/…) and LICENSE, THIRD_PARTY_LICENSES.txt.
 # It runs as an unprivileged user, writes nothing (Mesa's shader cache is off; a read-only root file system works)
 # and serves the tile set in /data. Usage: docs/operation.md, "Raster images without a GPU".
-FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+# Pulled from Google's mirror of Docker Hub's official images (same digest, checked 2026-12-16): Docker Hub refused
+# the release runners of 0.2.6 three times ("incorrect username or password" on an anonymous pull).
+FROM mirror.gcr.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ARG TARGETPLATFORM
 ARG VERSION=dev
 RUN apt-get update \
