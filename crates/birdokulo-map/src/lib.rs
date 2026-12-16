@@ -88,6 +88,9 @@ pub const ZOOM_LIMITS: (f64, f64) = (0.0, 22.0);
 const MAX_IN_FLIGHT: usize = 12;
 #[cfg(feature = "gpu")]
 const MAX_LABELS: usize = 600;
+#[cfg(feature = "gpu")]
+/// Milliseconds a label takes to fade in or out by default ([`Map::set_label_fade`]).
+pub const DEFAULT_LABEL_FADE_MS: f64 = 200.0;
 
 /// Vertical field of view: the camera is 1.5 viewport heights above the centre (as in other web maps).
 const FOV_Y: f64 = 0.643_501_108_793_284_4; // 2 · atan(1/3)
@@ -424,6 +427,8 @@ pub struct Map {
     /// how many, and the milliseconds label placement took with the test.
     occlusion: bool,
     occlusion_stats: (u32, f64),
+    /// Labels fading in and out across frames ([`Map::set_label_fade`]).
+    fades: labels::Fades,
     /// 3D add-ons laid over the tiles, and tiles waiting for theirs (`addons`, 0.2.2).
     addons: addons::Addons,
 }
@@ -524,6 +529,7 @@ impl Map {
             device_fault,
             occlusion: true,
             occlusion_stats: (0, 0.0),
+            fades: labels::Fades::new(DEFAULT_LABEL_FADE_MS),
             addons: addons::Addons::default(),
         }
     }
@@ -578,6 +584,7 @@ impl Map {
         self.camera.height = height.max(1);
         self.camera.pixel_ratio = pixel_ratio;
         self.gpu.resize(self.camera.width, self.camera.height);
+        self.fades.reset();
         self.moved();
     }
 
@@ -587,8 +594,10 @@ impl Map {
         (lon, lat, self.camera.zoom)
     }
 
+    /// Jumps there: labels show at once instead of fading ([`Map::set_label_fade`]).
     pub fn set_view(&mut self, lon: f64, lat: f64, zoom: f64) {
         self.motion.stop();
+        self.fades.reset();
         let (x, y) = lon_lat_to_world(lon, lat);
         self.camera.x = x;
         self.camera.y = y;
@@ -619,6 +628,12 @@ impl Map {
     /// edge, at the current pitch and bearing (a tilted view shows the box's near side larger: the box is fitted as
     /// it appears, not as seen from above). The zoom stays within the zoom range; returns the zoom chosen.
     pub fn fit_bounds(&mut self, west: f64, south: f64, east: f64, north: f64, padding: f64) -> f64 {
+        self.fades.reset();
+        self.fit(west, south, east, north, padding)
+    }
+
+    /// [`Map::fit_bounds`] without the jump for the labels (for [`Map::fit_bounds_animated`]).
+    pub(crate) fn fit(&mut self, west: f64, south: f64, east: f64, north: f64, padding: f64) -> f64 {
         self.motion.stop();
         let (west, east) = (west.min(east), west.max(east));
         let (south, north) = (south.min(north), south.max(north));
@@ -726,6 +741,7 @@ impl Map {
         }
         self.set_footprints(on);
         self.two_d = on;
+        self.fades.reset();
         self.moved();
     }
 
@@ -1156,6 +1172,8 @@ impl Map {
             &mut self.atlas,
             &text,
         );
+        // Kept for the labels that fade out in the next frames.
+        self.fades.last = text;
         self.dirty = false;
         stats.cpu_ms = now_ms() - started;
         stats.gpu_ms = self.gpu.gpu_ms();
@@ -1190,7 +1208,7 @@ impl Map {
                 buildings,
             )
         });
-        let (out, count, hidden) = labels::place(
+        let (mut out, count, hidden, placed) = labels::place(
             &self.camera,
             &self.theme,
             &inputs,
@@ -1202,8 +1220,26 @@ impl Map {
             surface.as_ref(),
         );
         stats.labels = count;
+        let dt = self.motion.take_fade_ms();
+        let fading = self.fades.apply(&self.camera, placed, &mut out, dt);
+        self.motion.set_fading(fading);
         self.occlusion_stats = (hidden, now_ms() - started);
         out
+    }
+
+    /// Labels fade in when they are placed and out when they are not any more, over `ms` milliseconds (0: they
+    /// appear and go at once, as before 0.2.6; default [`DEFAULT_LABEL_FADE_MS`]). While labels fade, the map
+    /// counts as animating ([`Map::is_animating`], [`Map::needs_redraw`]); time passes as for every animation – with
+    /// the frames, or with [`Map::tick`] where the host ticks. A jump ([`Map::set_view`], [`Map::fit_bounds`], a
+    /// resize, [`Map::set_2d`]) and the first frame show labels at once.
+    pub fn set_label_fade(&mut self, ms: f64) {
+        self.fades.duration_ms = if ms.is_finite() { ms.clamp(0.0, 10_000.0) } else { 0.0 };
+        self.fades.reset();
+        self.dirty = true;
+    }
+
+    pub fn label_fade(&self) -> f64 {
+        self.fades.duration_ms
     }
 
     /// Labels whose anchor is hidden from the camera by buildings or hills are left out (`true`, the default) or

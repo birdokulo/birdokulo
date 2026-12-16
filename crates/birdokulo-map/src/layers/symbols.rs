@@ -54,6 +54,9 @@ pub struct Symbols {
     pub pixels: Vec<u8>,
     /// Rows of the atlas changed since the last upload.
     pub dirty: Option<(u32, u32)>,
+    /// Grows whenever a symbol is added, removed or moves in the atlas (point layers drawn from buffers of their
+    /// own write their symbols again).
+    pub rev: u64,
     shelf: (u32, u32, u32),
     ratio: f32,
 }
@@ -65,6 +68,7 @@ impl Default for Symbols {
             placed: HashMap::new(),
             pixels: vec![0; (ATLAS * ATLAS * 4) as usize],
             dirty: None,
+            rev: 0,
             shelf: (0, 0, 0),
             ratio: 1.0,
         }
@@ -180,12 +184,14 @@ impl Symbols {
     }
 
     pub fn remove(&mut self, id: u32) -> bool {
+        self.rev += 1;
         self.placed.remove(&id);
         self.sources.remove(&id).is_some()
     }
 
     /// Draws a symbol into the atlas; when it is full, all of them again from the start.
     fn place(&mut self, id: u32) -> Result<(), String> {
+        self.rev += 1;
         if self.try_place(id) {
             return Ok(());
         }
@@ -199,6 +205,7 @@ impl Symbols {
     }
 
     fn repack(&mut self) {
+        self.rev += 1;
         self.placed.clear();
         self.pixels.fill(0);
         self.shelf = (0, 0, 0);

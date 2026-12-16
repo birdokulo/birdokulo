@@ -288,10 +288,10 @@ function (CI checks that it compiles as C99 and matches the library's symbols). 
 and byte buffers; strings the library returns stay valid until the next call of the same function on the same map;
 the library owns its buffers (tile bytes, points), so a host needs no allocator. One map is used from one thread.
 
-**ABI version:** `birdokulo_map_abi_version()` returns `major << 16 | minor` – today **1.4** (`BIRDOKULO_MAP_ABI_MAJOR`,
+**ABI version:** `birdokulo_map_abi_version()` returns `major << 16 | minor` – today **1.5** (`BIRDOKULO_MAP_ABI_MAJOR`,
 `_MINOR` in the header). A minor version only adds functions; a major version changes or removes one. Check it
 before the first call: the same major and at least the minor the host was written for. The ABI version is separate
-from the release version (0.2.0 ships ABI 1.1, 0.2.1 ABI 1.2, 0.2.2 ABI 1.3, 0.2.3 ABI 1.4). The header declares its functions
+from the release version (0.2.0 ships ABI 1.1, 0.2.1 ABI 1.2, 0.2.2 ABI 1.3, 0.2.3 to 0.2.5 ABI 1.4, 0.2.6 ABI 1.5). The header declares its functions
 `extern "C"` for C++ hosts (since 0.2.2; before, a C++ host had to wrap the `#include` itself).
 
 **Errors are values:** `birdokulo_map_new` returns NULL when the GPU cannot draw; `birdokulo_map_error(NULL)` then
@@ -389,7 +389,8 @@ GitHub releases are the right host for the archives every month or another host 
 
 ## Headless drawing in CI
 
-The job `snapshot` of `map.yml` draws four fixed views (2D in cigno, korvo and amtlich; 3D tilted and turned) of a
+The job `snapshot` of `map.yml` draws six fixed views (2D and 3D – tilted and turned – in cigno, korvo and amtlich;
+the 3D views of korvo and amtlich since 0.2.6) of a
 synthetic town (`tests/fixtures/map/musterstadt.osm`, converted with osmium and prepared with
 `birdokulo-map-prep build --buildings`) with the snapshot example on a Linux runner without a GPU: Mesa's lavapipe,
 Vulkan on the CPU (`scripts/render-fixtures.sh`). `scripts/compare-images.py` compares them with
@@ -403,7 +404,7 @@ check them in under `tests/fixtures/map/reference/` with the Mesa version from t
 change to the engine changes the pictures on purpose, or when the runner's Mesa changes them. **OPEN:** until the
 first references are checked in, the job only draws (the comparison says so and passes); the tolerance is a first
 guess until lavapipe's pictures of two runs have been compared. Locally the script draws the same views with the
-machine's GPU (checked 2026-12-12 on Metal).
+machine's GPU (checked 2026-12-12 on Metal, the six views on 2026-12-16).
 
 New in ABI 1.2 (0.2.1; see "Embedding"): `birdokulo_map_context_new`, `_context_free`, `_context_adapter`,
 `birdokulo_map_new_in`, `_new_for_surface`, `_present`, `_rotate_tilt_around`, `_fling`, `_ease_to`,
@@ -419,6 +420,10 @@ into IOSurfaces"; on platforms other than iOS and macOS they exist and fail with
 `birdokulo_map_set_surface`: a surface map's surface taken away (handle NULL) and given again – the map keeps its
 size, tiles and settings, `present` returns 1 in between (see "Flutter without a copy", Android). The WASM module's
 `abi_version()` says 1.4; the web has nothing like them.
+
+New in ABI 1.5 (0.2.6): `birdokulo_map_set_label_fade` and `_label_fade` – labels that fade in and out (see
+"Labels"). The WASM module has them as `set_label_fade` and `label_fade`, and its `abi_version()` says 1.5; the
+TypeScript SDK as `labelFade` and `setLabelFade`, the Flutter package as `MapEngine.setLabelFade`.
 
 ## Embedding
 
@@ -446,7 +451,7 @@ Window ids are passed cast to a pointer.
 | 6 | Linux | `wl_surface *` | `wl_display *` (required) | passed in CI with Vulkan (weston headless, lavapipe). With GL (llvmpipe) the frame draws but cannot be read back – wgpu's OpenGL backend cannot copy from a surface (`present_read` gives error 3), and Wayland has no copy of the window: skipped by design, not checked |
 | 7 | Linux | Xlib `Window` | `Display *` | passed in CI (Xvfb; Vulkan by lavapipe, GL by llvmpipe), the window read back from the X server too – with GL only from there (`present_read` cannot copy from a GL surface) |
 | 8 | Linux | XCB window id | `xcb_connection_t *` | passed in CI (Xvfb, lavapipe), the window read back from the X server too |
-| 9 | Windows (XAML) | `ISwapChainPanelNative *` of a `SwapChainPanel` (DX12) | NULL | host program `windows/swapchainpanel.cpp` (system XAML in a XAML island) added in 0.2.3, built and run in CI – OPEN until its first run; WinUI 3's panel (Windows App SDK) not run (OPEN) |
+| 9 | Windows (XAML) | `ISwapChainPanelNative *` of a `SwapChainPanel` (DX12) | NULL | host program `windows/swapchainpanel.cpp` (system XAML in a XAML island) added in 0.2.3, built and run in CI – did not compile until 0.2.6 (see "Host programs without an SDK"), OPEN until its first passing run; WinUI 3's panel (Windows App SDK) not run (OPEN) |
 | 10 | Windows | `IDCompositionVisual *` (DX12) | NULL | passed in CI (the runner's session has DirectComposition; where it has not, skipped with a warning) |
 
 A kind the platform does not have fails with error 3 and a message. On Linux, wgpu picks Vulkan or GL (EGL) for the
@@ -580,7 +585,11 @@ GPU.
 Not run locally (no machine for it here): Linux, Windows and Android. All of them passed in CI on 2026-12-13 (*Map
 packages* on main, run 49154055361; Wayland with GL skipped by design). The SwapChainPanel host (0.2.3) has not run
 yet: its CI step reports without failing until it has passed once, and exits with 77 (skipped, with a warning) where
-the session cannot host XAML – OPEN until then. It covers the system XAML panel (`Windows.UI.Xaml`, as UWP apps
+the session cannot host XAML – OPEN until then. Up to 0.2.5 it did not compile (CI on 2026-12-16: `'WindowsXamlManager':
+is not a member of 'winrt::Windows::UI::Xaml::Hosting'`): `cppwinrt -in sdk` projects only the UAP platform's
+contracts, and the XAML island's classes are in `Windows.UI.Xaml.Hosting.HostingContract`, a desktop extension
+contract. Since 0.2.6 `run.cmd` projects the SDK's `UnionMetadata\<version>\Windows.winmd` (every contract; `sdk+`
+where it is missing) – OPEN until the next CI run. It covers the system XAML panel (`Windows.UI.Xaml`, as UWP apps
 use); WinUI 3's (`Microsoft.UI.Xaml`, Windows App SDK) needs the SDK's NuGet packages and runtime and is not run
 (OPEN).
 
@@ -1756,7 +1765,21 @@ already taken, so a test costs a few boxes, not all of them.
   a label whose ray hits something is left out. Measured (Berlin Mitte z16.5, pitch 60°, bearing 20°, 1600 × 1000 at
   ratio 2, M1 Max, snapshot): 63 labels left out (63 placed instead of 74), label placement 1.20–1.25 ms with the test
   against 1.09–1.31 ms without (≈ 0.1–0.2 ms, within noise); `birdokulo_map_stat` 8/9 report both per frame.
-  Labels are left out, not faded (fading needs state across frames; OPEN).
+  Labels hidden so are left out; since 0.2.6 they fade out (below).
+- **Fading** (since 0.2.6; `set_label_fade(ms)`, default 200 ms, 0 as before): placement still starts afresh every
+  frame, but each placed label has a key – its class, its name and its place in the world (to about 2 m, so the
+  same label from tiles of different levels keeps it) – and an opacity that follows it across frames. A label that
+  is placed fades in from where it was (new ones from nothing); one that is no longer placed – pushed out by
+  another, hidden, out of the view, its tile gone – fades out, drawn from the last frame's quads, moved with its
+  anchor (not laid out again) and without taking room from others. Text and halo fade together. Time passes as
+  for every animation: with the frames, or with `tick` where the host ticks; while labels fade the map counts as
+  animating (`is_animating`, `needs_redraw`), so hosts that draw on demand keep drawing until it settles. A jump
+  (`set_view`, `fit_bounds`, a resize, `set_2d`) and the first frame show the labels at once, so snapshots, raster
+  tiles and screenshots after `set_view` are as before; an animated move (`ease_to`, `fit_bounds_animated`, a
+  fling) fades. The cost: one hash per placed label and a copy of the fading ones' quads (a few hundred vertices);
+  not measured separately, within the noise of label placement (OPEN). Street names along lines change their
+  anchors at integer zoom levels (see "Along lines"), so there they cross-fade. Host labels and the marker do not
+  fade (OPEN).
 - **Style:** size, colour (by zoom, since 0.2.3), halo, capitals, italic (since 0.2.3) and zoom range per class
   from the theme (`Theme::label`); the symbols' background, symbol and halo colours (by zoom, since 0.2.4) from the
   theme too (`Theme::symbol`), and the marker takes the theme's colours.
@@ -1782,9 +1805,12 @@ data again. Limits: 65 536 tokens; labels at most 64 characters.
 
 **Drawing.** Features are bucketed by z10 tiles (by the centre of their box) in f32 tile units – no precision loss
 at any zoom –, polygons triangulated with earcutr. Lines and outlines are segments widened on the screen (so their
-width is in pixels at every pitch). Points are discs, rings or symbols, projected on the CPU each frame and drawn as
-quads of a fixed pixel size. Everything is lifted onto the terrain (heights looked up on the CPU per vertex, again
-when terrain tiles arrive). Order, from below:
+width is in pixels at every pitch). Points are discs, rings or symbols drawn as quads of a fixed pixel size; since
+0.2.6 they are bucketed by z10 tiles too, written into buffers of their own (again when the points, their look, the
+symbols or the terrain change) and projected in the vertex shader – a frame does no work per point on the CPU. Only
+clusters (at zoom levels a layer clusters at) and points with labels are still projected on the CPU each frame.
+Everything is lifted onto the terrain (heights looked up on the CPU per vertex, again when terrain tiles arrive).
+Order, from below:
 
 | Stage | Where | What |
 |---|---|---|
@@ -1792,8 +1818,20 @@ when terrain tiles arrive). Order, from below:
 | points | after buildings, before the map's labels | point layers |
 | top | after the map's labels | every layer with `above_labels` |
 
-Within a stage the layers' order applies (`layer_set_order`; later is on top), within a layer the input order.
-Host layers do not test depth: hills do not hide them (OPEN).
+Within a stage the layers' order applies (`layer_set_order`; later is on top), within a layer the input order (points
+drawn from buckets: within each z10 tile; since 0.2.6).
+
+**Depth** (since 0.2.6): in 3D (terrain shown) host layers test the depth of the ground and the buildings without
+writing it, so hills hide what lies behind them. For the test every point of a feature is moved towards the camera
+along its ray – by 60 m (`DEPTH_LIFT_METRES`) plus 0.3 % of its distance –, so that features lying on the ground
+win against the ground mesh, and buildings near a point (the house a shop is in, the houses along a street) do not
+hide it, while hills and buildings farther in front do. A cluster's count is tested at its point's depth; a host
+label is left out where the map's label test (see "Labels", hidden by buildings and hills) finds its point hidden.
+`"depth_test": false` in a layer's style draws it over everything of its stage, as before 0.2.6; in 2D nothing is
+tested. Polygons and lines are not cut to the terrain: a long edge over a hill runs straight and may dip into it –
+features with long edges over hilly ground need more points, or `depth_test` off. Checked on Metal with the
+`layers` example over the Wetterstein (with the 3D add-on for Germany, pitch 80°): points and lines behind the ridges are
+hidden, the others unchanged; WebGPU and WebGL 2 in the browser: OPEN.
 
 **Style** – a JSON object; keys left out keep their value, unknown keys are refused with their path:
 
@@ -1801,6 +1839,7 @@ Host layers do not test depth: hills do not hide them (OPEN).
 |---|---|---|
 | `visible`, `min_zoom`, `max_zoom` | bool, zoom levels | `true`, 0, 24 |
 | `above_labels` | draw over the map's labels | `false` |
+| `depth_test` | in 3D, hidden by hills (and by buildings more than 60 m in front; see "Depth"; since 0.2.6) | `true` |
 | `color`, `colors` | colour; colours by token (`#rgb`, `#rrggbb`, `#rrggbbaa`) | `#2563eb`, none |
 | `opacity` | polygon fill, raster image | 1 |
 | `width`, `radius` | line width, point radius in logical pixels: a number or `[[zoom, px], …]` | 2, 5 |
@@ -1895,7 +1934,17 @@ with 25 000 polygons – every fifth with a hole –, 200 lines, 50 000 points, 
 
 Handing over all of it: 11–12 ms; the first frame (bucketing, triangulation, clusters, upload): 105–146 ms against
 31 ms without host data; a pick 1.7–3 ms (44 or 165 hits). 50 000 points drawn unclustered cost about 8 ms of CPU
-per frame (projection on the CPU) – smooth with clustering, borderline without (OPEN: projection on the GPU). In the
+per frame (projection on the CPU) – smooth with clustering, borderline without. Since 0.2.6 they are projected on the
+GPU (see "Drawing"): the same benchmark on 2026-12-16 (same machine, best of five runs each, old and new build in
+turn on a heavily loaded machine – the absolute numbers are higher than above, compare within a row):
+
+| | CPU before (0.2.5) | CPU after (0.2.6) | Frame before | Frame after |
+|---|---|---|---|---|
+| not clustered, z11.5 | 3.7–5.1 ms | 1.5–1.8 ms | 15–19 ms | 10–16 ms |
+| clustered, z11.5 (still on the CPU) | 0.73–0.81 ms | 0.72–0.75 ms | 5.9–6.9 ms | 6.0–7.6 ms |
+| not clustered, z16.3, pitch 55, bearing 30 | 2.5–2.6 ms | 1.5–1.7 ms | 8.4–11.9 ms | 7.6–8.3 ms |
+
+The GPU part did not grow measurably (its numbers vary by a factor of two between runs here). In the
 browser pane (WebGPU and WebGL 2) the Solid example with 5 000 points and 300 polygons ran and picked (0.3–0.9 ms).
 
 ## Measurements

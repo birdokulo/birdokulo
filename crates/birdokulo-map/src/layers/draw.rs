@@ -20,23 +20,24 @@ pub enum Stage {
     Top = 2,
 }
 
-/// Bytes of one draw's uniform (matrix, parameters, texture transform) and their stride.
-const UNIFORM_LEN: u64 = 96;
+/// Bytes of one draw's uniform (matrix, parameters, texture transform, depth test) and their stride.
+const UNIFORM_LEN: u64 = 112;
 const UNIFORM_STRIDE: u64 = 256;
 /// Bytes per fill vertex (x, y, metres) and its colour; per segment (two ends) and its colour and flags; per point
-/// instance.
+/// instance (x, y, metres; half size, lift, mode; atlas box; fill, outline; outline width).
 pub const FILL_VERTEX_LEN: u64 = 12;
 pub const SEGMENT_LEN: u64 = 24;
 pub const SEGMENT_STYLE_LEN: u64 = 8;
-pub const POINT_LEN: u64 = 52;
+pub const POINT_LEN: u64 = 56;
 /// Points of a raster tile's grid per side.
 pub const GRID: u32 = 17;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-/// One draw.
+/// One draw; `depth`: tested against the depth of the ground and buildings (3D, the layer's `depth_test`).
 #[derive(Debug)]
 pub enum Item {
     Fill {
+        depth: bool,
         uniform: u32,
         geometry: wgpu::Buffer,
         style: wgpu::Buffer,
@@ -44,54 +45,68 @@ pub enum Item {
         count: u32,
     },
     Segments {
+        depth: bool,
         uniform: u32,
         geometry: wgpu::Buffer,
         style: wgpu::Buffer,
         count: u32,
     },
-    /// Instances of this frame's point buffer.
+    /// Instances of a layer's own point buffer, or (none) of this frame's.
     Points {
+        depth: bool,
+        uniform: u32,
+        buffer: Option<wgpu::Buffer>,
         range: std::ops::Range<u32>,
     },
-    /// Vertices of this frame's text buffer.
+    /// Vertices of this frame's text buffer (tested against their own depth, 0 where nothing hides them).
     Text {
         range: std::ops::Range<u32>,
     },
     Raster {
+        depth: bool,
         uniform: u32,
         mesh: wgpu::Buffer,
         group: wgpu::BindGroup,
     },
 }
 
-/// What a frame draws: uniforms, point instances, text, and the draws of each stage.
+/// What a frame draws: uniforms, point instances, text (and the depth of each text vertex), and the draws of each
+/// stage.
 #[derive(Debug, Default)]
 pub struct Frame {
     pub uniforms: Vec<u8>,
     pub points: Vec<u8>,
     pub text: Vec<TextVertex>,
+    pub text_depth: Vec<f32>,
     pub items: [Vec<Item>; 3],
 }
 
 impl Frame {
-    /// Adds one draw's uniform; returns its offset.
-    pub fn uniform(&mut self, matrix: &[f32; 16], params: [f32; 4], uv: [f32; 4]) -> u32 {
+    /// Adds one draw's uniform; returns its offset. `depth`: see `Draw::depth` in `layers.wgsl`.
+    pub fn uniform(&mut self, matrix: &[f32; 16], params: [f32; 4], uv: [f32; 4], depth: [f32; 4]) -> u32 {
         let at = self.uniforms.len() as u32;
-        for f in matrix.iter().chain(&params).chain(&uv) {
+        for f in matrix.iter().chain(&params).chain(&uv).chain(&depth) {
             self.uniforms.extend_from_slice(&f.to_le_bytes());
         }
         self.uniforms.resize(at as usize + UNIFORM_STRIDE as usize, 0);
         at
     }
+
+    /// Adds text quads, all at one depth (0: not tested).
+    pub fn add_text(&mut self, quads: Vec<TextVertex>, depth: f32) {
+        self.text_depth.extend(std::iter::repeat_n(depth, quads.len()));
+        self.text.extend(quads);
+    }
 }
 
+/// Pipelines of each kind: without (0) and with (1) the depth test.
 #[derive(Debug)]
 pub struct Pipelines {
-    fill: wgpu::RenderPipeline,
-    segment: wgpu::RenderPipeline,
-    point: wgpu::RenderPipeline,
+    fill: [wgpu::RenderPipeline; 2],
+    segment: [wgpu::RenderPipeline; 2],
+    point: [wgpu::RenderPipeline; 2],
     text: wgpu::RenderPipeline,
-    raster: wgpu::RenderPipeline,
+    raster: [wgpu::RenderPipeline; 2],
     uniform_layout: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
     uniform_group: wgpu::BindGroup,
@@ -104,6 +119,7 @@ pub struct Pipelines {
     grid_count: u32,
     points: wgpu::Buffer,
     text_vertices: wgpu::Buffer,
+    text_depth: wgpu::Buffer,
     items: [Vec<Item>; 3],
 }
 
@@ -188,12 +204,12 @@ impl Pipelines {
             blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             write_mask: wgpu::ColorWrites::ALL,
         })];
-        // Host layers neither test nor write depth: they lie on the ground in the order of their stage, and what is
-        // drawn later (buildings, labels) covers them.
-        let depth = wgpu::DepthStencilState {
+        // Host layers never write depth: they lie on the ground in the order of their stage, and what is drawn later
+        // (buildings, labels) covers them. In 3D they test it (`layers.wgsl`): hills hide them.
+        let depth = |tested: bool| wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(false),
-            depth_compare: Some(wgpu::CompareFunction::Always),
+            depth_compare: Some(if tested { wgpu::CompareFunction::LessEqual } else { wgpu::CompareFunction::Always }),
             stencil: Default::default(),
             bias: Default::default(),
         };
@@ -201,7 +217,8 @@ impl Pipelines {
                         layout: &wgpu::PipelineLayout,
                         vs: &str,
                         fs: &str,
-                        buffers: &[Option<wgpu::VertexBufferLayout<'_>>]| {
+                        buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+                        depth: wgpu::DepthStencilState| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
@@ -212,7 +229,7 @@ impl Pipelines {
                     buffers,
                 },
                 primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(depth.clone()),
+                depth_stencil: Some(depth),
                 multisample: wgpu::MultisampleState { count: crate::SAMPLE_COUNT, ..Default::default() },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
@@ -224,7 +241,14 @@ impl Pipelines {
                 cache: None,
             })
         };
-        let fill = pipeline(
+        let variants = |label: &str,
+                        layout: &wgpu::PipelineLayout,
+                        vs: &str,
+                        fs: &str,
+                        buffers: &[Option<wgpu::VertexBufferLayout<'_>>]| {
+            [false, true].map(|tested| pipeline(label, layout, vs, fs, buffers, depth(tested)))
+        };
+        let fill = variants(
             "birdokulo-map layer fill",
             &plain,
             "vs_layer_fill",
@@ -242,7 +266,7 @@ impl Pipelines {
                 }),
             ],
         );
-        let segment = pipeline(
+        let segment = variants(
             "birdokulo-map layer segment",
             &plain,
             "vs_layer_segment",
@@ -260,7 +284,7 @@ impl Pipelines {
                 }),
             ],
         );
-        let point = pipeline(
+        let point = variants(
             "birdokulo-map layer point",
             &textured,
             "vs_layer_point",
@@ -269,23 +293,32 @@ impl Pipelines {
                 array_stride: POINT_LEN,
                 step_mode: wgpu::VertexStepMode::Instance,
                 attributes: &wgpu::vertex_attr_array![
-                    0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32x4, 4 => Unorm8x4, 5 => Unorm8x4,
+                    0 => Float32x3, 1 => Float32x2, 2 => Float32x2, 3 => Float32x4, 4 => Unorm8x4, 5 => Unorm8x4,
                     6 => Float32
                 ],
             })],
         );
+        // Text carries its own depth: 0 (in front of everything) where nothing is to hide it.
         let text = pipeline(
             "birdokulo-map layer text",
             &text_layout,
             "vs_layer_text",
             "fs_layer_text",
-            &[Some(wgpu::VertexBufferLayout {
-                array_stride: TEXT_VERTEX_LEN as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Unorm8x4, 3 => Unorm8x4],
-            })],
+            &[
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: TEXT_VERTEX_LEN as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Unorm8x4, 3 => Unorm8x4],
+                }),
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: 4,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![4 => Float32],
+                }),
+            ],
+            depth(true),
         );
-        let raster = pipeline(
+        let raster = variants(
             "birdokulo-map layer raster",
             &textured,
             "vs_layer_raster",
@@ -346,6 +379,7 @@ impl Pipelines {
             grid_count: grid.len() as u32,
             points: vertex_buffer(device, "birdokulo-map layer points", 4096 * POINT_LEN),
             text_vertices: vertex_buffer(device, "birdokulo-map layer text", 4096 * TEXT_VERTEX_LEN as u64),
+            text_depth: vertex_buffer(device, "birdokulo-map layer text depth", 4096 * 4),
             items: Default::default(),
         }
     }
@@ -439,6 +473,14 @@ impl Pipelines {
         if !text.is_empty() {
             queue.write_buffer(&self.text_vertices, 0, &text);
         }
+        let depth: Vec<u8> = frame.text_depth.iter().flat_map(|d| d.to_le_bytes()).collect();
+        if depth.len() as u64 > self.text_depth.size() {
+            self.text_depth =
+                vertex_buffer(device, "birdokulo-map layer text depth", (depth.len() as u64).next_power_of_two());
+        }
+        if !depth.is_empty() {
+            queue.write_buffer(&self.text_depth, 0, &depth);
+        }
         self.items = frame.items;
     }
 
@@ -447,35 +489,36 @@ impl Pipelines {
         let items = &self.items[stage as usize];
         for item in items {
             match item {
-                Item::Fill { uniform, geometry, style, index, count } => {
-                    pass.set_pipeline(&self.fill);
+                Item::Fill { depth, uniform, geometry, style, index, count } => {
+                    pass.set_pipeline(&self.fill[*depth as usize]);
                     pass.set_bind_group(1, &self.uniform_group, &[*uniform]);
                     pass.set_vertex_buffer(0, geometry.slice(..));
                     pass.set_vertex_buffer(1, style.slice(..));
                     pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..*count, 0, 0..1);
                 }
-                Item::Segments { uniform, geometry, style, count } => {
-                    pass.set_pipeline(&self.segment);
+                Item::Segments { depth, uniform, geometry, style, count } => {
+                    pass.set_pipeline(&self.segment[*depth as usize]);
                     pass.set_bind_group(1, &self.uniform_group, &[*uniform]);
                     pass.set_vertex_buffer(0, geometry.slice(..));
                     pass.set_vertex_buffer(1, style.slice(..));
                     pass.draw(0..6, 0..*count);
                 }
-                Item::Points { range } => {
-                    pass.set_pipeline(&self.point);
-                    pass.set_bind_group(1, &self.uniform_group, &[0]);
+                Item::Points { depth, uniform, buffer, range } => {
+                    pass.set_pipeline(&self.point[*depth as usize]);
+                    pass.set_bind_group(1, &self.uniform_group, &[*uniform]);
                     pass.set_bind_group(3, &self.symbol_group, &[]);
-                    pass.set_vertex_buffer(0, self.points.slice(..));
+                    pass.set_vertex_buffer(0, buffer.as_ref().unwrap_or(&self.points).slice(..));
                     pass.draw(0..6, range.clone());
                 }
                 Item::Text { range } => {
                     pass.set_pipeline(&self.text);
                     pass.set_vertex_buffer(0, self.text_vertices.slice(..));
+                    pass.set_vertex_buffer(1, self.text_depth.slice(..));
                     pass.draw(range.clone(), 0..1);
                 }
-                Item::Raster { uniform, mesh, group } => {
-                    pass.set_pipeline(&self.raster);
+                Item::Raster { depth, uniform, mesh, group } => {
+                    pass.set_pipeline(&self.raster[*depth as usize]);
                     pass.set_bind_group(1, &self.uniform_group, &[*uniform]);
                     pass.set_bind_group(3, group, &[]);
                     pass.set_vertex_buffer(0, mesh.slice(..));

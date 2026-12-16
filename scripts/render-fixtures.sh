@@ -28,5 +28,7 @@ done <<'EOF'
 3d-cigno 13.1018 52.0992 16.5 55 30 cigno
 2d-korvo 13.1025 52.1000 15 0 0 korvo
 2d-amtlich 13.1025 52.1000 14 0 0 amtlich
+3d-korvo 13.1018 52.0992 16.5 55 30 korvo
+3d-amtlich 13.1018 52.0992 16.5 55 30 amtlich
 EOF
 ls -l "$out"/*.png

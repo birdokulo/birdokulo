@@ -160,3 +160,33 @@ fn refuses_what_does_not_fit() {
     m.raster_loaded(r, TileId::new(1, 0, 0), &[0; 16], 2, 2).unwrap();
     assert!((m.metres_per_pixel() - m.camera.pixel_ratio / m.camera.pixels_per_metre()).abs() < 1e-12);
 }
+
+/// Points not clustered are projected on the GPU (since 0.2.6): each is drawn where `project` puts it, tilted and
+/// turned, and again where it was moved to.
+#[test]
+fn points_are_drawn_where_they_are_projected() {
+    let Some(mut m) = map() else { return };
+    m.set_view(13.4, 52.52, 15.0);
+    m.set_orientation(45.0, 30.0);
+    let l = m.layer_add(LayerKind::Points);
+    m.layer_set_points(l, &[1, 2], &[13.4, 52.52, 13.402, 52.521], &[]).unwrap();
+    m.layer_set_style(l, r##"{"color": "#ff0000", "radius": 8, "stroke_width": 0}"##).unwrap();
+    let mut target = Offscreen::new(m.device(), 800, 600);
+    let red = |target: &Offscreen, m: &Map, lon: f64, lat: f64| {
+        let (x, y) = screen(m, lon, lat);
+        let (x, y) = ((x * 2.0) as usize, (y * 2.0) as usize);
+        let p = &target.pixels[(y * 800 + x) * 4..][..4];
+        p[0] > 200 && p[1] < 60 && p[2] < 60
+    };
+    target.render(&mut m).unwrap();
+    assert!(red(&target, &m, 13.4, 52.52) && red(&target, &m, 13.402, 52.521));
+    assert!(!red(&target, &m, 13.401, 52.5205));
+    assert!(m.layer_move_point(l, 2, 13.401, 52.5205).unwrap());
+    target.render(&mut m).unwrap();
+    assert!(red(&target, &m, 13.401, 52.5205) && !red(&target, &m, 13.402, 52.521));
+    // The depth test is a style key; without terrain (2D) nothing changes.
+    m.layer_set_style(l, r#"{"depth_test": false}"#).unwrap();
+    m.set_2d(true);
+    target.render(&mut m).unwrap();
+    assert!(red(&target, &m, 13.4, 52.52));
+}

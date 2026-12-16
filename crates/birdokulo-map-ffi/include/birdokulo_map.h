@@ -17,7 +17,7 @@ extern "C" { // C++ hosts link the unmangled names
 #endif
 
 #define BIRDOKULO_MAP_ABI_MAJOR 1
-#define BIRDOKULO_MAP_ABI_MINOR 4 // 1.0: birdokulo 0.1; 1.1: 0.2 (abi_version, error, project … set_appearance); 1.2: 0.2.1; 1.3: 0.2.2; 1.4: 0.2.3
+#define BIRDOKULO_MAP_ABI_MINOR 5 // 1.0: birdokulo 0.1; 1.1: 0.2 (abi_version, error, project … set_appearance); 1.2: 0.2.1; 1.3: 0.2.2; 1.4: 0.2.3; 1.5: 0.2.6
 
 typedef struct BirdokuloMap BirdokuloMap;
 
@@ -224,6 +224,13 @@ int32_t birdokulo_map_present_iosurface(BirdokuloMap *map);
 // its surface go once the GPU is done with it (release the handle after this returns); birdokulo_map_present then
 // returns 1 until it has a new one. 0 done, -1 not (birdokulo_map_error(NULL) 3, _error_text(NULL) why).
 int32_t birdokulo_map_set_surface(BirdokuloMap *map, uint32_t kind, void *handle, void *display);
+
+// 1.5 (birdokulo 0.2.6) – labels fade in and out across frames (docs/map.md, "Labels"). ms 0: at once (as before);
+// default 200. While labels fade the map is animating (is_animating, needs_redraw; time passes with the frames or
+// with birdokulo_map_tick); set_view, fit_bounds, a resize and set_2d show them at once. Returns the duration in
+// effect (0 to 10000), -1 for a null map.
+double birdokulo_map_set_label_fade(BirdokuloMap *map, double ms);
+double birdokulo_map_label_fade(BirdokuloMap *map);
 
 #ifdef __cplusplus
 }
