@@ -220,6 +220,7 @@ impl MapView {
             glyphs: self.glyphs,
             braille: self.colour == ColourMode::None,
             look: self.look,
+            few_colours: self.colour == ColourMode::Basic16,
         };
         let theme = &self.themes[self.theme];
         let pixels = self.cell_pixels.filter(|_| self.look == Look::Pixels && self.image.is_some());

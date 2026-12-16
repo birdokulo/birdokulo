@@ -227,6 +227,9 @@ pub struct Options {
     /// Thin lines as Braille dots instead of blocks: for a terminal without colours, where blocks show nothing.
     pub braille: bool,
     pub look: Look,
+    /// Areas reduced to background, buildings, water and forest in colours of the 16 (`few_colours`): for a terminal
+    /// with 16 colours, where the nearest of them would make most areas look alike or garish.
+    pub few_colours: bool,
 }
 
 /// A point to mark on the map: where (world) and whether it is the selected one.
@@ -545,10 +548,14 @@ fn areas<'t>(
     theme: &Theme,
     view: &View,
     per_cell: (usize, usize),
+    few: bool,
 ) -> (Raster, Vec<Segment>, std::collections::HashMap<TileId, &'t Tile>) {
     let (cols, rows) = (usize::from(view.cols), usize::from(view.rows));
     let zoom = view.zoom as f32;
-    let mut raster = Raster::new(cols * per_cell.0, rows * per_cell.1, rgb(theme.background()));
+    let dark = theme.is_dark();
+    let colour = |class: Class, normal: [f32; 4]| if few { few_colours(Some(class), dark) } else { normal };
+    let background = if few { rgb(few_colours(None, dark)) } else { rgb(theme.background()) };
+    let mut raster = Raster::new(cols * per_cell.0, rows * per_cell.1, background);
     let to_px = |id: TileId, x: i16, y: i16| {
         let (ox, oy, s) = tile_frame(id);
         let (c, r) = view.to_cell(ox + f64::from(x) * s, oy + f64::from(y) * s);
@@ -573,7 +580,7 @@ fn areas<'t>(
         let tile = by_id[&id];
         let p = t.map(|i| tile.fill_vertices.get(i as usize).map(|v| to_px(id, v.x, v.y)));
         if let [Some(a), Some(b), Some(c)] = p {
-            raster.triangle([a, b, c], look.color_at(zoom), Ink::Area, class as u8);
+            raster.triangle([a, b, c], colour(class, look.color_at(zoom)), Ink::Area, class as u8);
         }
     }
     for &(id, tile) in tiles {
@@ -584,7 +591,7 @@ fn areas<'t>(
             if look.shown(zoom) {
                 raster.triangle(
                     [to_px(id, a.x, a.y), to_px(id, b.x, b.y), to_px(id, c.x, c.y)],
-                    look.color_at(zoom),
+                    colour(a.class, look.color_at(zoom)),
                     Ink::Area,
                     a.class as u8,
                 );
@@ -708,7 +715,7 @@ fn dashes(a: (f64, f64), b: (f64, f64), dash: [f64; 2], mut put: impl FnMut((f64
 /// Draws the tiles into a grid of `view.cols × view.rows` cells, row by row.
 pub fn draw(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, options: Options, markers: &[Marker]) -> Vec<Cell> {
     let (cols, rows) = (usize::from(view.cols), usize::from(view.rows));
-    let (mut raster, segments, by_id) = areas(tiles, theme, view, DOTS);
+    let (mut raster, segments, by_id) = areas(tiles, theme, view, DOTS, options.few_colours);
     if options.look == Look::Text {
         let grid = text(&segments, &by_id, theme, view, &mut raster);
         return finish(grid, tiles, theme, view, options, markers);
@@ -738,7 +745,7 @@ const AREA_SAMPLES: usize = 2;
 pub fn pixels(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, per_cell: (u16, u16)) -> (u32, u32, Vec<[u8; 3]>) {
     let per_cell = (usize::from(per_cell.0.max(1)), usize::from(per_cell.1.max(1)));
     let fine = (per_cell.0 * AREA_SAMPLES, per_cell.1 * AREA_SAMPLES);
-    let (fine, segments, by_id) = areas(tiles, theme, view, fine);
+    let (fine, segments, by_id) = areas(tiles, theme, view, fine, false);
     let mut raster = fine.downsample(AREA_SAMPLES);
     lines(&segments, &by_id, theme, view, &mut raster, (per_cell, 1.0, true));
     (raster.w as u32, raster.h as u32, raster.px)
@@ -867,10 +874,31 @@ fn pattern(class: u8) -> &'static [&'static str] {
     }
 }
 
+/// Relative luminance of an sRGB colour (Rec. 709 weights, without linearising: enough to tell light from dark).
+fn luminance(c: Rgb) -> f32 {
+    (0.2126 * f32::from(c[0]) + 0.7152 * f32::from(c[1]) + 0.0722 * f32::from(c[2])) / 255.0
+}
+
+/// An area's colour where the terminal has 16 colours: the background (`None`) white on light themes and black on
+/// dark ones, buildings grey, water cyan (blue on dark themes), forests and parks green, every other area the
+/// background – each one of xterm's 16 as `colour::ColourMode::Basic16` maps them, so it maps to itself.
+fn few_colours(class: Option<Class>, dark: bool) -> [f32; 4] {
+    let c: Rgb = match (class, dark) {
+        (Some(Class::Water), false) => [0, 205, 205],
+        (Some(Class::Water), true) => [0, 0, 238],
+        (Some(Class::Forest | Class::Park), _) => [0, 205, 0],
+        (Some(c), false) if (8..16).contains(&(c as u8)) => [229, 229, 229],
+        (Some(c), true) if (8..16).contains(&(c as u8)) => [127, 127, 127],
+        (_, false) => [255, 255, 255],
+        (_, true) => [0, 0, 0],
+    };
+    let f = |v: u8| f32::from(v) / 255.0;
+    [f(c[0]), f(c[1]), f(c[2]), 1.0]
+}
+
 /// A colour that stands out from `c` a little: darker on light colours, lighter on dark ones.
 fn shade(c: Rgb) -> Rgb {
-    let lum = (0.2126 * f32::from(c[0]) + 0.7152 * f32::from(c[1]) + 0.0722 * f32::from(c[2])) / 255.0;
-    let (to, by) = if lum > 0.5 { (0.0, 0.35) } else { (255.0, 0.35) };
+    let (to, by) = if luminance(c) > 0.5 { (0.0, 0.35) } else { (255.0, 0.35) };
     c.map(|v| (f32::from(v) + (to - f32::from(v)) * by).round() as u8)
 }
 
@@ -1337,7 +1365,7 @@ mod tests {
             &[(TileId::new(1, 0, 0), tile)],
             &theme,
             &view(cols, rows),
-            Options { names, glyphs: Glyphs::Quadrants, braille: true, look: Look::Blocks },
+            Options { names, glyphs: Glyphs::Quadrants, braille: true, look: Look::Blocks, few_colours: false },
             &[],
         )
     }
@@ -1447,6 +1475,36 @@ mod tests {
     }
 
     #[test]
+    fn sixteen_colours_keep_background_buildings_water_and_forest() {
+        use super::super::colour::ColourMode;
+        let index = |c: [f32; 4]| ColourMode::Basic16.colour(rgb(c));
+        let colour = |i| Some(ratatui::style::Color::Indexed(i));
+        for dark in [false, true] {
+            let bg = few_colours(None, dark);
+            assert_eq!(index(bg), colour(if dark { 0 } else { 15 }));
+            assert_eq!(index(few_colours(Some(Class::Water), dark)), colour(if dark { 4 } else { 6 }));
+            assert_eq!(index(few_colours(Some(Class::Forest), dark)), colour(2));
+            assert_eq!(index(few_colours(Some(Class::BuildingResidential), dark)), colour(if dark { 8 } else { 7 }));
+            assert_eq!(few_colours(Some(Class::Residential), dark), bg, "other areas: the background");
+        }
+        // Drawn: water on the left half (as in `water_fills_half_cells_and_a_road_draws_dots`) in cyan, the rest
+        // white on cigno.
+        let e = EXTENT as i16;
+        let v = |x, y| FillVertex { x, y, class: Class::Water };
+        let tile = Tile {
+            fill_vertices: vec![v(0, 0), v(e / 2, 0), v(e / 2, e), v(0, e)],
+            fill_indices: vec![0, 1, 2, 0, 2, 3],
+            ..Tile::default()
+        };
+        let theme = Theme::builtin("cigno").unwrap();
+        let options =
+            Options { names: false, glyphs: Glyphs::Quadrants, braille: false, look: Look::Blocks, few_colours: true };
+        let grid = draw(&[(TileId::new(1, 0, 0), &tile)], &theme, &view(64, 32), options, &[]);
+        assert_eq!(grid[16 * 64 + 5].bg, [0, 205, 205]);
+        assert_eq!(grid[16 * 64 + 40].bg, [255, 255, 255]);
+    }
+
+    #[test]
     fn patterns_map_to_the_block_characters() {
         // Bit `row * 2 + column`: rows 0 and 1 are the upper half.
         assert_eq!(Glyphs::Octants.char(0b0000_1111), '▀');
@@ -1492,7 +1550,7 @@ mod tests {
             &[(TileId::new(14, 0, 0), &tile)],
             &theme,
             &view,
-            Options { names: false, glyphs: Glyphs::Octants, braille: false, look: Look::Blocks },
+            Options { names: false, glyphs: Glyphs::Octants, braille: false, look: Look::Blocks, few_colours: false },
             &[],
         );
         let line = rgb(look.color_at(17.0));
@@ -1549,7 +1607,8 @@ mod tests {
         let theme = Theme::builtin("cigno").unwrap();
         let n = f64::from(1u32 << 14);
         let view = View { x: 0.5 / n, y: 0.5 / n, zoom: 15.0, cols: 64, rows: 32, aspect: 2.0 };
-        let options = Options { names: false, glyphs: Glyphs::Quadrants, braille: false, look: Look::Text };
+        let options =
+            Options { names: false, glyphs: Glyphs::Quadrants, braille: false, look: Look::Text, few_colours: false };
         let grid = draw(&[(TileId::new(14, 0, 0), &tile)], &theme, &view, options, &[]);
         let text: String = grid.iter().map(|c| c.ch).collect();
         assert!(text.contains('~'), "water as waves");
