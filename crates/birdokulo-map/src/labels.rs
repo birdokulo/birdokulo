@@ -671,6 +671,8 @@ mod tests {
             pixel_ratio: 1.0,
             elevation: 0.0,
             exaggeration: 1.0,
+            pixel_aspect: 1.0,
+            wrap: false,
         };
         let quad = |x: f32| {
             vec![TextVertex { pos: [x, 150.0], uv: [0.0; 2], color: [0, 0, 0, 255], halo: [255, 255, 255, 200] }; 6]

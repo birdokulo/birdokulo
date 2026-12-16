@@ -261,6 +261,8 @@ impl<T: CachedTile> MapState<T> {
             pixel_ratio,
             elevation: 0.0,
             exaggeration: 1.0,
+            pixel_aspect: 1.0,
+            wrap: false,
         };
         MapState {
             camera,
@@ -326,6 +328,34 @@ impl<T: CachedTile> MapState<T> {
         self.camera.pixel_ratio = pixel_ratio;
         self.fades.reset();
         self.moved();
+    }
+
+    /// How much higher a physical pixel is than wide (1: square, as the GPU map's; a terminal's cell: about 2),
+    /// within 0.1 to 10; screen coordinates count these pixels across and down. Returns the aspect taken.
+    pub fn set_pixel_aspect(&mut self, aspect: f64) -> f64 {
+        if aspect.is_finite() && aspect > 0.0 {
+            self.camera.pixel_aspect = aspect.clamp(0.1, 10.0);
+            self.fades.reset();
+            self.moved();
+        }
+        self.camera.pixel_aspect
+    }
+
+    pub fn pixel_aspect(&self) -> f64 {
+        self.camera.pixel_aspect
+    }
+
+    /// Whether the centre wraps around the world at 180° (east of it is west again) instead of stopping at the
+    /// world's edge. Tiles are not repeated: the world's copies beyond its edge are not drawn (`visible` names tiles
+    /// of the world only).
+    pub fn set_wrap(&mut self, on: bool) {
+        self.camera.wrap = on;
+        self.camera.x = self.camera.settle_x(self.camera.x);
+        self.moved();
+    }
+
+    pub fn wrap(&self) -> bool {
+        self.camera.wrap
     }
 
     pub fn view(&self) -> (f64, f64, f64) {
@@ -413,7 +443,7 @@ impl<T: CachedTile> MapState<T> {
             if let Some(e) = extent(&cam)
                 && let Some((mx, my)) = cam.to_world((e[0] + e[2]) / 2.0, (e[1] + e[3]) / 2.0)
             {
-                (cam.x, cam.y) = ((cam.x + mx - cam.x).clamp(0.0, 1.0), (cam.y + my - cam.y).clamp(0.0, 1.0));
+                (cam.x, cam.y) = (cam.settle_x(cam.x + mx - cam.x), (cam.y + my - cam.y).clamp(0.0, 1.0));
             }
         }
         self.camera.x = cam.x;
@@ -428,7 +458,7 @@ impl<T: CachedTile> MapState<T> {
         let r = self.camera.pixel_ratio;
         let (cx, cy) = (self.camera.width as f64 / 2.0, self.camera.height as f64 / 2.0);
         if let (Some(a), Some(b)) = (self.camera.to_world(cx, cy), self.camera.to_world(cx - dx * r, cy - dy * r)) {
-            self.camera.x = (self.camera.x + b.0 - a.0).clamp(0.0, 1.0);
+            self.camera.x = self.camera.settle_x(self.camera.x + b.0 - a.0);
             self.camera.y = (self.camera.y + b.1 - a.1).clamp(0.0, 1.0);
         }
         self.moved();
@@ -440,7 +470,7 @@ impl<T: CachedTile> MapState<T> {
         let before = self.camera.to_world(x * r, y * r);
         self.camera.zoom = (self.camera.zoom + delta).clamp(self.zoom_range.0, self.zoom_range.1);
         if let (Some(before), Some(after)) = (before, self.camera.to_world(x * r, y * r)) {
-            self.camera.x = (self.camera.x + before.0 - after.0).clamp(0.0, 1.0);
+            self.camera.x = self.camera.settle_x(self.camera.x + before.0 - after.0);
             self.camera.y = (self.camera.y + before.1 - after.1).clamp(0.0, 1.0);
         }
         self.moved();
@@ -819,5 +849,48 @@ mod tests {
         let mut atlas = Atlas::new(2.0);
         let (text, count) = s.place_labels(&wanted, &Theme::default(), &mut atlas, &mut []);
         assert!(text.is_empty() && count == 0);
+    }
+
+    /// Cells twice as high as wide: a square on the ground is twice as many pixels across as down, and points go
+    /// there and back.
+    #[test]
+    fn pixels_higher_than_wide() {
+        let mut s: MapState<Plain> = MapState::new(120, 40, 1.0 / 8.0, 14);
+        assert_eq!(s.set_pixel_aspect(2.0), 2.0);
+        assert_eq!(s.set_pixel_aspect(f64::NAN), 2.0);
+        s.set_2d(true);
+        s.set_view(11.33, 50.98, 12.0);
+        let (x, y) = lon_lat_to_world(11.33, 50.98);
+        let d = 1e-4;
+        let c = s.camera();
+        let (o, e, south) =
+            (c.to_screen(x, y).unwrap(), c.to_screen(x + d, y).unwrap(), c.to_screen(x, y + d).unwrap());
+        assert!((o.0 - 60.0).abs() < 1e-9 && (o.1 - 20.0).abs() < 1e-9, "{o:?}");
+        assert!(((e.0 - o.0) - 2.0 * (south.1 - o.1)).abs() < 1e-9, "{e:?} {south:?}");
+        // A cell is 8 logical pixels across: zoom 12 has 256 · 2^12 / 8 cells around the world.
+        assert!(((e.0 - o.0) - d * 256.0 * 4096.0 / 8.0).abs() < 1e-6);
+        let back = s.unproject(&s.project(&[11.4, 51.0]));
+        assert!((back[0] - 11.4).abs() < 1e-9 && (back[1] - 51.0).abs() < 1e-9, "{back:?}");
+    }
+
+    /// With the wrap, the centre goes on round the world at 180° – by panning and the shorter way of a flight –;
+    /// without it, it stops at the edge.
+    #[test]
+    fn the_world_wraps_around() {
+        let mut s: MapState<Plain> = MapState::new(800, 600, 1.0, 14);
+        s.set_view(179.9, 0.0, 10.0);
+        s.pan(-2000.0, 0.0);
+        assert_eq!(s.view().0, 180.0);
+        s.set_wrap(true);
+        s.set_view(179.9, 0.0, 10.0);
+        s.pan(-2000.0, 0.0);
+        let lon = s.view().0;
+        assert!((lon + 177.35).abs() < 0.01, "2.75° on, past 180°: {lon}");
+        s.set_view(179.0, 0.0, 10.0);
+        s.ease_to(crate::CameraTarget { lon: -179.0, lat: 0.0, zoom: 10.0, pitch: 0.0, bearing: 0.0 }, 200.0);
+        while s.tick(16.0) {
+            assert!(s.view().0.abs() >= 179.0 - 1e-9, "{:?}", s.view());
+        }
+        assert!((s.view().0 + 179.0).abs() < 1e-9);
     }
 }

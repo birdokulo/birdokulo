@@ -974,18 +974,9 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// A label as read from a tile.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LabelView {
-    pub x: i16,
-    pub y: i16,
-    pub class: Class,
-    pub population: u32,
-    pub icon: Icon,
-    /// Tenths of a zoom level.
-    pub min_zoom: u8,
-    pub name: String,
-}
+/// A label as read from a tile (since 0.3.0 the same type as [`Label`], so that hosts that decode whole tiles and
+/// the GPU map hand the engine the same labels).
+pub type LabelView = Label;
 
 /// A label along a line as read from a tile.
 pub type LineLabelView = LineLabel;

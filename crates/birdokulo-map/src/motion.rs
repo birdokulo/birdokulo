@@ -139,7 +139,7 @@ impl<T: CachedTile> MapState<T> {
         let before = self.camera.to_world(x * r, y * r);
         self.rotate_tilt(bearing, pitch);
         if let (Some(b), Some(a)) = (before, self.camera.to_world(x * r, y * r)) {
-            self.camera.x = (self.camera.x + b.0 - a.0).clamp(0.0, 1.0);
+            self.camera.x = self.camera.settle_x(self.camera.x + b.0 - a.0);
             self.camera.y = (self.camera.y + b.1 - a.1).clamp(0.0, 1.0);
         }
     }
@@ -162,6 +162,8 @@ impl<T: CachedTile> MapState<T> {
         let zoom = target.zoom.clamp(self.zoom_range.0, self.zoom_range.1);
         let (x, y) = lon_lat_to_world(target.lon, target.lat);
         let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+        // Round the world: the shorter way, across 180° where that is shorter (the centre is wrapped on the way).
+        let x = if self.camera.wrap { x - (x - self.camera.x).round() } else { x };
         let (pitch, bearing) = if self.two_d {
             (0.0, 0.0)
         } else {
@@ -172,7 +174,8 @@ impl<T: CachedTile> MapState<T> {
         }
         let from = self.camera;
         // Viewport sizes in world units at both ends, and the distance between the centres.
-        let size = from.width.max(from.height) as f64 / from.pixel_ratio / crate::WORLD_PIXELS;
+        let size =
+            (from.width as f64).max(from.height as f64 * from.pixel_aspect) / from.pixel_ratio / crate::WORLD_PIXELS;
         let (w0, w1) = (size / from.zoom.exp2(), size / zoom.exp2());
         let u1 = (x - from.x).hypot(y - from.y);
         let arc = if u1 > FLY_FROM * w0.max(w1) { Arc::new(w0, w1, u1) } else { None };
@@ -300,6 +303,9 @@ impl<T: CachedTile> MapState<T> {
             _ => (k, a.zoom + (z1 - a.zoom) * k),
         };
         self.camera.x = a.x + (x1 - a.x) * share;
+        if self.camera.wrap {
+            self.camera.x = self.camera.x.rem_euclid(1.0);
+        }
         self.camera.y = a.y + (y1 - a.y) * share;
         self.camera.zoom = zoom.clamp(self.zoom_range.0, self.zoom_range.1);
         if !self.two_d {

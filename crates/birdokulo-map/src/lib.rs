@@ -91,6 +91,11 @@ const BUILDINGS_FULL: f64 = 15.3;
 
 /// Where the map looks: centre in world coordinates (`0..1`), zoom, pitch (degrees from straight down) and bearing
 /// (degrees clockwise from north: the compass direction at the top of the screen), viewport in physical pixels.
+///
+/// A physical pixel may be higher than wide (`pixel_aspect`; a terminal's character cell is about twice as high as
+/// wide): screen coordinates count such pixels, across and down, and the projection makes the ground come out
+/// undistorted on them. The GPU map's pixels are square (1). With `wrap` the centre goes round the world at 180°
+/// instead of stopping at its edge.
 #[derive(Clone, Copy, Debug)]
 pub struct Camera {
     pub x: f64,
@@ -105,6 +110,11 @@ pub struct Camera {
     pub elevation: f64,
     /// Terrain exaggeration (0: flat, 1: true heights).
     pub exaggeration: f64,
+    /// How much higher a physical pixel is than wide (1: square).
+    pub pixel_aspect: f64,
+    /// The centre wraps around the world horizontally (east of 180° is west of it again) instead of stopping at its
+    /// edge.
+    pub wrap: bool,
 }
 
 impl Camera {
@@ -113,9 +123,14 @@ impl Camera {
         WORLD_PIXELS * self.zoom.exp2() * self.pixel_ratio
     }
 
-    /// Distance of the camera from the centre, in physical pixels.
+    /// Distance of the camera from the centre, in physical pixels (of the pixels' width).
     fn distance(&self) -> f64 {
-        0.5 * self.height as f64 / (FOV_Y / 2.0).tan()
+        0.5 * (self.height as f64 * self.pixel_aspect) / (FOV_Y / 2.0).tan()
+    }
+
+    /// A world x for the centre: wrapped around the world (`wrap`) or kept on it.
+    pub(crate) fn settle_x(&self, x: f64) -> f64 {
+        if self.wrap { x.rem_euclid(1.0) } else { x.clamp(0.0, 1.0) }
     }
 
     fn angles(&self) -> (f64, f64, f64, f64) {
@@ -151,7 +166,8 @@ impl Camera {
     pub fn to_screen_at(&self, wx: f64, wy: f64, metres: f64) -> Option<(f64, f64)> {
         let [ex, ey, ez] = self.eye(wx, wy, metres * self.pixels_per_metre());
         let d = self.distance();
-        (ez > d * 0.05).then(|| (self.width as f64 / 2.0 + ex * d / ez, self.height as f64 / 2.0 + ey * d / ez))
+        let a = self.pixel_aspect;
+        (ez > d * 0.05).then(|| (self.width as f64 / 2.0 + ex * d / ez, self.height as f64 / 2.0 + ey * d / ez / a))
     }
 
     /// Screen point (physical pixels) to the world point under it at the height of the centre's ground; none above
@@ -159,7 +175,7 @@ impl Camera {
     pub fn to_world(&self, sx: f64, sy: f64) -> Option<(f64, f64)> {
         let d = self.distance();
         let (sb, cb, sp, cp) = self.angles();
-        let (ex, ey) = ((sx - self.width as f64 / 2.0) / d, (sy - self.height as f64 / 2.0) / d);
+        let (ex, ey) = ((sx - self.width as f64 / 2.0) / d, (sy - self.height as f64 / 2.0) * self.pixel_aspect / d);
         let down = ey * sp + cp;
         if down < 1e-3 {
             return None;
@@ -205,7 +221,7 @@ impl Camera {
         let f = far / (far - near);
         let rows = [
             ex.map(|v| v * d / (w / 2.0)),
-            ey.map(|v| -v * d / (h / 2.0)),
+            ey.map(|v| -v * d / (h * self.pixel_aspect / 2.0)),
             std::array::from_fn(|i| f * (ez[i] - if i == 3 { near } else { 0.0 })),
             ez,
         ];
