@@ -4,7 +4,8 @@
 //! (environment: `BIRDOKULO_PITCH`, `BIRDOKULO_BEARING`, `BIRDOKULO_POLYGONS` (25000), `BIRDOKULO_POINTS` (50000),
 //! `BIRDOKULO_CLUSTER` (1: cluster the points), `BIRDOKULO_RASTER` (1: a raster layer of synthetic tiles),
 //! `BIRDOKULO_ADDON=<dir>` (a 3D add-on with terrain and buildings, as in the snapshot example), `BIRDOKULO_DEPTH`
-//! (0: the layers' `depth_test` off)).
+//! (0: the layers' `depth_test` off), `BIRDOKULO_FRAMES` (30: frames measured), `BIRDOKULO_LONG` (1: also long
+//! straight lines and a large ring across the view, to see them draped on the terrain in 3D)).
 //! The data is random around the centre: polygons (every fifth with a hole), lines, points with tokens and labels.
 
 use std::fs;
@@ -67,6 +68,20 @@ fn main() -> Result<(), String> {
         ids.push(i as u64);
         tokens.push((i % 4) as u32);
     }
+    let long = env("BIRDOKULO_LONG", 0.0) > 0.0;
+    if long {
+        // A hexagon of 0.04° around the centre with a hole of half its size.
+        for r in [0.04, 0.02] {
+            for k in 0..6 {
+                let a = std::f64::consts::TAU * k as f64 / 6.0;
+                coords.extend_from_slice(&[lon + r * a.cos() * 1.6, lat + r * a.sin()]);
+            }
+            ring_offsets.push((coords.len() / 2) as u32);
+        }
+        poly_offsets.push((ring_offsets.len() - 1) as u32);
+        ids.push(polygons as u64);
+        tokens.push(1);
+    }
     let fills = map.layer_add(LayerKind::Polygons);
     map.layer_set_polygons(fills, &ids, &poly_offsets, &ring_offsets, &coords, &tokens).map_err(|e| e.to_string())?;
     map.layer_set_style(
@@ -86,6 +101,15 @@ fn main() -> Result<(), String> {
         }
         offsets.push((line_coords.len() / 2) as u32);
         line_ids.push(i);
+    }
+    if long {
+        // Three straight lines across the view (two points each).
+        for k in 0..3 {
+            let dy = (k as f64 - 1.0) * 0.01;
+            line_coords.extend_from_slice(&[lon - 0.08, lat + dy - 0.02, lon + 0.08, lat + dy + 0.02]);
+            offsets.push((line_coords.len() / 2) as u32);
+            line_ids.push(1000 + k);
+        }
     }
     let lines = map.layer_add(LayerKind::Lines);
     map.layer_set_lines(lines, &line_ids, &offsets, &line_coords, &[]).map_err(|e| e.to_string())?;
@@ -176,12 +200,14 @@ fn main() -> Result<(), String> {
         first.elapsed().as_secs_f64() * 1000.0
     );
     let mut times = Vec::new();
-    for i in 0..30 {
+    for i in 0..env("BIRDOKULO_FRAMES", 30.0).max(1.0) as usize {
         // Pan a little each frame, so that points are projected and uploaded again as while dragging.
         map.pan(if i % 2 == 0 { 1.0 } else { -1.0 }, 0.0);
         target.render(&mut map).map_err(|e| e.to_string())?;
         times.push((target.frame_ms, map.stats().cpu_ms, map.stats().gpu_ms.unwrap_or(f64::NAN)));
     }
+    let mut cpu: Vec<f64> = times.iter().map(|t| t.1).collect();
+    cpu.sort_by(f64::total_cmp);
     times.sort_by(|a, b| a.0.total_cmp(&b.0));
     let m = times[times.len() / 2];
     let s = map.stats();
@@ -189,6 +215,8 @@ fn main() -> Result<(), String> {
         "frame (draw + read back) median {:.2} ms, CPU part {:.2} ms, GPU {:.2} ms; {} draw calls, {} labels",
         m.0, m.1, m.2, s.draw_calls, s.labels
     );
+    // The CPU part alone, over all frames (less disturbed by other load than a frame's time).
+    eprintln!("CPU part per frame: median {:.2} ms, best {:.2} ms", cpu[cpu.len() / 2], cpu[0]);
     let mut hits = Vec::new();
     for _ in 0..3 {
         let pick = Instant::now();
