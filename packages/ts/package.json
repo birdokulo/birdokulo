@@ -4,7 +4,7 @@
   "packageManager": "pnpm@12.13.0",
   "version": "0.2.4",
   "license": "MIT",
-  "homepage": "https://birdokulo.github.io/birdokulo/map.html",
+  "homepage": "https://birdokulo.dev/map.html",
   "bugs": "https://github.com/birdokulo/birdokulo/issues",
   "keywords": [
     "geocoding",

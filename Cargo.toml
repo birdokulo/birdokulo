@@ -9,7 +9,7 @@ edition = "2024"
 rust-version = "1.99"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/birdokulo/birdokulo"
-homepage = "https://birdokulo.github.io/birdokulo/"
+homepage = "https://birdokulo.dev/"
 
 # Exact versions, each the newest that is at least 14 days old (scripts/check-age.py).
 [workspace.dependencies]

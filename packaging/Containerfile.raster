@@ -21,7 +21,7 @@ ENV MESA_SHADER_CACHE_DISABLE=true
 LABEL org.opencontainers.image.title="birdokulo-map-prep" \
       org.opencontainers.image.description="birdokulo map tiles and raster images drawn without a GPU (Mesa lavapipe)" \
       org.opencontainers.image.source="https://github.com/birdokulo/birdokulo" \
-      org.opencontainers.image.documentation="https://birdokulo.github.io/birdokulo/operation.html" \
+      org.opencontainers.image.documentation="https://birdokulo.dev/operation.html" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later" \
       org.opencontainers.image.version="${VERSION}"
 USER 65532:65532

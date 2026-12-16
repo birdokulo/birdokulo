@@ -14,5 +14,5 @@ Raster images drawn on the server (`serve --raster`, also without a GPU) are bui
 glibc programs (glibc 2.35 or later), not into the static musl ones; `cargo install birdokulo-map-prep --features
 raster` builds them from source.
 
-Documentation: https://birdokulo.github.io/birdokulo/ · Source: https://github.com/birdokulo/birdokulo ·
+Documentation: https://birdokulo.dev/ · Source: https://github.com/birdokulo/birdokulo ·
 Licence: AGPL-3.0-or-later.

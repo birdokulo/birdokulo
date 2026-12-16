@@ -10,5 +10,5 @@ A [falkOSS](https://falkoss.org) project: everything included, no telemetry.
 birdokulo-map = "0.1"
 ```
 
-Documentation: https://birdokulo.github.io/birdokulo/ · Source: https://github.com/birdokulo/birdokulo ·
+Documentation: https://birdokulo.dev/ · Source: https://github.com/birdokulo/birdokulo ·
 Licence: MIT.

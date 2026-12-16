@@ -12,5 +12,5 @@ A building block of the `birdokulo` command; its API follows birdokulo's needs a
 birdokulo-http = "0.1"
 ```
 
-Documentation: https://birdokulo.github.io/birdokulo/ · Source: https://github.com/birdokulo/birdokulo ·
+Documentation: https://birdokulo.dev/ · Source: https://github.com/birdokulo/birdokulo ·
 Licence: AGPL-3.0-or-later.

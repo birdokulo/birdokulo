@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# The birdokulo documentation (birdokulo.github.io/birdokulo; birdokulo.dev once the domain is registered), built from this folder with Jekyll and the remote theme Just the Docs
+# The birdokulo documentation (birdokulo.dev), built from this folder with Jekyll and the remote theme Just the Docs
 # by .github/workflows/pages.yml (GitHub Actions, not a branch). The files in assets/ are copies from birdokulo/brand.
 title: birdokulo
 description: Free, self-hosted geocoding – official address data and OpenStreetMap, in Rust – documentation
-url: https://birdokulo.github.io
+url: https://birdokulo.dev
 lang: en
 
 remote_theme: just-the-docs/just-the-docs@v0.10.0

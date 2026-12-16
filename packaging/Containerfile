@@ -12,7 +12,7 @@ COPY LICENSE THIRD_PARTY_LICENSES.txt /usr/share/doc/birdokulo/
 LABEL org.opencontainers.image.title="birdokulo" \
       org.opencontainers.image.description="Free, self-hosted geocoding – official address data and OpenStreetMap, in Rust" \
       org.opencontainers.image.source="https://github.com/birdokulo/birdokulo" \
-      org.opencontainers.image.documentation="https://birdokulo.github.io/birdokulo/operation.html" \
+      org.opencontainers.image.documentation="https://birdokulo.dev/operation.html" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later" \
       org.opencontainers.image.version="${VERSION}"
 # No shell, so no HEALTHCHECK: the orchestrator asks GET /api/v1/health (docs/operation.md).

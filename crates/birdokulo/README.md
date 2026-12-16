@@ -13,5 +13,5 @@ Or ready to run, from the release: `cargo binstall birdokulo` (macOS arm64, Wind
 
 It installs `birdokulo` and its short alias `birdo` (Esperanto for bird) – the same command line.
 
-Documentation: https://birdokulo.github.io/birdokulo/ · Source: https://github.com/birdokulo/birdokulo ·
+Documentation: https://birdokulo.dev/ · Source: https://github.com/birdokulo/birdokulo ·
 Licence: AGPL-3.0-or-later.
