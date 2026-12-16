@@ -200,7 +200,14 @@ jobs:
           if npm view "@birdokulo/sdk@$VERSION" version >/dev/null 2>&1; then
             echo "@birdokulo/sdk $VERSION is on npm already"; exit 0
           fi
-          npm stage publish
+          # A version staged by an earlier run of this release waits for its approval: npm refuses to stage it again
+          # (409, "Cannot stage previously published version"), which is no error here.
+          set -o pipefail   # the default shell (bash -e) would take tee's status
+          if ! npm stage publish 2>&1 | tee stage.log; then
+            grep -q "Cannot stage previously published version" stage.log || exit 1
+            echo "::notice::@birdokulo/sdk $VERSION was staged before: approve it on npmjs.com (Staged Packages) to publish it"
+            exit 0
+          fi
           echo "::notice::@birdokulo/sdk $VERSION is staged: approve it on npmjs.com (Staged Packages) to publish it"
 
   # The WASM core as the SDK builds it (packages/ts/scripts/build-wasm.sh): the module, wasm-bindgen's JavaScript
