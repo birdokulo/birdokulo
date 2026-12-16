@@ -29,6 +29,9 @@ pub const FILL_VERTEX_LEN: u64 = 12;
 pub const SEGMENT_LEN: u64 = 24;
 pub const SEGMENT_STYLE_LEN: u64 = 8;
 pub const POINT_LEN: u64 = 56;
+/// Bytes per glyph instance (`vs_layer_glyph`): its point (x, y, metres), the pen's start from the point and the
+/// glyph's box from there (physical pixels), its box in the glyph atlas, colour and halo.
+pub const GLYPH_LEN: u64 = 60;
 /// Points of a raster tile's grid per side.
 pub const GRID: u32 = 17;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -51,12 +54,19 @@ pub enum Item {
         style: wgpu::Buffer,
         count: u32,
     },
-    /// Instances of a layer's own point buffer, or (none) of this frame's.
+    /// Instances of a bucket's point buffer.
     Points {
         depth: bool,
         uniform: u32,
-        buffer: Option<wgpu::Buffer>,
+        buffer: wgpu::Buffer,
         range: std::ops::Range<u32>,
+    },
+    /// Glyph instances of a bucket (cluster counts), projected on the GPU.
+    Glyphs {
+        depth: bool,
+        uniform: u32,
+        buffer: wgpu::Buffer,
+        count: u32,
     },
     /// Vertices of this frame's text buffer (tested against their own depth, 0 where nothing hides them).
     Text {
@@ -70,12 +80,10 @@ pub enum Item {
     },
 }
 
-/// What a frame draws: uniforms, point instances, text (and the depth of each text vertex), and the draws of each
-/// stage.
+/// What a frame draws: uniforms, text (and the depth of each text vertex), and the draws of each stage.
 #[derive(Debug, Default)]
 pub struct Frame {
     pub uniforms: Vec<u8>,
-    pub points: Vec<u8>,
     pub text: Vec<TextVertex>,
     pub text_depth: Vec<f32>,
     pub items: [Vec<Item>; 3],
@@ -105,6 +113,7 @@ pub struct Pipelines {
     fill: [wgpu::RenderPipeline; 2],
     segment: [wgpu::RenderPipeline; 2],
     point: [wgpu::RenderPipeline; 2],
+    glyph: [wgpu::RenderPipeline; 2],
     text: wgpu::RenderPipeline,
     raster: [wgpu::RenderPipeline; 2],
     uniform_layout: wgpu::BindGroupLayout,
@@ -117,7 +126,6 @@ pub struct Pipelines {
     symbol_group: wgpu::BindGroup,
     pub grid_index: wgpu::Buffer,
     grid_count: u32,
-    points: wgpu::Buffer,
     text_vertices: wgpu::Buffer,
     text_depth: wgpu::Buffer,
     items: [Vec<Item>; 3],
@@ -298,6 +306,19 @@ impl Pipelines {
                 ],
             })],
         );
+        let glyph = variants(
+            "birdokulo-map layer glyph",
+            &plain,
+            "vs_layer_glyph",
+            "fs_layer_text",
+            &[Some(wgpu::VertexBufferLayout {
+                array_stride: GLYPH_LEN,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![
+                    0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Unorm8x4, 5 => Unorm8x4
+                ],
+            })],
+        );
         // Text carries its own depth: 0 (in front of everything) where nothing is to hide it.
         let text = pipeline(
             "birdokulo-map layer text",
@@ -365,6 +386,7 @@ impl Pipelines {
             fill,
             segment,
             point,
+            glyph,
             text,
             raster,
             uniform_layout,
@@ -377,7 +399,6 @@ impl Pipelines {
             symbol_group,
             grid_index,
             grid_count: grid.len() as u32,
-            points: vertex_buffer(device, "birdokulo-map layer points", 4096 * POINT_LEN),
             text_vertices: vertex_buffer(device, "birdokulo-map layer text", 4096 * TEXT_VERTEX_LEN as u64),
             text_depth: vertex_buffer(device, "birdokulo-map layer text depth", 4096 * 4),
             items: Default::default(),
@@ -444,7 +465,7 @@ impl Pipelines {
         );
     }
 
-    /// Takes a frame: writes its uniforms, points and text, keeps its draws for [`Pipelines::draw`].
+    /// Takes a frame: writes its uniforms and text, keeps its draws for [`Pipelines::draw`].
     pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: Frame) {
         let needed = (frame.uniforms.len() as u64 / UNIFORM_STRIDE).max(1);
         if needed > self.uniform_capacity {
@@ -454,13 +475,6 @@ impl Pipelines {
         }
         if !frame.uniforms.is_empty() {
             queue.write_buffer(&self.uniforms, 0, &frame.uniforms);
-        }
-        if frame.points.len() as u64 > self.points.size() {
-            self.points =
-                vertex_buffer(device, "birdokulo-map layer points", (frame.points.len() as u64).next_power_of_two());
-        }
-        if !frame.points.is_empty() {
-            queue.write_buffer(&self.points, 0, &frame.points);
         }
         let mut text = Vec::with_capacity(frame.text.len() * TEXT_VERTEX_LEN);
         for v in &frame.text {
@@ -508,8 +522,14 @@ impl Pipelines {
                     pass.set_pipeline(&self.point[*depth as usize]);
                     pass.set_bind_group(1, &self.uniform_group, &[*uniform]);
                     pass.set_bind_group(3, &self.symbol_group, &[]);
-                    pass.set_vertex_buffer(0, buffer.as_ref().unwrap_or(&self.points).slice(..));
+                    pass.set_vertex_buffer(0, buffer.slice(..));
                     pass.draw(0..6, range.clone());
+                }
+                Item::Glyphs { depth, uniform, buffer, count } => {
+                    pass.set_pipeline(&self.glyph[*depth as usize]);
+                    pass.set_bind_group(1, &self.uniform_group, &[*uniform]);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..6, 0..*count);
                 }
                 Item::Text { range } => {
                     pass.set_pipeline(&self.text);

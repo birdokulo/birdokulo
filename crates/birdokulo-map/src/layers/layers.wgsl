@@ -9,7 +9,8 @@
 // it. For the test each point is moved towards the camera along its ray (`lifted`) – by a fixed distance, so that
 // buildings near a point (a shop in a house, a pin in a street) do not hide it while hills do, and by 0.3 % of the
 // distance, so that features lying on the ground win against the ground mesh. Points are projected here too, from
-// their position in a tile's units: the host's points need no work per frame on the CPU.
+// their position in a tile's units: the host's points need no work per frame on the CPU – since 0.3.0 neither do
+// clusters and their counts (`vs_layer_glyph`).
 
 struct Globals {
     viewport: vec2<f32>,
@@ -79,7 +80,7 @@ fn fs_layer_color(in: ColorOut) -> @location(0) vec4<f32> {
 }
 
 // Segments: one instance per segment, six vertices (two triangles) widened on the screen and lengthened by half
-// the width at both ends, so that joints have no gaps. An end behind the camera is moved along the segment to
+// the width at both ends, so that joints have no gaps (not at the cuts of a draped line). An end behind the camera is moved along the segment to
 // just in front of it.
 @vertex
 fn vs_layer_segment(@builtin(vertex_index) i: u32, @location(0) a: vec3<f32>, @location(1) b: vec3<f32>,
@@ -125,7 +126,9 @@ fn vs_layer_segment(@builtin(vertex_index) i: u32, @location(0) a: vec3<f32>, @l
     }
     let hw = width * 0.5;
     var p = mix(ca, cb, c.x);
-    let offset = normal * c.y * hw + dir * (c.x * 2.0 - 1.0) * hw;
+    // flags.y, flags.z: the start or end is a cut of a draped line (since 0.3.0), not a joint – not lengthened.
+    let ext = select(1.0 - flags.y, 1.0 - flags.z, c.x > 0.5);
+    let offset = normal * c.y * hw + dir * (c.x * 2.0 - 1.0) * hw * ext;
     p = vec4<f32>(p.xy + offset / half_view * p.w, p.zw);
     out.position = p;
     out.color = vec4<f32>(color.rgb * alpha, alpha);
@@ -246,6 +249,36 @@ fn fs_layer_text(in: TextOut) -> @location(0) vec4<f32> {
     let text = t.r * in.color.a;
     let halo = t.g * in.halo.a * (1.0 - text);
     return vec4<f32>(in.color.rgb * text + in.halo.rgb * halo, text + halo);
+}
+
+// Glyphs at a point (the counts of clusters, since 0.3.0): one instance per glyph – its point in the draw's tile
+// units and true metres, where the text's pen starts relative to the point (physical pixels; rounded to a pixel
+// here, as `text::layout` rounds on the CPU), the glyph's box from there, its box in the glyph atlas (pixels),
+// colour and halo – projected here, tested at the point's depth as points are.
+@vertex
+fn vs_layer_glyph(@builtin(vertex_index) i: u32, @location(0) pos: vec3<f32>, @location(1) origin: vec2<f32>,
+                  @location(2) rect: vec4<f32>, @location(3) uv: vec4<f32>, @location(4) color: vec4<f32>,
+                  @location(5) halo: vec4<f32>) -> TextOut {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
+        vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0));
+    let k = corners[i];
+    var out: TextOut;
+    out.uv = mix(uv.xy, uv.zw, k) / globals.atlas_size;
+    out.color = color;
+    out.halo = halo;
+    let c = place(pos);
+    if (c.w <= draw.depth.y * 0.05) {
+        out.position = vec4<f32>(0.0, 0.0, -2.0, 1.0);
+        return out;
+    }
+    let at = round(vec2<f32>((c.x / c.w * 0.5 + 0.5) * globals.viewport.x,
+                             (0.5 - c.y / c.w * 0.5) * globals.viewport.y) + origin);
+    let px = at + mix(rect.xy, rect.zw, k);
+    let d = lifted(c);
+    out.position = vec4<f32>(px.x / globals.viewport.x * 2.0 - 1.0, 1.0 - px.y / globals.viewport.y * 2.0,
+                             clamp(d.z / d.w, 0.0, 1.0), 1.0);
+    return out;
 }
 
 // Raster tiles: a 17 × 17 grid over the tile, lifted onto the terrain.
