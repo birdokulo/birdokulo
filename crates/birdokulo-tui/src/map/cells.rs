@@ -7,7 +7,7 @@
 
 use birdokulo_map::Theme;
 use birdokulo_map::style::label_priority;
-use birdokulo_map_format::{Class, EXTENT, Tile, TileId};
+use birdokulo_map_format::{Class, EXTENT, Icon, Tile, TileId};
 use unicode_width::UnicodeWidthStr;
 
 use super::glyphs::{OCTANTS, SEXTANTS};
@@ -625,6 +625,7 @@ fn lines(
         (c * per_cell.0 as f64, r * per_cell.1 as f64)
     };
     let mut thins = Vec::new();
+    let mut pieces = Vec::new();
     for casing_pass in [true, false] {
         for &(class, id, a, b) in segments {
             let Some(class) = Class::from_u8(class) else { continue };
@@ -646,19 +647,31 @@ fn lines(
             } else {
                 0.0
             };
+            // Dashed (railways, paths): the line in pieces, each segment starting with a dash; the casing solid.
+            pieces.clear();
+            let dash = [f64::from(look.dash[0]) * scale, f64::from(look.dash[1]) * scale];
+            if casing_pass || dash[0] <= 0.0 || dash[1] <= 0.0 {
+                pieces.push((pa, pb));
+            } else {
+                dashes(pa, pb, dash, |a, b| pieces.push((a, b)));
+            }
             if width + 2.0 * extra < thin {
                 if !casing_pass && colour[3] > 0.0 {
-                    thins.push((pa, pb, colour, (extra > 0.0).then_some(casing), width + 2.0 * extra));
+                    for &(a, b) in &pieces {
+                        thins.push((a, b, colour, (extra > 0.0).then_some(casing), width + 2.0 * extra));
+                    }
                 }
                 continue;
             }
-            match (casing_pass, smooth) {
-                (true, _) if extra <= 0.0 => {}
-                (true, false) => raster.wide(pa, pb, width + 2.0 * extra, casing),
-                (true, true) => raster.smooth(pa, pb, width + 2.0 * extra, casing, Ink::Line),
-                (false, _) if colour[3] <= 0.0 => {}
-                (false, false) => raster.wide(pa, pb, width.max(1.0), colour),
-                (false, true) => raster.smooth(pa, pb, width.max(1.0), colour, Ink::Line),
+            for &(pa, pb) in &pieces {
+                match (casing_pass, smooth) {
+                    (true, _) if extra <= 0.0 => {}
+                    (true, false) => raster.wide(pa, pb, width + 2.0 * extra, casing),
+                    (true, true) => raster.smooth(pa, pb, width + 2.0 * extra, casing, Ink::Line),
+                    (false, _) if colour[3] <= 0.0 => {}
+                    (false, false) => raster.wide(pa, pb, width.max(1.0), colour),
+                    (false, true) => raster.smooth(pa, pb, width.max(1.0), colour, Ink::Line),
+                }
             }
         }
     }
@@ -675,6 +688,20 @@ fn lines(
         } else {
             raster.thin(pa, pb, pick);
         }
+    }
+}
+
+/// The dashes of a segment from `a` to `b`: `dash[0]` long, `dash[1]` apart, the first at `a`.
+fn dashes(a: (f64, f64), b: (f64, f64), dash: [f64; 2], mut put: impl FnMut((f64, f64), (f64, f64))) {
+    let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+    if len <= 0.0 {
+        return;
+    }
+    let at = |t: f64| (a.0 + (b.0 - a.0) * t / len, a.1 + (b.1 - a.1) * t / len);
+    let mut t = 0.0;
+    while t < len {
+        put(at(t), at((t + dash[0]).min(len)));
+        t += dash[0] + dash[1];
     }
 }
 
@@ -999,15 +1026,52 @@ const DUPLICATE_COLS: i64 = 16;
 struct Candidate {
     priority: u8,
     rank: u32,
-    row: i64,
-    col: i64,
+    /// Where each character goes, (row, column): in a row for level names, a step down and across each for slanted
+    /// street names.
+    at: Vec<(i64, i64)>,
     text: String,
     colour: Rgb,
+    /// A symbol before the name (`icon`), in its colour.
+    symbol: Option<(char, Rgb)>,
+    /// A place or point (not a line's name): kept further apart from others at low zoom.
+    point: bool,
 }
 
-/// Names as text: point labels by class, then rank; street names only where a segment runs within ±20° of
-/// horizontal and is long enough. A name takes its cells and one free cell each side; one that would touch a placed
-/// name is left out. The cells keep their background.
+/// The character for a point symbol: one cell wide in every terminal (East Asian width neutral), from the Basic
+/// Multilingual Plane.
+fn icon_char(icon: Icon) -> Option<char> {
+    Some(match icon {
+        Icon::None => return None,
+        Icon::Station => '⇆',
+        Icon::Halt | Icon::Stop => '◦',
+        Icon::School => '✎',
+        Icon::Hospital => '✚',
+        Icon::Pharmacy => '℞',
+        Icon::TownHall => '⌂',
+        Icon::Church => '✝',
+        Icon::Worship => '❖',
+        Icon::Museum => '♜',
+        Icon::Park => '✿',
+        Icon::Food => '▪',
+        Icon::Cafe => '▫',
+        Icon::Shop => '⊡',
+        Icon::Hotel => 'ℍ',
+        Icon::Culture => '♫',
+        Icon::Attraction => '✦',
+        Icon::University => '⚑',
+        Icon::Sport => '⊗',
+        Icon::Police => '✪',
+    })
+}
+
+/// Below this zoom, places and points keep a free row above and below and two free columns each side.
+const SPARSE_BELOW: f64 = 10.0;
+
+/// Names as text: point labels by class, then rank, with their symbol before them; street names along the longest
+/// segment that holds them, in a row where it runs within ±20° of level, else a character per column (or row), a
+/// step down at each. A name takes its cells and one free cell each side – places and points below zoom 10 a row
+/// above and below and two cells each side too, so the towns of a country do not crowd –; one that would touch a
+/// placed name is left out. The cells keep their background.
 fn labels(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, grid: &mut [Cell]) {
     let (cols, rows) = (i64::from(view.cols), i64::from(view.rows));
     let zoom = view.zoom as f32;
@@ -1017,21 +1081,29 @@ fn labels(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, grid: &mut [Cel
         let (ox, oy, s) = tile_frame(id);
         view.to_cell(ox + x * s, oy + y * s)
     };
+    let level = |w: usize, row: i64, col: i64| (0..w as i64).map(|k| (row, col + k)).collect::<Vec<_>>();
     for &(id, tile) in tiles {
         for l in &tile.labels {
             if i64::from(l.min_zoom) > tenths || l.name.is_empty() {
                 continue;
             }
             let Some(look) = theme.label(l.class, zoom) else { continue };
-            let width = l.name.width() as i64;
+            let symbol = icon_char(l.icon).map(|ch| {
+                let c = theme.symbol_look(l.icon).background;
+                (ch, rgb([c[0], c[1], c[2], 1.0]))
+            });
+            // With a symbol: the symbol on the point, the name after it.
+            let width = l.name.width();
             let (c, r) = to_cell(id, f64::from(l.x), f64::from(l.y));
+            let col = if symbol.is_some() { c.floor() as i64 + 2 } else { c.round() as i64 - width as i64 / 2 };
             found.push(Candidate {
                 priority: label_priority(l.class),
                 rank: l.population,
-                row: r.floor() as i64,
-                col: c.round() as i64 - width / 2,
+                at: level(width, r.floor() as i64, col),
                 text: l.name.clone(),
                 colour: [look.color[0], look.color[1], look.color[2]],
+                symbol,
+                point: true,
             });
         }
         for l in &tile.line_labels {
@@ -1040,74 +1112,135 @@ fn labels(tiles: &[(TileId, &Tile)], theme: &Theme, view: &View, grid: &mut [Cel
             }
             let Some(look) = theme.label(l.class, zoom) else { continue };
             let width = l.name.width() as f64;
-            // The longest segment that runs nearly level and holds the name with a cell to spare each side, whose
-            // middle lies in this tile (its neighbours carry the same line).
-            let best = l
-                .points
-                .windows(2)
-                .filter_map(|w| {
-                    let (a, b) = (w[0], w[1]);
-                    let mid = ((f64::from(a.0) + f64::from(b.0)) / 2.0, (f64::from(a.1) + f64::from(b.1)) / 2.0);
-                    let inside = (0.0..f64::from(EXTENT)).contains(&mid.0) && (0.0..f64::from(EXTENT)).contains(&mid.1);
-                    let (ca, cb) =
-                        (to_cell(id, f64::from(a.0), f64::from(a.1)), to_cell(id, f64::from(b.0), f64::from(b.1)));
-                    let (dx, dy) = (cb.0 - ca.0, (cb.1 - ca.1) * view.aspect);
-                    let level = dy.atan2(dx).to_degrees().abs();
-                    let level = level.min(180.0 - level);
-                    (inside && level <= 20.0 && dx.abs() >= width + 2.0)
-                        .then(|| (dx.abs(), ((ca.0 + cb.0) / 2.0, (ca.1 + cb.1) / 2.0)))
-                })
-                .max_by(|a, b| a.0.total_cmp(&b.0));
-            if let Some((_, (c, r))) = best {
+            let narrow = l.name.chars().all(|ch| unicode_width::UnicodeWidthChar::width(ch) == Some(1));
+            // The longest segment, whose middle lies in this tile (its neighbours carry the same line), that holds
+            // the name with a cell to spare each side: level ones (within 20°) first, the name in a row; others a
+            // character per column (or per row, where steeper than a row per column), a step down at each.
+            let mut level_best: Option<(f64, Vec<(i64, i64)>)> = None;
+            let mut slant_best: Option<(f64, Vec<(i64, i64)>)> = None;
+            for w in l.points.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                let mid = ((f64::from(a.0) + f64::from(b.0)) / 2.0, (f64::from(a.1) + f64::from(b.1)) / 2.0);
+                if !((0.0..f64::from(EXTENT)).contains(&mid.0) && (0.0..f64::from(EXTENT)).contains(&mid.1)) {
+                    continue;
+                }
+                let (ca, cb) =
+                    (to_cell(id, f64::from(a.0), f64::from(a.1)), to_cell(id, f64::from(b.0), f64::from(b.1)));
+                let (dx, dy) = (cb.0 - ca.0, cb.1 - ca.1);
+                let angle = (dy * view.aspect).atan2(dx).to_degrees().abs();
+                let angle = angle.min(180.0 - angle);
+                let centre = ((ca.0 + cb.0) / 2.0, (ca.1 + cb.1) / 2.0);
+                if angle <= 20.0 {
+                    if dx.abs() >= width + 2.0 && level_best.as_ref().is_none_or(|b| dx.abs() > b.0) {
+                        let col = centre.0.round() as i64 - width as i64 / 2;
+                        level_best = Some((dx.abs(), level(width as usize, centre.1.floor() as i64, col)));
+                    }
+                    continue;
+                }
+                let n = l.name.chars().count() as f64;
+                let steps = dx.abs().max(dy.abs());
+                if !narrow || steps < n + 2.0 || slant_best.as_ref().is_some_and(|b| steps <= b.0) {
+                    continue;
+                }
+                // Read left to right (top to bottom where upright): from the end further left (up).
+                let (from, dir) = if dx.abs() >= dy.abs() {
+                    if dx >= 0.0 { (ca, (dx, dy)) } else { (cb, (-dx, -dy)) }
+                } else if dy >= 0.0 {
+                    (ca, (dx, dy))
+                } else {
+                    (cb, (-dx, -dy))
+                };
+                let unit = (dir.0 / steps, dir.1 / steps);
+                let start = (steps - n) / 2.0;
+                let at = (0..n as usize)
+                    .map(|k| {
+                        let t = start + k as f64 + 0.5;
+                        ((from.1 + unit.1 * t).floor() as i64, (from.0 + unit.0 * t).floor() as i64)
+                    })
+                    .collect::<Vec<_>>();
+                // Two characters in one cell would hide one: only lines that step a column (or row) per character.
+                if at.windows(2).all(|p| p[0] != p[1]) {
+                    slant_best = Some((steps, at));
+                }
+            }
+            if let Some((_, at)) = level_best.or(slant_best) {
                 found.push(Candidate {
                     priority: label_priority(l.class),
                     rank: u32::from(l.rank),
-                    row: r.floor() as i64,
-                    col: c.round() as i64 - width as i64 / 2,
+                    at,
                     text: l.name.clone(),
                     colour: [look.color[0], look.color[1], look.color[2]],
+                    symbol: None,
+                    point: false,
                 });
             }
         }
     }
     found.sort_by(|a, b| a.priority.cmp(&b.priority).then(b.rank.cmp(&a.rank)));
+    let sparse = view.zoom < SPARSE_BELOW;
     let mut taken = vec![false; (cols * rows) as usize];
     let mut placed: Vec<(String, i64, i64)> = Vec::new();
+    let inside = |r: i64, c: i64| r >= 0 && r < rows && c >= 0 && c < cols;
     for l in found {
-        let width = l.text.width() as i64;
-        if l.row < 0 || l.row >= rows || l.col < 0 || l.col + width > cols {
+        let Some(&(row, col)) = l.at.first() else { continue };
+        let symbol_at = l.symbol.map(|_| (row, col - 2));
+        if !l.at.iter().chain(&symbol_at).all(|&(r, c)| inside(r, c)) {
             continue;
         }
         // The same name close by (a district and its station, a street in two tiles): once is enough.
         if placed
             .iter()
-            .any(|(t, r, c)| *t == l.text && (r - l.row).abs() <= DUPLICATE_ROWS && (c - l.col).abs() <= DUPLICATE_COLS)
+            .any(|(t, r, c)| *t == l.text && (r - row).abs() <= DUPLICATE_ROWS && (c - col).abs() <= DUPLICATE_COLS)
         {
             continue;
         }
-        let (from, to) = ((l.col - 1).max(0), (l.col + width + 1).min(cols));
-        if (from..to).any(|c| taken[(l.row * cols + c) as usize]) {
+        // Its cells, a free cell each side of each – and, for places at low zoom, more room around.
+        let (pad_rows, pad_cols) = if sparse && l.point { (1, 2) } else { (0, 1) };
+        let mut cells: Vec<(i64, i64)> = Vec::new();
+        for &(r, c) in l.at.iter().chain(&symbol_at) {
+            for dr in -pad_rows..=pad_rows {
+                for dc in -pad_cols..=pad_cols {
+                    if inside(r + dr, c + dc) {
+                        cells.push((r + dr, c + dc));
+                    }
+                }
+            }
+        }
+        if cells.iter().any(|&(r, c)| taken[(r * cols + c) as usize]) {
             continue;
         }
-        for c in from..to {
-            taken[(l.row * cols + c) as usize] = true;
+        for &(r, c) in &cells {
+            taken[(r * cols + c) as usize] = true;
         }
-        placed.push((l.text.clone(), l.row, l.col));
-        let mut col = l.col;
-        for ch in l.text.chars() {
-            let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0) as i64;
-            if w == 0 {
-                continue;
+        placed.push((l.text.clone(), row, col));
+        if let (Some((ch, fg)), Some((r, c))) = (l.symbol, symbol_at) {
+            let at = (r * cols + c) as usize;
+            grid[at] = Cell { ch, fg, bg: grid[at].bg };
+        }
+        let level = l.at.windows(2).all(|p| p[1] == (p[0].0, p[0].1 + 1));
+        if level {
+            let mut col = col;
+            for ch in l.text.chars() {
+                let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0) as i64;
+                if w == 0 || col + w > cols {
+                    continue;
+                }
+                let at = (row * cols + col) as usize;
+                let bg = grid[at].bg;
+                grid[at] = Cell { ch, fg: l.colour, bg };
+                // A wide character covers the next cell too; that cell is left as a space for the terminal to
+                // overdraw.
+                for extra in 1..w {
+                    let next = (row * cols + col + extra) as usize;
+                    grid[next] = Cell { ch: ' ', fg: l.colour, bg };
+                }
+                col += w;
             }
-            let at = (l.row * cols + col) as usize;
-            let bg = grid[at].bg;
-            grid[at] = Cell { ch, fg: l.colour, bg };
-            // A wide character covers the next cell too; that cell is left as a space for the terminal to overdraw.
-            for extra in 1..w {
-                let next = (l.row * cols + col + extra) as usize;
-                grid[next] = Cell { ch: ' ', fg: l.colour, bg };
+        } else {
+            for (ch, &(r, c)) in l.text.chars().zip(&l.at) {
+                let at = (r * cols + c) as usize;
+                grid[at] = Cell { ch, fg: l.colour, bg: grid[at].bg };
             }
-            col += w;
         }
     }
 }

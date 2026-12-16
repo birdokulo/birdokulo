@@ -87,7 +87,8 @@ cell** and only then turned into characters. A dot counts as 4 logical pixels (a
    the zoom (with its casing at least 1.5 dots) is a band with round ends. A thinner one is one dot wide, mixed in by
    its width (a line of 1 pixel covers a quarter of a dot), in its colour or its casing's, whichever stands out more
    from what lies under it (a dot cannot show both: on a light map white roads with grey casings are drawn grey).
-   Dashes are not drawn (**OPEN**).
+   Dashed lines (the theme's `dash`: railways, paths) are drawn in pieces, each segment of the tile starting with a
+   dash; their casing stays solid, as on the GPU map.
 4. **Each cell** then becomes one character with a foreground and a background colour: the background is the colour
    that covers most of its 8 dots; the foreground a line's colour if a line crosses the cell (so roads stay where
    three colours meet), else the next most common colour; each dot goes to the nearer of the two, and the pattern
@@ -137,15 +138,21 @@ counts as 8 logical pixels wide, so a 256-pixel tile is 32 columns wide.
 
 Names are text in cells, never drawn as dots. Point labels (places, stations, points of interest, house numbers,
 water and area names) are placed by class first, then by rank (population for places), as in the engine; a label
-takes the cells it covers plus one cell of space each side, and a label that would touch a placed one is left out.
+takes the cells it covers plus one cell of space each side – places and points below zoom 10 also a row above and
+below and two cells each side, so the towns of a country do not crowd –, and a label that would touch a placed one is
+left out.
 The cells of a name keep the area's background (the theme's halo is not drawn). The same name within 3 rows and 16
 columns of a placed one is left out (a district and its station, a street in two tiles). Street names are written
-along streets where a segment runs within ±20° of horizontal and is long enough for the whole name and a cell each
-side, once per tile; slanted and curved names are left out (**OPEN**: diagonal names a character per row). Names
-and house numbers show from the zoom the theme and the tile give them.
+along the longest segment, once per tile, that is long enough for the whole name and a cell each side: in a row
+where it runs within ±20° of level, else a character per column – a step down where the street goes down; on
+streets steeper than a row per column a character per row, top to bottom. Curved names follow no curve (the longest
+straight segment only), and names with wide characters stay level. Names and house numbers show from the zoom the
+theme and the tile give them.
 
-Point symbols (station, school, hospital, …, the icon byte of a label) are to be one character each, only characters
-of single width – no emoji, whose width terminals disagree on. Not drawn yet; the table of characters: **OPEN**.
+Point symbols (the icon of a label) are one character each, before the name, in the colour of the symbol's disc in
+the theme: station `⇆`, halt and stop `◦`, school `✎`, hospital `✚`, pharmacy `℞`, town hall `⌂`, church `✝`,
+other worship `❖`, museum `♜`, park `✿`, food `▪`, café `▫`, shop `⊡`, hotel `ℍ`, culture `♫`, attraction `✦`,
+university `⚑`, sport `⊗`, police `✪` – all of neutral East Asian width (one cell in every terminal), no emoji.
 
 ### Colours
 
@@ -264,7 +271,7 @@ cargo run --release -p birdokulo-tui --example frame -- de-base.bmap 50.9795 11.
 ## OPEN
 
 - Moving the engine's camera, tile cache and label placement out of `Map` (feature `gpu`) so the terminal shares them.
-- Point symbols and their characters; slanted street names; areas in 16 colours; halo behind names.
-- Fewer names at low zoom: at zoom 7 the towns of the GPU map crowd the terminal (its letters are larger).
-- Dashed lines (railways); the block characters in Alacritty and Windows Terminal, which do not say who they are.
+- Names along curves; areas in 16 colours; halo behind names; `♣` in the text look is of ambiguous East Asian width
+  (two cells in terminals set to draw those wide).
+- The block characters in Alacritty and Windows Terminal, which do not say who they are.
 - The cell aspect from the terminal; the key for the full attribution; a tile server as source.

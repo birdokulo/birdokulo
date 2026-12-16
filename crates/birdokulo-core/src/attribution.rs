@@ -10,8 +10,9 @@ pub fn attribution(source: &str) -> Option<&'static str> {
         // The coordinates are converted to WGS 84 – "Daten geändert"/"Daten bearbeitet" as the states ask.
         "bb" => "© GeoBasis-DE/LGB, dl-de/by-2-0 (Daten geändert)",
         "bw" => "Datenquelle: LGL, www.lgl-bw.de, dl-de/by-2-0",
-        // dl-de/zero-2.0 asks for none; named anyway.
-        "he" => "Hessische Verwaltung für Bodenmanagement und Geoinformation, dl-de/zero-2.0",
+        // Any use without conditions (hvbg.hessen.de/geoinformation/open-data, read 2026-12-16), but a source note
+        // that is given must mark changes – the coordinates are converted to WGS 84.
+        "he" => "Hessische Verwaltung für Bodenmanagement und Geoinformation, dl-de/zero-2.0 (Daten geändert)",
         "sh" => "© GeoBasis-DE/LVermGeo SH/CC BY 4.0 (Quelle verändert)",
         // dl-de/zero-2.0 asks for none; named anyway.
         "nw" => "Geobasis NRW, dl-de/zero-2.0",

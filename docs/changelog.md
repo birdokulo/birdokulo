@@ -21,7 +21,8 @@ its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the cod
   (`~` water, `♣` forest, `▒` buildings) and box-drawing roads, double, heavy, light and dashed by class; or, with `--look pixels`,
   as an image in the terminal's own pixels with smoothed edges, by the Kitty graphics protocol (also through tmux, by
   Unicode placeholders), iTerm2's inline images or Sixel (also in tmux) – found at start, or named with `--pixels`,
-  the cell size from the terminal (`TIOCGWINSZ`, else `CSI 16 t`); names as text. In true colour, 256 or 16 colours or none (`--color`), with
+  the cell size from the terminal (`TIOCGWINSZ`, else `CSI 16 t`); point symbols before names, street names
+  slanted along their street, dashed railways and paths, fewer names at low zoom; names as text. In true colour, 256 or 16 colours or none (`--color`), with
   the themes cigno, korvo and amtlich (`--theme`, `t`). Results are marked on it and a selected one centred; Tab
   focuses it (arrows or `hjkl` move, `+`/`-` and the wheel zoom, drag moves), a click searches the addresses near
   that point, F4 hides it; in a window narrower than 100 columns it sits below the results (from 32 rows) or is hidden. The attribution of the tile set is shown below it. See
