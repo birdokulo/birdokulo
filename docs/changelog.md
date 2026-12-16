@@ -8,6 +8,28 @@ nav_order: 10
 What changed from release to release – newest first. A release (`.github/workflows/release.yml`) takes its notes from
 its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the code has (`scripts/release-version.py`).
 
+## [0.3.0] – unreleased
+
+Terminal interface:
+
+- **The engine's camera:** the terminal map keeps the engine's `MapState` – its camera with cells as pixels (higher
+  than wide by the cell aspect, the world wrapping round at 180°), its tile cache and its flights. Selecting a result
+  flies the map there (eased, or out and in again where it is far) instead of jumping.
+- **The engine places the names:** the same labels as the GPU map's, in cells; the frames came out the same. Names
+  now keep clear of the markers, and count characters of ambiguous width as two cells where the terminal draws them
+  so.
+
+Map engine:
+
+- **Pixels higher than wide:** `Camera::pixel_aspect` and `MapState::set_pixel_aspect`; screen coordinates count
+  such pixels and the ground comes out undistorted. The GPU map keeps square pixels; its pictures are unchanged.
+- **World wrap:** `Camera::wrap` and `MapState::set_wrap` – the centre goes round the world at 180°, flights take the
+  shorter way across it.
+- **Labels in cells:** `cell_labels::place` and `MapState::place_cell_labels` place the map's labels on a grid of
+  character cells, GPU-free, without fading ([map](map.md#labels-in-cells)).
+- **Breaking (Rust API):** `Camera` has the fields `pixel_aspect` and `wrap`; `format::LabelView` is the same type
+  as `format::Label`. The C ABI and WASM are unchanged.
+
 ## [0.2.6] – 2026-12-16
 
 The base map of Germany in under 6 GB, host layers hidden by hills, labels that fade, the map's state without
