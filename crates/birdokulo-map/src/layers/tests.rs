@@ -190,3 +190,85 @@ fn points_are_drawn_where_they_are_projected() {
     target.render(&mut m).unwrap();
     assert!(red(&target, &m, 13.4, 52.52));
 }
+
+/// Clusters and their counts are projected on the GPU (since 0.3.0): the disc is drawn where `project` puts the
+/// cluster, tilted and turned, with its count in the middle.
+#[test]
+fn clusters_are_drawn_where_they_are_projected() {
+    let Some(mut m) = map() else { return };
+    m.set_view(13.4001, 52.52, 12.0);
+    m.set_orientation(40.0, 25.0);
+    let l = m.layer_add(LayerKind::Points);
+    let coords: Vec<f64> = (0..20).flat_map(|i| [13.4 + i as f64 * 1e-5, 52.52]).collect();
+    let ids: Vec<u64> = (100..120).collect();
+    m.layer_set_points(l, &ids, &coords, &[]).unwrap();
+    m.layer_set_style(l, r##"{"cluster": {"radius": 40, "max_zoom": 16, "color": "#ff0000", "text": "#ffffff"}}"##)
+        .unwrap();
+    let mut target = Offscreen::new(m.device(), 800, 600);
+    target.render(&mut m).unwrap();
+    let (x, y) = screen(&m, 13.400095, 52.52);
+    let pixel = |dx: f64, dy: f64| {
+        let (px, py) = (((x + dx) * 2.0) as usize, ((y + dy) * 2.0) as usize);
+        let p = &target.pixels[(py * 800 + px) * 4..][..4];
+        [p[0], p[1], p[2]]
+    };
+    // The disc around the count, left and right of it.
+    for dx in [-13.0, 13.0] {
+        let p = pixel(dx, 0.0);
+        assert!(p[0] > 200 && p[1] < 60 && p[2] < 60, "{p:?} at {dx}");
+    }
+    // The count "20": white glyphs on the disc.
+    let white = (-6..=6).flat_map(|dx| (-4..=4).map(move |dy| (dx, dy))).any(|(dx, dy)| {
+        let p = pixel(dx as f64, dy as f64);
+        p.iter().all(|c| *c > 200)
+    });
+    assert!(white);
+    // Far from it: not the disc.
+    let p = pixel(60.0, 0.0);
+    assert!(!(p[0] > 200 && p[1] < 60 && p[2] < 60));
+}
+
+/// Host labels and the marker fade in and out as the map's labels do (since 0.3.0); the first frame shows them at
+/// once.
+#[test]
+fn host_labels_and_the_marker_fade() {
+    let Some(mut m) = map() else { return };
+    m.set_view(13.4, 52.52, 15.0);
+    // The host's clock rules: frames do not advance time.
+    m.tick(0.0);
+    let l = m.layer_add(LayerKind::Points);
+    m.layer_set_points(l, &[1], &[13.4, 52.52], &[]).unwrap();
+    m.layer_set_labels(l, &[1], &["Hof"]).unwrap();
+    m.set_marker(Some((13.41, 52.521)));
+    let mut target = Offscreen::new(m.device(), 800, 600);
+    target.render(&mut m).unwrap();
+    let alpha = |q: &[crate::TextVertex]| q.iter().map(|v| v.color[3]).max();
+    let points = Stage::Points as usize;
+    assert_eq!(alpha(&m.host.fades[points].last), Some(255));
+    assert_eq!(alpha(&m.state.fades.last), Some(255));
+    assert!(!m.is_animating());
+    // Both gone: they fade out where they were.
+    m.layer_set_labels(l, &[1], &[""]).unwrap();
+    m.set_marker(None);
+    target.render(&mut m).unwrap();
+    assert!(m.is_animating());
+    m.tick(100.0);
+    target.render(&mut m).unwrap();
+    let (label, marker) = (alpha(&m.host.fades[points].last).unwrap(), alpha(&m.state.fades.last).unwrap());
+    assert!((120..=135).contains(&label) && (120..=135).contains(&marker), "{label} {marker}");
+    m.tick(150.0);
+    target.render(&mut m).unwrap();
+    assert!(m.host.fades[points].last.is_empty() && m.state.fades.last.is_empty());
+    // Back: they fade in.
+    m.layer_set_labels(l, &[1], &["Hof"]).unwrap();
+    target.render(&mut m).unwrap();
+    assert!(m.is_animating());
+    m.tick(50.0);
+    target.render(&mut m).unwrap();
+    let label = alpha(&m.host.fades[points].last).unwrap();
+    assert!((55..=75).contains(&label), "{label}");
+    // Off: at once.
+    m.set_label_fade(0.0);
+    target.render(&mut m).unwrap();
+    assert_eq!(alpha(&m.host.fades[points].last), Some(255));
+}

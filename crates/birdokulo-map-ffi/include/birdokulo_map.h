@@ -225,8 +225,8 @@ int32_t birdokulo_map_present_iosurface(BirdokuloMap *map);
 // returns 1 until it has a new one. 0 done, -1 not (birdokulo_map_error(NULL) 3, _error_text(NULL) why).
 int32_t birdokulo_map_set_surface(BirdokuloMap *map, uint32_t kind, void *handle, void *display);
 
-// 1.5 (birdokulo 0.2.6) – labels fade in and out across frames (docs/map.md, "Labels"). ms 0: at once (as before);
-// default 200. While labels fade the map is animating (is_animating, needs_redraw; time passes with the frames or
+// 1.5 (birdokulo 0.2.6) – labels fade in and out across frames (docs/map.md, "Labels"); since birdokulo 0.3.0 the
+// host's labels (layer_set_labels) and the marker too. ms 0: at once (as before); default 200. While labels fade the map is animating (is_animating, needs_redraw; time passes with the frames or
 // with birdokulo_map_tick); set_view, fit_bounds, a resize and set_2d show them at once. Returns the duration in
 // effect (0 to 10000), -1 for a null map.
 double birdokulo_map_set_label_fade(BirdokuloMap *map, double ms);

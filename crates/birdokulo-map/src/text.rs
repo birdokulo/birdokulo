@@ -38,6 +38,8 @@ pub struct Atlas {
     shelf_y: u32,
     shelf_h: u32,
     marker_radius: f32,
+    /// Grows whenever the atlas starts over: glyph positions kept elsewhere (the host's cluster counts) are stale.
+    pub generation: u64,
 }
 
 impl std::fmt::Debug for Atlas {
@@ -65,6 +67,7 @@ impl Atlas {
             shelf_y: 0,
             shelf_h: 0,
             marker_radius: 7.0 * pixel_ratio.max(1.0),
+            generation: 0,
         };
         atlas.add_marker();
         atlas
@@ -128,6 +131,7 @@ impl Atlas {
             self.shelf_y = 0;
             self.shelf_h = 0;
             self.dirty = Some((0, ATLAS_SIZE));
+            self.generation += 1;
             if marker.is_some() {
                 self.add_marker();
             }

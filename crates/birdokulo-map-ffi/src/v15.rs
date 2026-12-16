@@ -4,7 +4,8 @@
 use crate::{BirdokuloMap, get};
 
 /// Labels fade in when they are placed and out when they are not any more, over `ms` milliseconds (0: at once, as
-/// before 1.5; the default is 200). While labels fade the map counts as animating (`birdokulo_map_is_animating`,
+/// before 1.5; the default is 200) – since birdokulo 0.3.0 the host's labels (`birdokulo_map_layer_set_labels`) and
+/// the marker too. While labels fade the map counts as animating (`birdokulo_map_is_animating`,
 /// `birdokulo_map_needs_redraw`); time passes with the frames, or with `birdokulo_map_tick` where the host ticks. A
 /// jump (`birdokulo_map_set_view`, `_fit_bounds`, a resize, `_set_2d`) shows the labels at once. Returns the
 /// duration in effect (clamped to 0 to 10 000; not a number: 0); -1 for a null map.

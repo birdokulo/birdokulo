@@ -147,6 +147,17 @@ pub struct Placed {
     at: (f32, f32),
 }
 
+impl Placed {
+    /// A label of another source (the host's layers): its key, its quads in that source's output, its anchor in the
+    /// world (exaggerated metres) and where that is on the screen.
+    pub fn new(key: u64, range: std::ops::Range<usize>, world: (f64, f64, f64), at: (f32, f32)) -> Placed {
+        Placed { key, range, world, at }
+    }
+}
+
+/// The marker's key among the labels (it fades in and out as they do).
+const MARKER_KEY: u64 = 0x6d61_726b_6572;
+
 /// A label's key: its class, its name and its place in the world (to about 2 m; the same label from tiles of
 /// different levels gets the same key).
 fn key(class: Class, name: &str, (x, y): (f64, f64)) -> u64 {
@@ -181,6 +192,11 @@ pub struct Fades {
     pub last: Vec<TextVertex>,
     /// The next frame shows its labels at once (the first frame, and after a jump: `set_view`, a resize, a theme).
     fresh: bool,
+    /// The last [`Fades::apply`]: the milliseconds it faded by and whether it showed labels at once – other sources
+    /// of labels (the host's layers) fade by the same step.
+    pub step: (f64, bool),
+    /// Labels of other sources are fading: the map counts as animating while they do.
+    pub others_fading: bool,
 }
 
 /// Scales the opacity of quads (text and halo) by `k`.
@@ -205,6 +221,7 @@ impl Fades {
     /// frame's quads, moved with their anchor – after `dt_ms` milliseconds. Returns whether any label is still
     /// fading (the host keeps drawing frames).
     pub fn apply(&mut self, camera: &Camera, placed: Vec<Placed>, out: &mut Vec<TextVertex>, dt_ms: f64) -> bool {
+        self.step = (dt_ms, self.fresh);
         if self.duration_ms <= 0.0 {
             self.states.clear();
             self.fresh = false;
@@ -251,7 +268,7 @@ impl Fades {
             true
         });
         self.fresh = false;
-        fading
+        fading || self.others_fading
     }
 }
 
@@ -321,7 +338,9 @@ pub fn place(
         placed: Vec::new(),
     };
     // The marker first, so labels keep clear of it.
-    if let Some((sx, sy)) = marker.and_then(|(mx, my)| camera.to_screen(mx, my)) {
+    if let Some((mx, my)) = marker
+        && let Some((sx, sy)) = camera.to_screen(mx, my)
+    {
         let g = p.atlas.marker();
         let (sx, sy) = (sx.round() as f32, sy.round() as f32);
         let half = g.w as f32 / 2.0;
@@ -329,6 +348,13 @@ pub fn place(
         let (color, halo) = theme.marker();
         text::quad(&mut p.out, rect, g, color, halo);
         p.grid.insert(rect);
+        // It fades in and out as the labels do (since 0.3.0).
+        p.placed.push(Placed {
+            key: MARKER_KEY,
+            range: 0..p.out.len(),
+            world: (mx, my, camera.elevation),
+            at: (sx, sy),
+        });
     }
     for b in host.iter_mut().filter(|b| b.over) {
         p.host(b);

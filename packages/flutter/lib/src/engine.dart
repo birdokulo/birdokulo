@@ -567,8 +567,9 @@ class MapEngine {
   /// Leave out labels hidden behind buildings and hills (true, the default) or draw them anyway; returns the setting.
   bool setLabelOcclusion(bool on) => _mapSetLabelOcclusion(_map, on ? 1 : 0) != 0;
 
-  /// Labels fade in and out over [ms] milliseconds (0: at once; default 200; C ABI 1.5); returns the duration in
-  /// effect. While they fade the map needs frames ([needsRedraw]); a jump ([setView], a resize) shows them at once.
+  /// Labels fade in and out over [ms] milliseconds (0: at once; default 200; C ABI 1.5) – since 0.3.0 the labels of
+  /// layers and the marker too; returns the duration in effect. While they fade the map needs frames
+  /// ([needsRedraw]); a jump ([setView], a resize) shows them at once.
   double setLabelFade(double ms) => _mapSetLabelFade(_map, ms);
 
   /// Of the last frame: labels hidden by buildings or hills, and milliseconds placing labels.

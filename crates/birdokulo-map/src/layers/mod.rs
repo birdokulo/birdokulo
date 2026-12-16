@@ -19,7 +19,7 @@ use std::fmt;
 
 use birdokulo_map_format::{EXTENT, TileId, lon_lat_to_world};
 
-use crate::labels::HostBox;
+use crate::labels::{Fades, HostBox, Placed};
 use crate::text;
 use crate::theme::StyleError;
 use crate::{Camera, Map};
@@ -122,6 +122,9 @@ pub(crate) struct Layer {
     /// Points not clustered at the current zoom: by bucket, in buffers of their own (rebuilt when stale).
     point_buckets: Vec<PointBucket>,
     point_buckets_stale: bool,
+    /// Points and clusters of the level the layer clusters at now, by bucket (rebuilt with the clusters and when the
+    /// level changes).
+    cluster_level: Option<ClusterLevel>,
     /// Grows with every change of the look (colours, selection).
     style_rev: u64,
     raster: Option<raster::Raster>,
@@ -147,6 +150,7 @@ impl Layer {
             heights: Vec::new(),
             point_buckets: Vec::new(),
             point_buckets_stale: true,
+            cluster_level: None,
             style_rev: 1,
             raster: (kind == LayerKind::Raster).then(|| raster::Raster::new(0, 22)),
         }
@@ -243,6 +247,8 @@ pub(crate) struct Host {
     symbols: symbols::Symbols,
     /// Grows whenever a tile with terrain arrives: heights of host features are looked up again.
     pub terrain_rev: u64,
+    /// The host labels' fading, per stage (as the map's labels, by the same step: `labels::Fades`).
+    fades: [Fades; 3],
 }
 
 impl Host {
@@ -263,56 +269,95 @@ const MAX_HOST_LABELS: usize = 400;
 /// hide it, hills and buildings farther in front do (`layers.wgsl`, `lifted`).
 pub const DEPTH_LIFT_METRES: f64 = 60.0;
 
+/// Host lines and polygons are draped on the terrain in 3D (since 0.3.0): cut along the terrain's grid where the
+/// ground departs from a straight edge or a flat triangle by more than this (true metres).
+pub const DRAPE_TOLERANCE_METRES: f32 = 2.0;
+
 /// Points of a layer in the tile of level [`BUCKET_ZOOM`] under them (in input order), drawn from a buffer of
 /// their own: written when the points, their look, the symbols or the terrain change, and projected on the GPU –
-/// no work per point and frame on the CPU.
+/// no work per point and frame on the CPU. The same for the points and clusters of a level a layer clusters at
+/// (since 0.3.0), with the clusters' counts as glyphs in a second buffer.
 #[derive(Debug)]
 struct PointBucket {
     tile: TileId,
     /// World box of its points.
     bbox: [f64; 4],
-    features: Vec<u32>,
+    /// Its nodes: features, or at a cluster level the level's nodes (features below the number of features,
+    /// clusters above; `cluster::Index`).
+    nodes: Vec<u32>,
     /// Ground heights (metres, true) of its points, for `heights_rev`.
     heights: Vec<f32>,
     heights_rev: u64,
     buffer: Option<wgpu::Buffer>,
-    /// The layer's style, the symbols' and the heights' revisions the buffer holds.
-    written: (u64, u64, u64),
+    /// The glyphs of its clusters' counts, and how many.
+    glyphs: Option<wgpu::Buffer>,
+    glyph_count: u32,
+    /// What the buffers hold: the layer's style, the symbols', the heights' revisions, the pixel ratio and the
+    /// glyph atlas's generation.
+    written: [u64; 5],
 }
 
 impl PointBucket {
-    /// A layer's points by bucket.
-    fn build(l: &Layer) -> Vec<PointBucket> {
+    /// Nodes (with their world positions) by bucket, in their order.
+    fn build(nodes: impl Iterator<Item = (u32, f64, f64)>) -> Vec<PointBucket> {
         let n = (1u64 << BUCKET_ZOOM) as f64;
-        let mut by_tile: std::collections::BTreeMap<TileId, Vec<u32>> = std::collections::BTreeMap::new();
-        for (i, f) in l.features.iter().enumerate() {
-            let (x, y) = (l.xy[f.points.start as usize * 2], l.xy[f.points.start as usize * 2 + 1]);
-            let max = (1u32 << BUCKET_ZOOM) - 1;
+        let max = (1u32 << BUCKET_ZOOM) - 1;
+        let mut by_tile: std::collections::BTreeMap<TileId, (Vec<u32>, [f64; 4])> = std::collections::BTreeMap::new();
+        for (node, x, y) in nodes {
             let tile = TileId::new(BUCKET_ZOOM, ((x * n) as u32).min(max), ((y * n) as u32).min(max));
-            by_tile.entry(tile).or_default().push(i as u32);
+            let (list, b) =
+                by_tile.entry(tile).or_insert_with(|| (Vec::new(), [f64::MAX, f64::MAX, f64::MIN, f64::MIN]));
+            list.push(node);
+            *b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
         }
         by_tile
             .into_iter()
-            .map(|(tile, features)| {
-                let mut bbox = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
-                for &i in &features {
-                    let f = &l.features[i as usize];
-                    let (x, y) = (l.xy[f.points.start as usize * 2], l.xy[f.points.start as usize * 2 + 1]);
-                    bbox = [bbox[0].min(x), bbox[1].min(y), bbox[2].max(x), bbox[3].max(y)];
-                }
-                let heights = vec![0.0; features.len()];
-                PointBucket {
-                    tile,
-                    bbox,
-                    features,
-                    heights,
-                    heights_rev: u64::MAX,
-                    buffer: None,
-                    written: (u64::MAX, u64::MAX, u64::MAX),
-                }
+            .map(|(tile, (nodes, bbox))| PointBucket {
+                tile,
+                bbox,
+                heights: vec![0.0; nodes.len()],
+                nodes,
+                heights_rev: u64::MAX,
+                buffer: None,
+                glyphs: None,
+                glyph_count: 0,
+                written: [u64::MAX; 5],
             })
             .collect()
     }
+}
+
+/// The points and clusters of a layer at the level it clusters at now.
+#[derive(Debug)]
+struct ClusterLevel {
+    level: usize,
+    buckets: Vec<PointBucket>,
+    /// Features shown as single points at this level, sorted (their labels are placed).
+    singles: Vec<u32>,
+}
+
+/// The world position of a node: a cluster's (`clustered`, at or above the number of features) or a feature's.
+fn node_xy(l: &Layer, node: u32, clustered: bool) -> (f64, f64) {
+    match l.clusters.as_ref() {
+        Some(index) if clustered => (index.nodes[node as usize].x, index.nodes[node as usize].y),
+        _ => {
+            let f = &l.features[node as usize];
+            (l.xy[f.points.start as usize * 2], l.xy[f.points.start as usize * 2 + 1])
+        }
+    }
+}
+
+/// One glyph instance (`draw::GLYPH_LEN` bytes, `vs_layer_glyph`) from a quad of six text vertices laid out from
+/// the pen's start at (0, 0), which lies `origin` from the point before it is rounded to a pixel (as `text::layout`
+/// rounds it on the CPU).
+fn put_glyph(out: &mut Vec<u8>, pos: [f32; 3], origin: [f32; 2], quad: &[crate::TextVertex; 6]) {
+    let (a, d) = (quad[0], quad[4]);
+    put_f32(out, &pos);
+    put_f32(out, &origin);
+    put_f32(out, &[a.pos[0], a.pos[1], d.pos[0], d.pos[1]]);
+    put_f32(out, &[a.uv[0], a.uv[1], d.uv[0], d.uv[1]]);
+    out.extend_from_slice(&a.color);
+    out.extend_from_slice(&a.halo);
 }
 
 /// Tile units of `tile` for a world point.
@@ -386,16 +431,10 @@ struct Projector {
     exaggeration: f64,
     w2: f64,
     h2: f64,
-    /// The depth test (`layers.wgsl`, `lifted`): how far points move towards the camera (pixels; 0: no test), the
-    /// projection's depth factor and near plane.
-    lift: f64,
-    f: f64,
-    near: f64,
 }
 
 impl Projector {
     fn new(c: &Camera) -> Projector {
-        let [lift, _, f, near] = depth_params(c, true);
         let (sb, cb, sp, cp) = c.angles();
         Projector {
             x: c.x,
@@ -411,9 +450,6 @@ impl Projector {
             exaggeration: c.exaggeration,
             w2: c.width as f64 / 2.0,
             h2: c.height as f64 / 2.0,
-            lift: lift as f64,
-            f: f as f64,
-            near: near as f64,
         }
     }
 
@@ -429,13 +465,6 @@ impl Projector {
     fn screen(&self, wx: f64, wy: f64, metres: f64) -> Option<(f64, f64)> {
         let [ex, ey, ez] = self.eye(wx, wy, metres);
         (ez > self.d * 0.05).then(|| (self.w2 + ex * self.d / ez, self.h2 + ey * self.d / ez))
-    }
-
-    /// The depth (0 to 1) a point at these eye coordinates is tested at, as `lifted` in `layers.wgsl` computes it.
-    fn depth(&self, [ex, ey, ez]: [f64; 3]) -> f32 {
-        let dist = (ex * ex + ey * ey + ez * ez).sqrt().max(1e-3);
-        let s = (1.0 - (self.lift + 0.003 * dist) / dist).max(0.5);
-        (self.f * (1.0 - self.near / (s * ez).max(1e-6))).clamp(0.0, 1.0) as f32
     }
 }
 
@@ -469,7 +498,8 @@ struct Shown {
     round: bool,
 }
 
-/// A host label waiting for its place: the layer's stage, text, size and colours, and the point's centre.
+/// A host label waiting for its place: the layer's stage, text, size and colours, and the point's centre; for
+/// fading its key, its point in the world (exaggerated metres) and on the screen.
 #[derive(Debug)]
 struct PendingLabel {
     stage: Stage,
@@ -478,6 +508,17 @@ struct PendingLabel {
     color: [u8; 4],
     halo: [u8; 4],
     centres: [(f32, f32); 2],
+    key: u64,
+    world: (f64, f64, f64),
+    at: (f32, f32),
+}
+
+/// A host label's key for fading: its layer, its feature and its text.
+fn label_key(layer: u32, id: u64, text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (layer, id, text).hash(&mut h);
+    h.finish()
 }
 
 /// A frame of host layers while the map's labels are placed.
@@ -773,10 +814,10 @@ impl Map {
                 h.0 = u64::MAX;
             }
             // Its bucket is written again (positions in the bucket's units hold outside its tile too).
-            if let Some(b) = l.point_buckets.iter_mut().find(|b| b.features.contains(&i)) {
+            if let Some(b) = l.point_buckets.iter_mut().find(|b| b.nodes.contains(&i)) {
                 b.bbox = [b.bbox[0].min(x), b.bbox[1].min(y), b.bbox[2].max(x), b.bbox[3].max(y)];
                 b.heights_rev = u64::MAX;
-                b.written = (u64::MAX, u64::MAX, u64::MAX);
+                b.written = [u64::MAX; 5];
             }
         }
         if l.style.cluster.is_some() {
@@ -848,18 +889,68 @@ impl Map {
     /// Height of the ground at a world point (true metres) for host features, from the loaded tile of the highest
     /// level up to the camera's (tiles above it are rarely there).
     fn host_ground(&self, x: f64, y: f64) -> f32 {
-        let top = (self.state.camera.zoom.ceil().max(0.0) as u8).min(self.state.max_zoom);
-        for z in (0..=top).rev() {
+        self.host_terrain(x, y).unwrap_or(0.0)
+    }
+
+    /// As [`Map::host_ground`]; none where no loaded tile has terrain.
+    fn host_terrain(&self, x: f64, y: f64) -> Option<f32> {
+        self.ground_lookup()(x, y)
+    }
+
+    /// The tile whose terrain holds a world point: the loaded one of the highest level up to `top`.
+    fn terrain_tile(&self, x: f64, y: f64, top: u8) -> Option<(TileId, &birdokulo_map_format::TerrainGrid)> {
+        (0..=top).rev().find_map(|z| {
             let n = (1u64 << z) as f64;
             let id = TileId::new(z, (x * n).floor() as u32, (y * n).floor() as u32);
-            if let Some(crate::Slot::Ready(t)) = self.state.tiles.slots.get(&id)
-                && let Some(g) = &t.terrain
-            {
-                let e = EXTENT as f64;
-                return g.at((x * n - id.x as f64) * e, (y * n - id.y as f64) * e) as f32;
+            match self.state.tiles.slots.get(&id) {
+                Some(crate::Slot::Ready(t)) => t.terrain.as_ref().map(|g| (id, g)),
+                _ => None,
             }
+        })
+    }
+
+    /// Ground heights (true metres; none where no loaded tile has terrain) for many world points of one region, as
+    /// [`Map::host_terrain`]: points in the same tile of the top level share its ancestors, so the tiles are searched
+    /// once per such tile, not per point.
+    fn ground_lookup(&self) -> impl FnMut(f64, f64) -> Option<f32> + '_ {
+        let top = (self.state.camera.zoom.ceil().max(0.0) as u8).min(self.state.max_zoom);
+        let n = (1u64 << top) as f64;
+        let mut last: Option<(TileId, Option<(TileId, &birdokulo_map_format::TerrainGrid)>)> = None;
+        move |x, y| {
+            let key = TileId::new(top, (x * n).floor() as u32, (y * n).floor() as u32);
+            let found = match last {
+                Some((k, found)) if k == key => found,
+                _ => {
+                    let found = self.terrain_tile(x, y, top);
+                    last = Some((key, found));
+                    found
+                }
+            };
+            found.map(|(id, g)| {
+                let (m, e) = ((1u64 << id.z) as f64, EXTENT as f64);
+                g.at((x * m - id.x as f64) * e, (y * m - id.y as f64) * e) as f32
+            })
         }
-        0.0
+    }
+
+    /// Lifts a bucket's vertices onto the ground for the terrain's revision `terrain`; notes whether any lies on
+    /// terrain (`Bucket::terrain`).
+    fn lift_bucket(&self, b: &mut Bucket, terrain: u64) {
+        let mut found = false;
+        let mut lookup = self.ground_lookup();
+        let mut ground = |(x, y): (f64, f64)| {
+            let h = lookup(x, y);
+            found |= h.is_some();
+            h.unwrap_or(0.0)
+        };
+        b.fill_height = b.fill.iter().map(|p| ground(b.to_world(p[0], p[1]))).collect();
+        b.segment_height =
+            b.segments.iter().map(|s| [ground(b.to_world(s[0], s[1])), ground(b.to_world(s[2], s[3]))]).collect();
+        b.terrain = found;
+        b.heights_rev = terrain;
+        if let Some(g) = &mut b.gpu {
+            g.height_rev = u64::MAX;
+        }
     }
 
     /// Raster tiles to fetch now, nearest first: `(layer, tile)`. Answer each with [`Map::raster_loaded`] or
@@ -1096,98 +1187,54 @@ impl Map {
                             .as_ref()
                             .map(|c| cluster::Index::build(&l.points(), c.radius as f64, c.max_zoom));
                         l.clusters_stale = false;
+                        l.cluster_level = None;
                         l.heights.clear();
                     }
                     let nodes = l.clusters.as_ref().map_or(l.features.len(), |c| c.nodes.len());
                     l.heights.resize(nodes.max(l.features.len()), (u64::MAX, 0.0));
-                    // Not clustered at this zoom: from the layer's own buffers, projected on the GPU.
-                    if l.active_clusters().is_none_or(|index| index.level(zoom).is_none()) {
-                        self.point_buckets_frame(l, &host.symbols, &mut out, stage, &poly, terrain, heights);
-                        self.point_labels(l, &host.symbols, &mut out, stage, &mut labels, terrain);
-                        continue;
-                    }
-                    let mut shown = self.shown_points(l, &host.symbols, &l.heights);
-                    // Heights of the points on the screen, if the terrain changed since they were looked up.
-                    if heights && shown.iter().any(|s| l.heights[s.node as usize].0 != terrain) {
-                        let stale: Vec<(u32, f64, f64)> = shown
-                            .iter()
-                            .filter(|s| l.heights[s.node as usize].0 != terrain)
-                            .map(|s| {
-                                let (x, y) = match l.active_clusters() {
-                                    Some(index) => (index.nodes[s.node as usize].x, index.nodes[s.node as usize].y),
-                                    _ => {
-                                        let f = &l.features[s.node as usize];
-                                        (l.xy[f.points.start as usize * 2], l.xy[f.points.start as usize * 2 + 1])
-                                    }
-                                };
-                                (s.node, x, y)
-                            })
-                            .collect();
-                        for (node, x, y) in stale {
-                            l.heights[node as usize] = (terrain, self.host_ground(x, y));
+                    let level = l.active_clusters().and_then(|index| {
+                        let z = zoom.floor().max(0.0) as usize;
+                        index.level(zoom).map(|nodes| (z, nodes))
+                    });
+                    match level {
+                        // Not clustered at this zoom: from the layer's own buffers, projected on the GPU.
+                        None => {
+                            self.point_buckets_frame(l, false, &host.symbols, &mut out, stage, &poly, terrain, heights);
+                            self.point_labels(l, &host.symbols, &mut out, stage, &mut labels, terrain, None);
                         }
-                        shown = self.shown_points(l, &host.symbols, &l.heights);
+                        // Clustered: the level's points and clusters, from buffers of their own (since 0.3.0).
+                        Some((z, nodes)) => {
+                            if l.cluster_level.as_ref().is_none_or(|c| c.level != z) {
+                                let index = l.clusters.as_ref().expect("clustered");
+                                let buckets = PointBucket::build(
+                                    nodes.iter().map(|&n| (n, index.nodes[n as usize].x, index.nodes[n as usize].y)),
+                                );
+                                let mut singles: Vec<u32> =
+                                    nodes.iter().copied().filter(|&n| n < index.leaves).collect();
+                                singles.sort_unstable();
+                                l.cluster_level = Some(ClusterLevel { level: z, buckets, singles });
+                            }
+                            self.point_buckets_frame(l, true, &host.symbols, &mut out, stage, &poly, terrain, heights);
+                            let singles = l.cluster_level.as_mut().map(|c| std::mem::take(&mut c.singles));
+                            self.point_labels(
+                                l,
+                                &host.symbols,
+                                &mut out,
+                                stage,
+                                &mut labels,
+                                terrain,
+                                singles.as_deref(),
+                            );
+                            if let (Some(c), Some(singles)) = (l.cluster_level.as_mut(), singles) {
+                                c.singles = singles;
+                            }
+                        }
                     }
-                    self.point_frame(l, &shown, &host.symbols, &mut out, stage, &mut labels);
                 }
             }
         }
         self.host = host;
         out
-    }
-
-    /// Points and clusters projected on the CPU (a clustered layer at a zoom it clusters at): instances in this
-    /// frame's buffer, relative to the bucket under the centre of the screen; their labels and counts.
-    fn point_frame(
-        &mut self,
-        l: &Layer,
-        shown: &[Shown],
-        symbols: &symbols::Symbols,
-        out: &mut HostFrame,
-        stage: Stage,
-        labels: &mut usize,
-    ) {
-        if shown.is_empty() {
-            return;
-        }
-        let r = self.state.camera.pixel_ratio as f32;
-        let tested = l.style.depth_test;
-        let depth = depth_params(&self.state.camera, tested);
-        let proj = Projector::new(&self.state.camera);
-        let n = (1u64 << BUCKET_ZOOM) as f64;
-        let max = (1u32 << BUCKET_ZOOM) - 1;
-        let (cx, cy) = (self.state.camera.x, self.state.camera.y);
-        let tile = TileId::new(BUCKET_ZOOM, ((cx * n) as u32).min(max), ((cy * n) as u32).min(max));
-        let start = (out.frame.points.len() as u64 / draw::POINT_LEN) as u32;
-        let text_start = out.frame.text.len() as u32;
-        let style = &l.style;
-        for s in shown {
-            let at = tile_units(tile, s.wx, s.wy);
-            let pos = [at[0], at[1], s.metres as f32];
-            let (half, lift) = ([s.half[0] / r, s.half[1] / r], s.lift / r);
-            if s.count > 1 {
-                let c = style.cluster.clone().unwrap_or_default();
-                let mode = if c.ring { 1.0 } else { 0.0 };
-                put_point(&mut out.frame.points, pos, half, 0.0, mode, [0.0; 4], c.color, [255, 255, 255, 235], 2.0);
-                let px = (11.0 + 1.5 * (s.count as f32).log10()) * r;
-                let (quads, _) =
-                    text::layout(&mut self.atlas, &count_text(s.count), px, 0.0, s.x, s.y + 0.1 * px, c.text, [0; 4]);
-                let d = if depth[0] > 0.0 { proj.depth(proj.eye(s.wx, s.wy, s.metres)) } else { 0.0 };
-                out.frame.add_text(quads, d);
-            } else {
-                let f = &l.features[s.node as usize];
-                let (mode, uv, fill, stroke) = point_look(l, f, symbols);
-                put_point(&mut out.frame.points, pos, half, lift, mode, uv, fill, stroke, style.stroke_width);
-                self.point_label(l, f, s, out, stage, labels, depth[0] > 0.0);
-            }
-        }
-        let end = (out.frame.points.len() as u64 / draw::POINT_LEN) as u32;
-        let uniform = out.frame.uniform(&self.state.camera.tile_matrix(tile), [0.0, r, 1.0, 0.0], [0.0; 4], depth);
-        out.frame.items[stage as usize].push(Item::Points { depth: tested, uniform, buffer: None, range: start..end });
-        let text_end = out.frame.text.len() as u32;
-        if text_end > text_start {
-            out.frame.items[stage as usize].push(Item::Text { range: text_start..text_end });
-        }
     }
 
     /// A point's label, if it has one, as a candidate among the map's labels; `tested`: left out where hills or
@@ -1215,6 +1262,7 @@ impl Map {
         let cy = s.y - s.lift;
         let gap = 3.0 * r + width / 2.0 + s.half[0];
         let centres = [(s.x + gap, cy), (s.x - gap, cy)];
+        let exaggeration = self.state.camera.exaggeration;
         let rect = |(x, y): (f32, f32)| {
             [x - width / 2.0 - 2.0, y + px * 0.35 - px * 0.95, x + width / 2.0 + 2.0, y + px * 0.35 + px * 0.3]
         };
@@ -1231,14 +1279,20 @@ impl Map {
             color: style.label.color,
             halo: style.label.halo,
             centres,
+            key: label_key(l.id, f.id, text),
+            world: (s.wx, s.wy, s.metres * exaggeration),
+            at: (s.x, s.y),
         });
     }
 
-    /// A point layer not clustered at this zoom: its buckets on the screen, written as needed, one draw each.
+    /// A point layer's buckets on the screen – of its points, or (`clustered`) of the level it clusters at now –,
+    /// written as needed, one draw each, and one for the counts of each bucket's clusters (drawn after every disc
+    /// of the layer).
     #[allow(clippy::too_many_arguments)]
     fn point_buckets_frame(
-        &self,
+        &mut self,
         l: &mut Layer,
+        clustered: bool,
         symbols: &symbols::Symbols,
         out: &mut HostFrame,
         stage: Stage,
@@ -1249,8 +1303,9 @@ impl Map {
         if poly.len() < 3 {
             return;
         }
-        if l.point_buckets_stale {
-            l.point_buckets = PointBucket::build(l);
+        if !clustered && l.point_buckets_stale {
+            l.point_buckets =
+                PointBucket::build(l.points().into_iter().enumerate().map(|(i, (x, y))| (i as u32, x, y)));
             l.point_buckets_stale = false;
         }
         let r = self.state.camera.pixel_ratio as f32;
@@ -1259,66 +1314,109 @@ impl Map {
         let radius = l.style.radius.at(self.state.camera.zoom as f32) * r;
         // Symbols reach beyond their points: buckets are taken that far around the visible ground.
         let margin = 128.0 * self.state.camera.pixel_ratio / self.state.camera.world_pixels();
-        let mut buckets = std::mem::take(&mut l.point_buckets);
+        let mut buckets = match (clustered, l.cluster_level.as_mut()) {
+            (true, Some(c)) => std::mem::take(&mut c.buckets),
+            (true, None) => return,
+            (false, _) => std::mem::take(&mut l.point_buckets),
+        };
+        let cluster = l.style.cluster.clone().unwrap_or_default();
+        let mut counts = Vec::new();
         for b in &mut buckets {
             let bbox = [b.bbox[0] - margin, b.bbox[1] - margin, b.bbox[2] + margin, b.bbox[3] + margin];
             if !crate::overlaps(poly, bbox) {
                 continue;
             }
             if heights && b.heights_rev != terrain {
-                for (k, &i) in b.features.iter().enumerate() {
-                    let f = &l.features[i as usize];
-                    let (x, y) = (l.xy[f.points.start as usize * 2], l.xy[f.points.start as usize * 2 + 1]);
+                for (k, &node) in b.nodes.iter().enumerate() {
+                    let (x, y) = node_xy(l, node, clustered);
                     let h = self.host_ground(x, y);
                     b.heights[k] = h;
                     // Picking projects on the CPU with the same heights.
-                    if let Some(slot) = l.heights.get_mut(i as usize) {
+                    if let Some(slot) = l.heights.get_mut(node as usize) {
                         *slot = (terrain, h);
                     }
                 }
                 b.heights_rev = terrain;
             }
-            let rev = (l.style_rev, symbols.rev, b.heights_rev);
+            let rev = [l.style_rev, symbols.rev, b.heights_rev, r.to_bits() as u64, self.atlas.generation];
             if b.buffer.is_none() || b.written != rev {
-                let mut bytes = Vec::with_capacity(b.features.len() * draw::POINT_LEN as usize);
-                for (k, &i) in b.features.iter().enumerate() {
-                    let f = &l.features[i as usize];
-                    let (x, y) = (l.xy[f.points.start as usize * 2], l.xy[f.points.start as usize * 2 + 1]);
+                let mut bytes = Vec::with_capacity(b.nodes.len() * draw::POINT_LEN as usize);
+                let mut glyphs = Vec::new();
+                for (k, &node) in b.nodes.iter().enumerate() {
+                    let (x, y) = node_xy(l, node, clustered);
                     let at = tile_units(b.tile, x, y);
-                    let (mode, uv, fill, stroke) = point_look(l, f, symbols);
-                    let (half, lift) = point_size(l, f, symbols);
                     let pos = [at[0], at[1], b.heights[k]];
-                    put_point(&mut bytes, pos, half, lift, mode, uv, fill, stroke, l.style.stroke_width);
-                }
-                match &b.buffer {
-                    Some(buffer) if buffer.size() == bytes.len() as u64 => {
-                        self.gpu.queue.write_buffer(buffer, 0, &bytes);
+                    let count = match l.clusters.as_ref() {
+                        Some(index) if clustered => index.nodes[node as usize].count,
+                        _ => 1,
+                    };
+                    if count > 1 {
+                        let half = cluster.size * (1.0 + 0.35 * (count as f32).log10()) / 2.0;
+                        let mode = if cluster.ring { 1.0 } else { 0.0 };
+                        let (fill, stroke) = (cluster.color, [255, 255, 255, 235]);
+                        put_point(&mut bytes, pos, [half; 2], 0.0, mode, [0.0; 4], fill, stroke, 2.0);
+                        // The count, laid out from (0, 0) (`text::layout` puts the pen's start at x − width / 2 and
+                        // the baseline at y + 0.35 px, each rounded): the shader adds the point's place on the
+                        // screen, 0.1 px below it as on the CPU before 0.3.0, and rounds as the CPU does.
+                        let px = (11.0 + 1.5 * (count as f32).log10()) * r;
+                        let label = count_text(count);
+                        let (_, width) = text::shape(&mut self.atlas, &label, px, 0.0);
+                        let (quads, _) = text::layout(
+                            &mut self.atlas,
+                            &label,
+                            px,
+                            0.0,
+                            width / 2.0,
+                            -0.35 * px,
+                            cluster.text,
+                            [0; 4],
+                        );
+                        for quad in quads.as_chunks::<6>().0 {
+                            put_glyph(&mut glyphs, pos, [-width / 2.0, 0.45 * px], quad);
+                        }
+                    } else {
+                        let f = &l.features[node as usize];
+                        let (mode, uv, fill, stroke) = point_look(l, f, symbols);
+                        let (half, lift) = point_size(l, f, symbols);
+                        put_point(&mut bytes, pos, half, lift, mode, uv, fill, stroke, l.style.stroke_width);
                     }
-                    _ => {
-                        b.buffer = Some(draw::buffer(
-                            &self.gpu.device,
-                            "birdokulo-map layer points",
-                            &bytes,
-                            wgpu::BufferUsages::VERTEX,
-                        ));
-                    }
                 }
+                let device = &self.gpu.device;
+                let queue = &self.gpu.queue;
+                let write = |slot: &mut Option<wgpu::Buffer>, bytes: &[u8], label: &str| match slot {
+                    _ if bytes.is_empty() => *slot = None,
+                    Some(buffer) if buffer.size() == bytes.len() as u64 => queue.write_buffer(buffer, 0, bytes),
+                    _ => *slot = Some(draw::buffer(device, label, bytes, wgpu::BufferUsages::VERTEX)),
+                };
+                write(&mut b.buffer, &bytes, "birdokulo-map layer points");
+                write(&mut b.glyphs, &glyphs, "birdokulo-map layer cluster counts");
+                b.glyph_count = (glyphs.len() as u64 / draw::GLYPH_LEN) as u32;
                 b.written = rev;
             }
+            let Some(buffer) = b.buffer.clone() else { continue };
             let uniform =
                 out.frame.uniform(&self.state.camera.tile_matrix(b.tile), [radius, r, 1.0, 0.0], [0.0; 4], depth);
             out.frame.items[stage as usize].push(Item::Points {
                 depth: tested,
                 uniform,
-                buffer: b.buffer.clone(),
-                range: 0..b.features.len() as u32,
+                buffer,
+                range: 0..b.nodes.len() as u32,
             });
+            if let Some(glyphs) = &b.glyphs {
+                counts.push(Item::Glyphs { depth: tested, uniform, buffer: glyphs.clone(), count: b.glyph_count });
+            }
         }
-        l.point_buckets = buckets;
+        out.frame.items[stage as usize].extend(counts);
+        match (clustered, l.cluster_level.as_mut()) {
+            (true, Some(c)) => c.buckets = buckets,
+            _ => l.point_buckets = buckets,
+        }
     }
 
-    /// Labels of a point layer drawn from its buckets: only the labelled points are projected on the CPU, in input
-    /// order (as the points are drawn).
+    /// Labels of a point layer drawn from its buckets: only the labelled points are projected on the CPU (their
+    /// labels collide with the map's on the CPU), in input order (as the points are drawn); with `only` (sorted),
+    /// only those features – the single points of a cluster level.
+    #[allow(clippy::too_many_arguments)]
     fn point_labels(
         &mut self,
         l: &mut Layer,
@@ -1327,13 +1425,27 @@ impl Map {
         stage: Stage,
         labels: &mut usize,
         terrain: u64,
+        only: Option<&[u32]>,
     ) {
         if l.labels.is_empty() || *labels >= MAX_HOST_LABELS || (self.state.camera.zoom as f32) < l.style.label.min_zoom
         {
             return;
         }
         l.index();
-        let mut order: Vec<u32> = l.labels.keys().filter_map(|id| l.index.get(id)).flatten().copied().collect();
+        let mut order: Vec<u32> = match only {
+            // Fewer single points than labels (a cluster level far out): those with a label.
+            Some(only) if only.len() < l.labels.len() => {
+                only.iter().copied().filter(|&i| l.labels.contains_key(&l.features[i as usize].id)).collect()
+            }
+            _ => l
+                .labels
+                .keys()
+                .filter_map(|id| l.index.get(id))
+                .flatten()
+                .copied()
+                .filter(|i| only.is_none_or(|o| o.binary_search(i).is_ok()))
+                .collect(),
+        };
         order.sort_unstable();
         let proj = Projector::new(&self.state.camera);
         let tested = l.style.depth_test && self.state.camera.exaggeration > 0.0;
@@ -1375,7 +1487,8 @@ impl Map {
         }
     }
 
-    /// Buckets of a line or polygon layer on the screen: built, lifted onto the terrain and coloured as needed.
+    /// Buckets of a line or polygon layer on the screen: built, lifted onto the terrain and coloured as needed; in 3D
+    /// draped – cut along the terrain's grid (`Bucket::drape`, since 0.3.0) –, in 2D as they are.
     fn vector_frame(
         &self,
         l: &mut Layer,
@@ -1407,26 +1520,27 @@ impl Map {
         let depth = depth_params(&self.state.camera, tested);
         let mut fills = Vec::new();
         let mut lines = Vec::new();
+        let finest = self.state.max_zoom;
         for b in &mut l.buckets {
             if !crate::overlaps(poly, b.bbox) {
                 continue;
             }
             if heights && b.heights_rev != terrain {
-                b.fill_height =
-                    b.fill.iter().map(|p| b.to_world(p[0], p[1])).map(|(x, y)| self.host_ground(x, y)).collect();
-                b.segment_height = b
-                    .segments
-                    .iter()
-                    .map(|s| {
-                        let (a, c) = (b.to_world(s[0], s[1]), b.to_world(s[2], s[3]));
-                        [self.host_ground(a.0, a.1), self.host_ground(c.0, c.1)]
-                    })
-                    .collect();
-                b.heights_rev = terrain;
-                if let Some(g) = &mut b.gpu {
-                    g.height_rev = u64::MAX;
-                }
+                self.lift_bucket(b, terrain);
             }
+            // On terrain: draped, again when the terrain changes.
+            let draped = heights && b.terrain;
+            if draped && b.draped.as_ref().is_none_or(|d| d.heights_rev != terrain) {
+                let mut lookup = self.ground_lookup();
+                let (n, e) = ((1u64 << b.tile.z) as f64, EXTENT as f64);
+                let (tx, ty) = (b.tile.x as f64, b.tile.y as f64);
+                let mut d = b.drape(finest, DRAPE_TOLERANCE_METRES, |u, v| {
+                    lookup((tx + u / e) / n, (ty + v / e) / n).unwrap_or(0.0)
+                });
+                d.heights_rev = terrain;
+                b.draped = Some(Box::new(d));
+            }
+            let b: &mut Bucket = if draped { b.draped.as_deref_mut().expect("draped") } else { b };
             let fill_geometry = |b: &Bucket| {
                 let mut v = Vec::with_capacity(b.fill.len() * 12);
                 for (i, p) in b.fill.iter().enumerate() {
@@ -1454,7 +1568,8 @@ impl Map {
             let segment_style = |b: &Bucket| -> Vec<u8> {
                 b.segment_feature
                     .iter()
-                    .flat_map(|fi| {
+                    .enumerate()
+                    .flat_map(|(i, fi)| {
                         let f = &l.features[*fi as usize];
                         let selected = l.selected.contains(&f.id);
                         let c = match (polygons, selected) {
@@ -1463,7 +1578,10 @@ impl Map {
                             (false, true) => style.selected.color,
                             (false, false) => style.token_color(f.token),
                         };
-                        [c[0], c[1], c[2], c[3], if selected { 255 } else { 0 }, 0, 0, 0]
+                        // Cuts of a draped line: its ends there are not lengthened (`vs_layer_segment`).
+                        let cuts = b.segment_cuts.get(i).copied().unwrap_or(0);
+                        let cut = |bit: u8| if cuts & bit != 0 { 255 } else { 0 };
+                        [c[0], c[1], c[2], c[3], if selected { 255 } else { 0 }, cut(1), cut(2), 0]
                     })
                     .collect()
             };
@@ -1580,21 +1698,40 @@ impl Map {
     /// Finishes this frame's host layers once the map's labels are placed: the labels that found room, then
     /// everything to the GPU.
     pub(crate) fn host_finish(&mut self, mut f: HostFrame) {
-        let mut texts: [Vec<(Vec<crate::TextVertex>, f32)>; 3] = Default::default();
-        for (b, l) in f.boxes.iter().zip(&f.labels) {
-            let Some(i) = b.placed else { continue };
-            let (x, y) = l.centres[i];
-            let (quads, _) = text::layout(&mut self.atlas, &l.text, l.px, 0.0, x, y, l.color, l.halo);
-            texts[l.stage as usize].push((quads, 0.0));
-        }
-        for (stage, labels) in texts.into_iter().enumerate() {
-            if !labels.is_empty() {
+        // Host labels fade as the map's (since 0.3.0): by the step its labels just took, with its duration, at once
+        // where they showed at once.
+        let (dt, fresh) = self.state.fades.step;
+        let duration = self.state.fades.duration_ms;
+        let camera = self.state.camera;
+        let mut fading = false;
+        for stage in 0..3 {
+            let mut quads = Vec::new();
+            let mut placed = Vec::new();
+            for (b, l) in f.boxes.iter().zip(&f.labels).filter(|(_, l)| l.stage as usize == stage) {
+                let Some(i) = b.placed else { continue };
+                let (x, y) = l.centres[i];
+                let start = quads.len();
+                let (q, _) = text::layout(&mut self.atlas, &l.text, l.px, 0.0, x, y, l.color, l.halo);
+                quads.extend(q);
+                placed.push(Placed::new(l.key, start..quads.len(), l.world, l.at));
+            }
+            let fades = &mut self.host.fades[stage];
+            fades.duration_ms = duration;
+            if fresh {
+                fades.reset();
+            }
+            fading |= fades.apply(&camera, placed, &mut quads, dt);
+            fades.last.clone_from(&quads);
+            if !quads.is_empty() {
                 let start = f.frame.text.len() as u32;
-                for (quads, depth) in labels {
-                    f.frame.add_text(quads, depth);
-                }
+                f.frame.add_text(quads, 0.0);
                 f.frame.items[stage].push(Item::Text { range: start..f.frame.text.len() as u32 });
             }
+        }
+        // The map keeps animating while they fade (also when its own labels do not).
+        self.state.fades.others_fading = fading;
+        if fading {
+            self.state.motion.set_fading(true);
         }
         self.gpu.layers.upload_symbols(&self.gpu.queue, &mut self.host.symbols);
         self.gpu.layers.upload(&self.gpu.device, &self.gpu.queue, f.frame);
@@ -1689,7 +1826,13 @@ impl Map {
                     } else {
                         &l.buckets
                     };
+                    let draped = self.host_heights();
                     for b in buckets {
+                        // In 3D as drawn: draped (once drawn so).
+                        let b = match &b.draped {
+                            Some(d) if draped && b.terrain => d,
+                            _ => b,
+                        };
                         if let Some(n) = near {
                             let pad = (n[2] - n[0]).max(n[3] - n[1]);
                             if b.bbox[2] < n[0] - pad

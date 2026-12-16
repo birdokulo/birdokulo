@@ -1815,8 +1815,12 @@ already taken, so a test costs a few boxes, not all of them.
   tiles and screenshots after `set_view` are as before; an animated move (`ease_to`, `fit_bounds_animated`, a
   fling) fades. The cost: one hash per placed label and a copy of the fading ones' quads (a few hundred vertices);
   not measured separately, within the noise of label placement (OPEN). Street names along lines change their
-  anchors at integer zoom levels (see "Along lines"), so there they cross-fade. Host labels and the marker do not
-  fade (OPEN).
+  anchors at integer zoom levels (see "Along lines"), so there they cross-fade. Since 0.3.0 the host's labels
+  (`layer_set_labels`, "Host layers") and the marker fade too, by the same setting and the same step: the marker
+  is one more label (moved to another place it jumps, set or removed it fades); host labels keep fading states of
+  their own per stage, keyed by layer, feature and text, and are drawn while they fade out from their last quads,
+  moved with their point. With 400 host label candidates this adds about 0.05–0.1 ms per frame (the `layers`
+  example, not clustered, z11.5: CPU part 1.13–1.23 ms before, 1.22–1.33 ms after – medians of five runs each).
 - **Style:** size, colour (by zoom, since 0.2.3), halo, capitals, italic (since 0.2.3) and zoom range per class
   from the theme (`Theme::label`); the symbols' background, symbol and halo colours (by zoom, since 0.2.4) from the
   theme too (`Theme::symbol`), and the marker takes the theme's colours.
@@ -1869,9 +1873,15 @@ data again. Limits: 65 536 tokens; labels at most 64 characters.
 at any zoom –, polygons triangulated with earcutr. Lines and outlines are segments widened on the screen (so their
 width is in pixels at every pitch). Points are discs, rings or symbols drawn as quads of a fixed pixel size; since
 0.2.6 they are bucketed by z10 tiles too, written into buffers of their own (again when the points, their look, the
-symbols or the terrain change) and projected in the vertex shader – a frame does no work per point on the CPU. Only
-clusters (at zoom levels a layer clusters at) and points with labels are still projected on the CPU each frame.
-Everything is lifted onto the terrain (heights looked up on the CPU per vertex, again when terrain tiles arrive).
+symbols or the terrain change) and projected in the vertex shader – a frame does no work per point on the CPU.
+Since 0.3.0 the same holds for clusters: at a level a layer clusters at, its points and clusters are bucketed by
+z10 tiles (again when the level changes), written into buffers of their own with the clusters' counts as glyphs of
+the map's atlas in a second buffer (again when the look, the symbols, the terrain, the pixel ratio or the atlas
+change), and projected in the vertex shader (`vs_layer_glyph` for the counts, laid out and rounded to pixels as on
+the CPU before); the counts of a layer are drawn after all its discs. Only points with labels are projected on the
+CPU each frame – their labels take part in the collision grid of the map's labels, which lives on the CPU (at a
+cluster level only the level's single points with labels). Everything is lifted onto the terrain (heights looked up
+on the CPU per vertex, again when terrain tiles arrive); in 3D lines and polygons are draped (see "Depth").
 Order, from below:
 
 | Stage | Where | What |
@@ -1881,7 +1891,8 @@ Order, from below:
 | top | after the map's labels | every layer with `above_labels` |
 
 Within a stage the layers' order applies (`layer_set_order`; later is on top), within a layer the input order (points
-drawn from buckets: within each z10 tile; since 0.2.6).
+drawn from buckets: within each z10 tile; since 0.2.6; at a cluster level in the level's order within each z10
+tile, the counts above every disc; since 0.3.0).
 
 **Depth** (since 0.2.6): in 3D (terrain shown) host layers test the depth of the ground and the buildings without
 writing it, so hills hide what lies behind them. For the test every point of a feature is moved towards the camera
@@ -1890,10 +1901,25 @@ win against the ground mesh, and buildings near a point (the house a shop is in,
 hide it, while hills and buildings farther in front do. A cluster's count is tested at its point's depth; a host
 label is left out where the map's label test (see "Labels", hidden by buildings and hills) finds its point hidden.
 `"depth_test": false` in a layer's style draws it over everything of its stage, as before 0.2.6; in 2D nothing is
-tested. Polygons and lines are not cut to the terrain: a long edge over a hill runs straight and may dip into it –
-features with long edges over hilly ground need more points, or `depth_test` off. Checked on Metal with the
-`layers` example over the Wetterstein (with the 3D add-on for Germany, pitch 80°): points and lines behind the ridges are
-hidden, the others unchanged; WebGPU and WebGL 2 in the browser: OPEN.
+tested. Checked on Metal with the `layers` example over the Wetterstein (with the 3D add-on for Germany, pitch 80°):
+points and lines behind the ridges are hidden, the others unchanged; WebGPU and WebGL 2 in the browser: OPEN.
+
+**Draped on the terrain** (since 0.3.0): in 3D, a bucket of lines or polygons with any vertex on terrain is cut
+along the terrain's grid – the cells of the 17 × 17 grid of the map's highest level (14: about 94 m in Germany)
+and their diagonals, as the terrain is triangulated, which hold the grids of every coarser level too – where the
+ground departs from the straight edge or the flat triangle by more than 2 m (`DRAPE_TOLERANCE_METRES`): a segment
+gets the points where it crosses the grid, the worst first, recursively (as the preparation cuts the map's own
+lines, "Terrain"); a triangle is clipped into the cells it covers and kept whole where no corner of a piece departs
+from its plane by more than that. A feature larger than 256 cells is cut along a coarser grid (a power of two of
+the finest; a polygon of a country does not turn into millions of triangles). The cut ends of a line are not
+lengthened by the shader (a translucent line does not overlap itself there). The draped bucket is made when first
+drawn in 3D and again when terrain tiles arrive; picking uses it. 2D and ground without terrain are unchanged (the
+buckets as before). Measured (`layers` example over the Wetterstein, z13, pitch 60°, bearing 200°, the 3D add-on,
+25 000 polygons, 200 lines, 50 000 points clustered; three runs each, 2026-12-16): the bucket's 138 400 triangles
+became 343 539, its 174 116 segments 187 041; the first frame 167–191 ms before, 220–263 ms after; GPU 2.95–3.01 ms
+before, 3.26–3.28 ms after; CPU part per frame 0.74–0.82 ms before, 0.58–0.64 ms after (medians; the clusters on
+the GPU, see "Drawing"); a pick 3.2–4.0 ms before, 3.3–4.4 ms after. Long lines and a large ring across the
+Höllental (`BIRDOKULO_LONG=1`) now follow the ground; before they ran straight through the ridges.
 
 **Style** – a JSON object; keys left out keep their value, unknown keys are refused with their path:
 
@@ -1928,7 +1954,9 @@ anchored at the centre or the bottom.
 
 **Labels of host points** (`layer_set_labels`) take part in the map's collision grid. Priority `over`: they are placed
 before the map's labels, which make room; `under` (default): after them, so they only fill gaps. They never collide
-with the host's own symbols (OPEN). At most 400 host label candidates per frame (the first visible ones in drawing order).
+with the host's own symbols (OPEN: that needs every point's box on the screen on the CPU, which the points'
+projection on the GPU avoids). At most 400 host label candidates per frame (the first visible ones in drawing
+order). Since 0.3.0 they fade in and out as the map's labels (`set_label_fade`; see "Labels", fading).
 
 **Hit testing** – `pick(x, y, radius, max_leaves)` in logical pixels: every visible feature of the host's layers whose
 drawn shape lies within `radius`, topmost first (stage, then layer order, then input order backwards). Points by their
@@ -2008,6 +2036,20 @@ turn on a heavily loaded machine – the absolute numbers are higher than above,
 
 The GPU part did not grow measurably (its numbers vary by a factor of two between runs here). In the
 browser pane (WebGPU and WebGL 2) the Solid example with 5 000 points and 300 polygons ran and picked (0.3–0.9 ms).
+
+Clusters on the GPU (0.3.0), the same example on 2026-12-16 (same machine, loaded by other jobs; 100 frames per
+run, five runs of the old and the new build in turn; the CPU part per frame, median and best of each run):
+
+| | Before (0.2.6) | After (0.3.0) |
+|---|---|---|
+| clustered, z11.5 | median 0.85–0.93 ms, best 0.62–0.72 ms | median 0.83–1.00 ms, best 0.67–0.71 ms |
+| clustered, z13, 500 000 points | median 1.25–1.37 ms, best 1.02–1.11 ms | median 1.26–1.42 ms, best 0.90–1.00 ms |
+| clustered, z13, pitch 60, terrain (Wetterstein, 3 runs) | median 0.74–0.82 ms | median 0.58–0.64 ms |
+
+Without terrain clusters cost little on the CPU before (tens to a few thousand nodes per level): no difference
+within the noise; the work per frame no longer grows with a level's nodes. In 3D the CPU no longer
+checks and projects every node with its height each frame. The drawing differs from 0.2.6 in a few count labels by a
+pixel (the GPU projects in f32 what the CPU projected in f64, rounding to a pixel can fall the other way).
 
 ## Measurements
 
