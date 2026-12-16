@@ -8,6 +8,25 @@ nav_order: 10
 What changed from release to release – newest first. A release (`.github/workflows/release.yml`) takes its notes from
 its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the code has (`scripts/release-version.py`).
 
+## [Unreleased]
+
+Map engine:
+
+- **Host layers test depth in 3D:** hills hide points, lines, polygons and raster layers of the host behind them
+  (and buildings more than 60 m in front of a point); a cluster's count goes with its disc, a host label is left out
+  where its point is hidden. `"depth_test": false` in a layer's style draws it as before; 2D is unchanged. See
+  [Host layers](map.md#host-layers), "Depth".
+- **Points projected on the GPU:** points of a layer that are not clustered at the current zoom live in buffers of
+  their own and are projected in the vertex shader – 50 000 points cost about a third of the CPU time per frame they
+  did (measured with the `layers` example; numbers in [Host layers](map.md#host-layers)).
+- **Labels fade** in and out across frames (200 ms by default, `set_label_fade`; 0: as before). Jumps and the
+  first frame show labels at once, so snapshots and raster tiles are unchanged. C ABI **1.5**:
+  `birdokulo_map_set_label_fade`, `_label_fade`; WASM, the TypeScript SDK (`labelFade`, `setLabelFade`) and the
+  Flutter package (`setLabelFade`) have them too.
+- The headless check in CI draws the 3D view in korvo and amtlich too (six views).
+- The SwapChainPanel host program (Windows, XAML island) makes its C++/WinRT projection from the SDK's union
+  metadata, which holds the XAML hosting classes – it did not compile before (OPEN until the next CI run).
+
 ## [0.2.5] – 2026-12-16
 
 A map in the terminal, a map engine that builds without a GPU, and Thüringen's official data back.

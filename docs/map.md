@@ -451,7 +451,7 @@ Window ids are passed cast to a pointer.
 | 6 | Linux | `wl_surface *` | `wl_display *` (required) | passed in CI with Vulkan (weston headless, lavapipe). With GL (llvmpipe) the frame draws but cannot be read back – wgpu's OpenGL backend cannot copy from a surface (`present_read` gives error 3), and Wayland has no copy of the window: skipped by design, not checked |
 | 7 | Linux | Xlib `Window` | `Display *` | passed in CI (Xvfb; Vulkan by lavapipe, GL by llvmpipe), the window read back from the X server too – with GL only from there (`present_read` cannot copy from a GL surface) |
 | 8 | Linux | XCB window id | `xcb_connection_t *` | passed in CI (Xvfb, lavapipe), the window read back from the X server too |
-| 9 | Windows (XAML) | `ISwapChainPanelNative *` of a `SwapChainPanel` (DX12) | NULL | host program `windows/swapchainpanel.cpp` (system XAML in a XAML island) added in 0.2.3, built and run in CI – OPEN until its first run; WinUI 3's panel (Windows App SDK) not run (OPEN) |
+| 9 | Windows (XAML) | `ISwapChainPanelNative *` of a `SwapChainPanel` (DX12) | NULL | host program `windows/swapchainpanel.cpp` (system XAML in a XAML island) added in 0.2.3, built and run in CI – did not compile until 0.2.6 (see "Host programs without an SDK"), OPEN until its first passing run; WinUI 3's panel (Windows App SDK) not run (OPEN) |
 | 10 | Windows | `IDCompositionVisual *` (DX12) | NULL | passed in CI (the runner's session has DirectComposition; where it has not, skipped with a warning) |
 
 A kind the platform does not have fails with error 3 and a message. On Linux, wgpu picks Vulkan or GL (EGL) for the
@@ -585,7 +585,11 @@ GPU.
 Not run locally (no machine for it here): Linux, Windows and Android. All of them passed in CI on 2026-12-13 (*Map
 packages* on main, run 49154055361; Wayland with GL skipped by design). The SwapChainPanel host (0.2.3) has not run
 yet: its CI step reports without failing until it has passed once, and exits with 77 (skipped, with a warning) where
-the session cannot host XAML – OPEN until then. It covers the system XAML panel (`Windows.UI.Xaml`, as UWP apps
+the session cannot host XAML – OPEN until then. Up to 0.2.5 it did not compile (CI on 2026-12-16: `'WindowsXamlManager':
+is not a member of 'winrt::Windows::UI::Xaml::Hosting'`): `cppwinrt -in sdk` projects only the UAP platform's
+contracts, and the XAML island's classes are in `Windows.UI.Xaml.Hosting.HostingContract`, a desktop extension
+contract. Since 0.2.6 `run.cmd` projects the SDK's `UnionMetadata\<version>\Windows.winmd` (every contract; `sdk+`
+where it is missing) – OPEN until the next CI run. It covers the system XAML panel (`Windows.UI.Xaml`, as UWP apps
 use); WinUI 3's (`Microsoft.UI.Xaml`, Windows App SDK) needs the SDK's NuGet packages and runtime and is not run
 (OPEN).
 
