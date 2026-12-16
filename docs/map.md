@@ -830,8 +830,9 @@ ask for software:
 Not in the engine: an automatic switch to raster tiles or to the fallback adapter (the host knows whether a slow map
 or a server's tiles suit it), and a software context on the web (a browser chooses its adapter itself). Checked on
 macOS (Metal: no fallback adapter, the test is skipped); the fallback path on Linux and Windows is proven only by CI
-(`cargo test` of `birdokulo-map-ffi` on the Linux runner, which has no GPU; the test passes there, but
-in no time – the runner of `ci.yml` installs no Mesa, so it most likely skips: whether it finds lavapipe stays OPEN).
+(`cargo test` of `birdokulo-map-ffi` on the Linux runner, which has no GPU; which skips without Mesa;
+since 0.3.0 the lavapipe job of `map.yml` runs it with `BIRDOKULO_REQUIRE_SOFTWARE=1`, where it must find the software
+adapter – OPEN until that job's first run).
 
 ## Attribution and meta.json
 

@@ -97,6 +97,11 @@ mod tests {
         if c.is_null() {
             // SAFETY: null asks for the last creation error.
             assert_eq!(unsafe { birdokulo_map_error(std::ptr::null_mut()) }, 1);
+            // CI's lavapipe job sets this: there a software adapter must be found, not skipped.
+            assert!(
+                std::env::var_os("BIRDOKULO_REQUIRE_SOFTWARE").is_none(),
+                "no fallback adapter, but BIRDOKULO_REQUIRE_SOFTWARE is set"
+            );
             eprintln!("skipped: no fallback adapter here");
             return;
         }

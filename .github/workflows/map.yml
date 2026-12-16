@@ -164,6 +164,10 @@ jobs:
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
         with:
           key: map-snapshot
+      # The C ABI's software context (docs/map.md, "Without a GPU"): on this runner lavapipe is there, so the test
+      # must find it instead of skipping as it does on runners without Mesa.
+      - name: Software context of the C ABI on lavapipe
+        run: BIRDOKULO_REQUIRE_SOFTWARE=1 cargo test --locked -p birdokulo-map-ffi a_software_context -- --nocapture
       - name: Draw
         run: |
           sh scripts/render-fixtures.sh out 2>&1 | tee render.log
