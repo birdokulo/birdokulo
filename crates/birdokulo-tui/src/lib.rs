@@ -39,8 +39,12 @@ pub enum TuiError {
 /// The actions at the bottom: what they do and their key – clickable as well. F4 only with a map.
 const ACTIONS: [(&str, &str); 4] = [("F2", "mouse"), ("F3", "nearby"), ("F4", "map"), ("Esc", "quit")];
 
-/// Below this many columns the map is hidden (`docs/tui.md`, "Interaction").
+/// From this many columns the map sits beside the results (`docs/tui.md`, "Interaction").
 pub const MAP_MIN_WIDTH: u16 = 100;
+/// Narrower, but at least this many rows high: the map sits below them; else it is hidden.
+pub const MAP_MIN_HEIGHT: u16 = 32;
+/// Rows the search and its results keep when the map is below them.
+const SEARCH_ROWS: u16 = 16;
 /// The zoom a selected result is shown at, at least.
 const RESULT_ZOOM: f64 = 16.0;
 
@@ -311,12 +315,17 @@ fn quality_name(hit: &Hit) -> &'static str {
 /// Draws the interface and remembers where the clickable parts are.
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let [main, bar] = Layout::vertical([Constraint::Min(7), Constraint::Length(1)]).areas(frame.area());
-    let wide = main.width >= MAP_MIN_WIDTH;
-    let (search, map_area) = if app.map.is_some() && app.map_shown && wide {
-        let [left, right] = Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)]).areas(main);
-        (left, Some(right))
-    } else {
-        (main, None)
+    let (search, map_area) = match (app.map.is_some() && app.map_shown, main.width, main.height) {
+        (true, w, _) if w >= MAP_MIN_WIDTH => {
+            let [left, right] =
+                Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)]).areas(main);
+            (left, Some(right))
+        }
+        (true, _, h) if h >= MAP_MIN_HEIGHT => {
+            let [top, bottom] = Layout::vertical([Constraint::Length(SEARCH_ROWS), Constraint::Min(0)]).areas(main);
+            (top, Some(bottom))
+        }
+        _ => (main, None),
     };
     let [input, list, detail] =
         Layout::vertical([Constraint::Length(3), Constraint::Min(3), Constraint::Length(3)]).areas(search);
@@ -523,10 +532,15 @@ mod tests {
         assert!(!app.map_shown);
         assert_eq!(app.focus, Focus::Search);
         app.key(KeyCode::F(4).into());
+        // Narrow but high: the map below the results; narrow and low: none.
+        let mut tall = Terminal::new(TestBackend::new(80, 60)).unwrap();
+        tall.draw(|frame| draw(frame, &mut app)).unwrap();
+        let area = app.map.as_ref().unwrap().area;
+        assert!(area.y > SEARCH_ROWS && area.width > 70, "below the results: {area:?}");
         let mut narrow = Terminal::new(TestBackend::new(80, 20)).unwrap();
         narrow.draw(|frame| draw(frame, &mut app)).unwrap();
         let screen: String = narrow.backend().buffer().content().iter().map(|c| c.symbol()).collect();
-        assert!(!screen.contains("map –"), "no map below {MAP_MIN_WIDTH} columns");
+        assert!(!screen.contains("map –"), "no map below {MAP_MIN_WIDTH} columns and {MAP_MIN_HEIGHT} rows");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

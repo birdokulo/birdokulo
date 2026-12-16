@@ -152,8 +152,9 @@ longer.
 
 ## Interaction
 
-The window is split: search and results on the left (40 %), the map on the right with a line below it. Below 100
-columns the map is hidden.
+The window is split: search and results on the left (40 %), the map on the right with a line below it. A window
+narrower than 100 columns but at least 32 rows high has the map below the search instead, which keeps 16 rows;
+narrower and lower, the map is hidden.
 
 | Key or mouse | Does |
 |---|---|
