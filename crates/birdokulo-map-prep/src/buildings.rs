@@ -16,6 +16,7 @@ use osmpbf::{BlobDecode, BlobReader, Element, RelMemberType};
 use rayon::prelude::*;
 
 use crate::geom::{P, Q, interior_points, point_in_ring, ring_area};
+use crate::osm::each_block;
 use crate::roofs::{Form, mesh};
 
 /// Earth's circumference at the equator in metres (Web Mercator sphere).
@@ -255,6 +256,8 @@ fn extruded(rings: Vec<Vec<P>>, a: &Attrs) -> Option<Building> {
 type Fixed = [i32; 2];
 /// A multipolygon member way: id, node ids, points.
 type Member = (i64, Vec<i64>, Vec<P>);
+/// What one block gives a band: buildings, member ways, ways to read again.
+type BandPart = (Vec<Building>, Vec<Member>, Vec<i64>);
 
 /// What a building feature is: an outline, or a part of one (Simple 3D Buildings: an outline whose parts cover it
 /// is drawn by its parts).
@@ -307,11 +310,22 @@ pub struct Stats {
 }
 
 fn blocks(path: &Path) -> Result<impl ParallelIterator<Item = osmpbf::PrimitiveBlock>> {
+    Ok(indexed_blocks(path)?.map(|(_, block)| block))
+}
+
+/// The blocks with their place in the file, for lists that keep the file's order.
+fn indexed_blocks(path: &Path) -> Result<impl ParallelIterator<Item = (usize, osmpbf::PrimitiveBlock)>> {
     let reader = BlobReader::from_path(path).with_context(|| format!("opening {}", path.display()))?;
-    Ok(reader.par_bridge().filter_map(|blob| match blob.ok()?.decode().ok()? {
-        BlobDecode::OsmData(block) => Some(block),
+    Ok(reader.enumerate().par_bridge().filter_map(|(i, blob)| match blob.ok()?.decode().ok()? {
+        BlobDecode::OsmData(block) => Some((i, block)),
         _ => None,
     }))
+}
+
+/// Puts per-block results back into the order of the file.
+fn in_order<T>(mut parts: Vec<(usize, T)>) -> impl Iterator<Item = T> {
+    parts.sort_unstable_by_key(|p| p.0);
+    parts.into_iter().map(|p| p.1)
 }
 
 /// Longitude bins (0.01°) for balancing the bands by node count.
@@ -354,8 +368,8 @@ pub fn build(
 
     // Pass 1: building multipolygons, and how the nodes spread over longitude.
     let t = Instant::now();
-    let (histogram, relations, building_relations) = blocks(path)?
-        .map(|block| {
+    let (histogram, relations, building_relations) = indexed_blocks(path)?
+        .map(|(index, block)| {
             let mut histogram = vec![0u32; BINS];
             let (mut relations, mut grouping) = (Vec::new(), 0usize);
             for element in block.elements() {
@@ -382,7 +396,7 @@ pub fn build(
                     _ => {}
                 }
             }
-            (histogram, relations, grouping)
+            (histogram, vec![(index, relations)], grouping)
         })
         .reduce(
             || (vec![0u32; BINS], Vec::new(), 0),
@@ -394,6 +408,7 @@ pub fn build(
                 (a.0, a.1, a.2 + b.2)
             },
         );
+    let relations: Vec<Relation> = in_order(relations).flatten().collect();
     stats.building_relations = building_relations;
     let members: HashSet<i64> = relations.iter().flat_map(|r| r.members.iter().map(|(id, _)| *id)).collect();
     let total: u64 = histogram.iter().map(|n| *n as u64).sum();
@@ -427,8 +442,10 @@ pub fn build(
         let keep =
             |lon: i32, lat: i32| (lo..hi).contains(&(lon as i64)) && inside(lon as f64 * 1e-7, lat as f64 * 1e-7);
         // Pass A: the nodes of the band.
-        let mut nodes: Vec<(i64, Fixed)> = blocks(path)?
-            .map(|block| {
+        let mut nodes: Vec<(i64, Fixed)> = Vec::new();
+        each_block(
+            path,
+            |block| {
                 let mut nodes = Vec::new();
                 for element in block.elements() {
                     match element {
@@ -442,9 +459,9 @@ pub fn build(
                     }
                 }
                 nodes
-            })
-            .flatten_iter()
-            .collect();
+            },
+            |mut part| nodes.append(&mut part),
+        )?;
         nodes.par_sort_unstable_by_key(|n| n.0);
         let node_count = nodes.len();
         let resolve = |refs: &[i64]| -> Option<Vec<P>> {
@@ -460,8 +477,10 @@ pub fn build(
         let in_band = |centre: P| (west..east).contains(&world_lon(centre[0]));
 
         // Pass B: building ways and multipolygon members.
-        let (mut found, rings, incomplete): (Vec<Building>, Vec<Member>, Vec<i64>) = blocks(path)?
-            .map(|block| {
+        let (mut found, mut rings, mut incomplete): BandPart = Default::default();
+        each_block(
+            path,
+            |block| {
                 let (mut found, mut rings, mut incomplete) = (Vec::new(), Vec::new(), Vec::new());
                 for element in block.elements() {
                     let Element::Way(way) = element else { continue };
@@ -498,16 +517,13 @@ pub fn build(
                     }
                 }
                 (found, rings, incomplete)
-            })
-            .reduce(
-                || (Vec::new(), Vec::new(), Vec::new()),
-                |mut a, mut b| {
-                    a.0.append(&mut b.0);
-                    a.1.append(&mut b.1);
-                    a.2.append(&mut b.2);
-                    (a.0, a.1, a.2)
-                },
-            );
+            },
+            |(mut f, mut r, mut i)| {
+                found.append(&mut f);
+                rings.append(&mut r);
+                incomplete.append(&mut i);
+            },
+        )?;
         drop(nodes);
         let ways = found.len();
         let ways_by_id: HashMap<i64, (Vec<i64>, Vec<P>)> = rings.into_iter().map(|(id, r, p)| (id, (r, p))).collect();
@@ -775,7 +791,8 @@ fn write_tiles(out: &Path, z: u8, buildings: Vec<Building>) -> Result<Written> {
     let n = (1u64 << z) as f64;
     let key = |b: &Building| ((b.centre[0] * n) as u32, (b.centre[1] * n) as u32);
     let mut order: Vec<((u32, u32), usize)> = buildings.iter().enumerate().map(|(i, b)| (key(b), i)).collect();
-    order.par_sort_unstable_by_key(|(k, _)| *k);
+    // By tile, then in the order read: the same tiles in every run.
+    order.par_sort_unstable();
     let groups: Vec<&[((u32, u32), usize)]> = order.chunk_by(|a, b| a.0 == b.0).collect();
     let results: Vec<Result<(usize, usize, bool, i64)>> = groups
         .par_iter()

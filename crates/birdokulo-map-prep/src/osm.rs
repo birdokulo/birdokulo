@@ -6,14 +6,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Instant;
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use anyhow::{Context, Result};
 use birdokulo_map_format::{Class, PIPELINE, POWER_LINE, POWER_MINOR_LINE, line_min_zoom, lon_lat_to_world};
 use osmpbf::{BlobDecode, BlobReader, Element, RelMemberType};
 use rayon::prelude::*;
 
-use crate::geom::{P, Packed, pack, point_in_ring, ring_area, unpack_all};
+use crate::geom::{P, Packed, Points, pack, point_in_ring, ring_area, unpack_all};
 use crate::labels::{self, Labels, NodeLabels, WayLabels};
 
 /// A line to draw.
@@ -25,7 +23,7 @@ pub struct LineFeature {
     pub min_zoom: u8,
     /// The highest (context extracts stop early).
     pub max_zoom: u8,
-    pub points: Vec<Packed>,
+    pub points: Points,
 }
 
 /// A polygon to fill: outer ring first, then its holes.
@@ -34,14 +32,14 @@ pub struct AreaFeature {
     pub class: Class,
     pub min_zoom: u8,
     pub max_zoom: u8,
-    pub rings: Vec<Vec<Packed>>,
+    pub rings: Vec<Points>,
     /// Drawn however small its outer ring is at a zoom level: the sea from water polygons comes in cells of 1°,
     /// which would vanish at low levels one by one.
     pub keep_small: bool,
 }
 
 impl AreaFeature {
-    pub fn new(class: Class, rings: Vec<Vec<Packed>>) -> AreaFeature {
+    pub fn new(class: Class, rings: Vec<Points>) -> AreaFeature {
         AreaFeature { class, min_zoom: class.min_zoom(), max_zoom: class.max_zoom(), rings, keep_small: false }
     }
 }
@@ -226,10 +224,13 @@ fn parse_population(text: &str) -> u32 {
 /// Member ways of a multipolygon: id, whether outer.
 type Members = Vec<(i64, bool)>;
 
+/// A tagged way: id, class (a fill class when an area), is area, minimum zoom, node ids (in a [`RefArena`]).
+type Way = (i64, u8, bool, u8, Span);
+
 #[derive(Debug, Default)]
 struct Pass1 {
-    /// Tagged ways: id, class (a fill class when an area), is area, minimum zoom, node ids (in `way_refs`).
-    ways: Vec<(i64, u8, bool, u8, Span)>,
+    /// Tagged ways (after the lines are joined: the areas, their node lists in their own buffer).
+    ways: Vec<Way>,
     way_refs: RefArena,
     /// Multipolygon relations: id, class, (way id, is outer).
     multipolygons: Vec<(i64, Class, Members)>,
@@ -238,12 +239,34 @@ struct Pass1 {
     labels: WayLabels,
 }
 
-fn blobs(path: &Path) -> Result<impl ParallelIterator<Item = osmpbf::PrimitiveBlock>> {
-    let reader = BlobReader::from_path(path).with_context(|| format!("opening {}", path.display()))?;
-    Ok(reader.par_bridge().filter_map(|blob| match blob.ok()?.decode().ok()? {
-        BlobDecode::OsmData(block) => Some(block),
-        _ => None,
-    }))
+/// Blocks read at a time by [`each_block`].
+const CHUNK: usize = 256;
+
+/// Hands what `f` makes of each data block of an `.osm.pbf` file to `sink`, in the order of the file: the blocks are
+/// read a chunk at a time and decoded in parallel. In order, the passes give the same lists whichever thread read
+/// which block (the line joining depended on it before 0.2.6); and a chunk's results are given back before the next
+/// chunk is read, so that the allocator uses their memory again (collected whole, the results of all blocks were
+/// gigabytes of memory that the system kept counting as resident once freed).
+pub(crate) fn each_block<T: Send>(
+    path: &Path,
+    f: impl Fn(osmpbf::PrimitiveBlock) -> T + Sync + Send,
+    mut sink: impl FnMut(T),
+) -> Result<()> {
+    let mut reader = BlobReader::from_path(path).with_context(|| format!("opening {}", path.display()))?;
+    loop {
+        let chunk: Vec<osmpbf::Blob> = reader.by_ref().take(CHUNK).filter_map(|blob| blob.ok()).collect();
+        if chunk.is_empty() {
+            return Ok(());
+        }
+        let parts: Vec<Option<T>> = chunk
+            .into_par_iter()
+            .map(|blob| match blob.decode().ok()? {
+                BlobDecode::OsmData(block) => Some(f(block)),
+                _ => None,
+            })
+            .collect();
+        parts.into_iter().flatten().for_each(&mut sink);
+    }
 }
 
 /// When the extract was taken: the replication timestamp of its header (osmosis_replication_timestamp, set by
@@ -278,8 +301,10 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
     let labelled = context.is_none();
     // Pass 1: tagged ways and relations.
     let t = Instant::now();
-    let mut pass1 = blobs(path)?
-        .map(|block| {
+    let mut pass1 = Pass1::default();
+    each_block(
+        path,
+        |block| {
             let mut out = Pass1::default();
             for element in block.elements() {
                 match element {
@@ -362,17 +387,15 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
                 }
             }
             out
-        })
-        .reduce(Pass1::default, |mut a, mut b| {
-            let offset = a.way_refs.append(&mut b.way_refs);
-            a.ways.extend(
-                b.ways.drain(..).map(|(id, c, area, z, s)| (id, c, area, z, Span { start: s.start + offset, ..s })),
-            );
-            a.multipolygons.append(&mut b.multipolygons);
-            a.boundaries.append(&mut b.boundaries);
-            a.labels.append(&mut b.labels);
-            a
-        });
+        },
+        |mut part| {
+            let offset = pass1.way_refs.append(&mut part.way_refs);
+            pass1.ways.extend(part.ways.into_iter().map(|(id, c, area, z, s)| (id, c, area, z, s.moved(offset))));
+            pass1.multipolygons.append(&mut part.multipolygons);
+            pass1.boundaries.append(&mut part.boundaries);
+            pass1.labels.append(&mut part.labels);
+        },
+    )?;
     // Appending block after block leaves the lists up to twice their size: given back before the next passes.
     pass1.ways.shrink_to_fit();
     pass1.way_refs.0.shrink_to_fit();
@@ -404,8 +427,10 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
         .chain(boundary.keys().copied())
         .chain(pass1.labels.member_ids())
         .collect();
-    let mut members: Vec<(i64, bool, Vec<i64>)> = blobs(path)?
-        .map(|block| {
+    let mut members: Vec<(i64, bool, Vec<i64>)> = Vec::new();
+    each_block(
+        path,
+        |block| {
             let mut out = Vec::new();
             for element in block.elements() {
                 if let Element::Way(way) = element
@@ -417,12 +442,96 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
                 }
             }
             out
-        })
-        .reduce(Vec::new, |mut a, mut b| {
-            a.append(&mut b);
-            a
-        });
+        },
+        |mut part| members.append(&mut part),
+    )?;
+    members.shrink_to_fit();
     eprintln!("pass 2 (relation members): {} of {} ways in {:.1?}", members.len(), wanted.len(), t.elapsed());
+    drop(wanted);
+    let mut member_index: HashMap<i64, usize> = members.iter().enumerate().map(|(i, m)| (m.0, i)).collect();
+
+    // What the main extract contributed, for the context extracts read after it.
+    let mut data_ids = opts.keep_ids.then(|| {
+        let mut kept = Ids {
+            ways: pass1.ways.iter().map(|w| w.0).chain(members.iter().map(|m| m.0)).collect(),
+            relations: pass1.multipolygons.iter().map(|m| m.0).collect(),
+            nodes: Vec::new(),
+        };
+        for list in [&mut kept.ways, &mut kept.relations] {
+            list.par_sort_unstable();
+            list.dedup();
+        }
+        kept
+    });
+
+    // Lines of the same class and minimum zoom that share an end node are joined now, on their node ids, before the
+    // node pass: fewer, longer lines simplify better and need fewer vertices (OSM splits roads at every bridge, speed
+    // limit or lane change), and the joining's own lists are not in memory beside the node positions. The node lists
+    // of lines and areas go into buffers of their own; the ways' buffer is given back.
+    let t_merge = Instant::now();
+    let max_zoom = |class_max: u8| context_zoom(opts).map_or(class_max, |z| z.min(class_max));
+    let mut boundary_refs = RefArena::default();
+    let mut boundary_ids: Vec<(i64, Class)> = boundary.iter().map(|(id, c)| (*id, *c)).collect();
+    boundary_ids.sort_unstable_by_key(|b| b.0);
+    // The lines to join, their node lists in the ways' buffer (false) or the boundaries' (true).
+    let mut groups: std::collections::BTreeMap<(u8, u8), Vec<(bool, Span)>> = std::collections::BTreeMap::new();
+    let mut coast: Vec<(i64, Span)> = Vec::new();
+    let mut coast_refs = RefArena::default();
+    let ways = std::mem::take(&mut pass1.ways);
+    let areas = ways.iter().filter(|w| w.2);
+    let mut area_refs = RefArena(Vec::with_capacity(areas.clone().map(|w| w.4.len as usize).sum()));
+    pass1.ways = Vec::with_capacity(areas.count());
+    let mut before = 0;
+    for &(id, class, is_area, min_zoom, span) in &ways {
+        if is_area {
+            pass1.ways.push((id, class, is_area, min_zoom, area_refs.push_bytes(pass1.way_refs.bytes(span))));
+            continue;
+        }
+        if class == Class::Coastline as u8 {
+            coast.push((id, coast_refs.push_bytes(pass1.way_refs.bytes(span))));
+        }
+        groups.entry((class, min_zoom)).or_default().push((false, span));
+        before += 1;
+    }
+    drop(ways);
+    for (id, class) in &boundary_ids {
+        if let Some(i) = member_index.get(id)
+            && !members[*i].1
+            && (context.is_none() || context_class(*class as u8))
+        {
+            groups
+                .entry((*class as u8, class.min_zoom()))
+                .or_default()
+                .push((true, boundary_refs.push(&members[*i].2)));
+            before += 1;
+        }
+    }
+    let way_refs = std::mem::take(&mut pass1.way_refs);
+    let joined: Vec<(u8, u8, RefArena, Vec<Span>)> = groups
+        .into_par_iter()
+        .map(|((class, min_zoom), ways)| {
+            let (mut arena, mut spans) = (RefArena::default(), Vec::new());
+            merge_lines_by(
+                &ways,
+                |(boundary, span)| {
+                    if *boundary { boundary_refs.to_vec(*span) } else { way_refs.to_vec(*span) }
+                },
+                |refs| spans.push(arena.push(&refs)),
+            );
+            arena.0.shrink_to_fit();
+            spans.shrink_to_fit();
+            (class, min_zoom, arena, spans)
+        })
+        .collect();
+    drop(way_refs);
+    drop(boundary_refs);
+    let mut line_refs = RefArena(Vec::with_capacity(joined.iter().map(|j| j.2.0.len()).sum()));
+    let mut lines: Vec<(u8, u8, Span)> = Vec::with_capacity(joined.iter().map(|j| j.3.len()).sum());
+    for (class, min_zoom, mut arena, spans) in joined {
+        let offset = line_refs.append(&mut arena);
+        lines.extend(spans.into_iter().map(|s| (class, min_zoom, s.moved(offset))));
+    }
+    eprintln!("merged {before} ways into {} lines in {:.1?}", lines.len(), t_merge.elapsed());
 
     // Pass 3: nodes.
     let t = Instant::now();
@@ -432,26 +541,32 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
         pass1
             .ways
             .iter()
-            .flat_map(|(_, _, _, _, span)| pass1.way_refs.iter(*span))
+            .flat_map(|w| area_refs.iter(w.4))
+            .chain(lines.iter().flat_map(|l| line_refs.iter(l.2)))
+            .chain(coast.iter().flat_map(|c| coast_refs.iter(c.1)))
             .chain(members.iter().flat_map(|(_, _, refs)| refs.iter().copied()))
             .chain(pass1.labels.node_ids())
     };
     let ids = NodeIds::collect(all_ids);
-    // Positions as fixed-point world coordinates (2³² across the world, about 1 cm), written in place from the
-    // parallel blocks: no list of (index, position) pairs in between, half the memory of f64 pairs.
-    let coords: Vec<AtomicU64> = (0..ids.len()).map(|_| AtomicU64::new(MISSING)).collect();
-    let context_zoom = opts.context.map(|(z, _)| z);
-    let (places, node_labels) = blobs(path)?
-        .map(|block| {
+    // Positions as fixed-point world coordinates (2³² across the world, about 1 cm), delta-coded in the order of the
+    // node ids ([`Positions`]): the blocks hand them over in the order of the file, which is the order of the ids.
+    let mut positions = Positions::with_capacity(ids.len());
+    let context_zoom = context_zoom(opts);
+    let mut places: Vec<PlaceFeature> = Vec::new();
+    let mut node_labels = NodeLabels::default();
+    each_block(
+        path,
+        |block| {
             let mut places: Vec<PlaceFeature> = Vec::new();
             let mut node_labels = NodeLabels::default();
+            let mut found: Vec<(usize, Packed)> = Vec::new();
             let mut visit = |id: i64, lon: f64, lat: f64, tags: &mut dyn Iterator<Item = (&str, &str)>| {
                 let point = || {
                     let (x, y) = lon_lat_to_world(lon, lat);
                     [x, y]
                 };
                 if let Some(i) = ids.find(id) {
-                    coords[i].store(pack(point()), Ordering::Relaxed);
+                    found.push((i, pack(point())));
                 }
                 if context.is_some_and(|ids| Ids::has(&ids.nodes, id)) {
                     return;
@@ -486,25 +601,34 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
                     _ => {}
                 }
             }
-            (places, node_labels)
-        })
-        .reduce(
-            || (Vec::new(), NodeLabels::default()),
-            |mut a, mut b| {
-                a.0.append(&mut b.0);
-                a.1.append(&mut b.1);
-                a
-            },
-        );
-    let coords: Vec<u64> = coords.into_iter().map(AtomicU64::into_inner).collect();
-    eprintln!("pass 3 (nodes): {} node positions, {} places in {:.1?}", ids.len(), places.len(), t.elapsed());
+            (places, node_labels, found)
+        },
+        |(mut p, mut l, found)| {
+            places.append(&mut p);
+            node_labels.append(&mut l);
+            for (i, position) in found {
+                positions.push(i, position);
+            }
+        },
+    )?;
+    places.shrink_to_fit();
+    positions.finish(ids.len());
+    eprintln!(
+        "pass 3 (nodes): {} node positions ({:.0} MB), {} places in {:.1?}",
+        ids.len(),
+        positions.memory() as f64 / 1e6,
+        places.len(),
+        t.elapsed()
+    );
 
     // Every node list now names its nodes by their place in the table of positions instead of their OSM id, and the
-    // list of ids is given back (4 bytes a node): equal nodes keep equal numbers, so lines and rings still join by
-    // their ends. Every id there is in the list – it was built from these lists.
+    // list of ids is given back: equal nodes keep equal numbers, so rings still join by their ends. Every id there
+    // is in the list – it was built from these lists.
     let t_index = Instant::now();
     let index = |id: i64| ids.find(id).expect("a node of the lists") as i64;
-    remap_ways(&mut pass1.ways, &mut pass1.way_refs, &index);
+    remap(&mut pass1.ways, |w| &mut w.4, &mut area_refs, &index);
+    remap(&mut lines, |l| &mut l.2, &mut line_refs, &index);
+    remap(&mut coast, |c| &mut c.1, &mut coast_refs, &index);
     members.par_iter_mut().for_each(|(_, _, refs)| refs.iter_mut().for_each(|id| *id = index(*id)));
     pass1.labels.map_nodes(&index);
     let node_count = ids.len();
@@ -512,41 +636,32 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
     eprintln!("node lists by position: {node_count} nodes in {:.1?}", t_index.elapsed());
 
     // Resolve geometry. The order keeps the peak low: what is resolved first is what frees the most input – the
-    // labels (house numbers on ways, named lines), then the multipolygons (their member ways), then the tagged ways
-    // – and each input is dropped as soon as it is used up.
+    // labels (house numbers on ways, named lines), then the multipolygons (their member ways), then the areas and
+    // lines – and each input is dropped as soon as it is used up.
     let t = Instant::now();
-    let mut data_ids = None;
     let resolve_packed = |refs: &[i64]| -> Option<Vec<Packed>> {
         // Allocated at its final size: collected from an iterator of options, the list would grow by doubling and
         // keep up to twice the room it needs (hundreds of millions of points for Germany).
         let mut points = Vec::with_capacity(refs.len());
+        let mut lookup = positions.lookup();
         for i in refs {
-            points.push(Some(coords[*i as usize]).filter(|c| *c != MISSING)?);
+            points.push(lookup.get(*i as usize)?);
         }
         Some(points)
     };
     let resolve = |refs: &[i64]| -> Option<Vec<P>> { resolve_packed(refs).map(|p| unpack_all(&p)) };
-    let max_zoom = |class_max: u8| context_zoom.map_or(class_max, |z| z.min(class_max));
-    if opts.keep_ids {
-        let mut kept = Ids {
-            ways: pass1.ways.iter().map(|w| w.0).chain(members.iter().map(|m| m.0)).collect(),
-            relations: pass1.multipolygons.iter().map(|m| m.0).collect(),
-            nodes: places.iter().map(|p| p.id).collect(),
-        };
-        for list in [&mut kept.ways, &mut kept.relations, &mut kept.nodes] {
-            list.par_sort_unstable();
-            list.dedup();
-        }
-        data_ids = Some(kept);
+    if let Some(kept) = &mut data_ids {
+        kept.nodes = places.iter().map(|p| p.id).collect();
+        kept.nodes.par_sort_unstable();
+        kept.nodes.dedup();
     }
     let mut data = Data { places, ids: data_ids, ..Data::default() };
-    let member_refs: HashMap<i64, (bool, &Vec<i64>)> = members.iter().map(|(id, m, r)| (*id, (*m, r))).collect();
+    let member_refs = |id: i64| member_index.get(&id).map(|i| &members[*i].2);
 
     // Labels.
     let t_labels = Instant::now();
-    let labels = labels::resolve(std::mem::take(&mut pass1.labels), node_labels, &resolve, &|id| {
-        member_refs.get(&id).map(|(_, r)| (*r).clone())
-    });
+    let labels =
+        labels::resolve(std::mem::take(&mut pass1.labels), node_labels, &resolve, &|id| member_refs(id).cloned());
     eprintln!(
         "labels: {} points, {} house numbers, {} named lines in {:.1?}",
         labels.points.len(),
@@ -556,30 +671,16 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
     );
     data.labels = labels;
 
-    // Boundaries join the lines (their node lists into the ways' buffer), then the multipolygons: after these the
-    // member ways are no longer needed.
-    let mut way_refs = std::mem::take(&mut pass1.way_refs);
-    let mut boundary_lines: Vec<(u8, u8, Span)> = Vec::new();
-    for (id, class) in &boundary {
-        if let Some((false, refs)) = member_refs.get(id)
-            && (context.is_none() || context_class(*class as u8))
-        {
-            boundary_lines.push((*class as u8, class.min_zoom(), way_refs.push(refs)));
-        }
-    }
+    // The multipolygons: after these the member ways are no longer needed.
     let multipolygon_areas: Vec<AreaFeature> = std::mem::take(&mut pass1.multipolygons)
         .par_iter()
         .flat_map_iter(|(_, class, members)| {
             let ways = |outer: bool| -> Vec<Vec<i64>> {
-                members
-                    .iter()
-                    .filter(|(_, o)| *o == outer)
-                    .filter_map(|(id, _)| member_refs.get(id).map(|(_, r)| (*r).clone()))
-                    .collect()
+                members.iter().filter(|(_, o)| *o == outer).filter_map(|(id, _)| member_refs(*id).cloned()).collect()
             };
             let outers: Vec<Vec<P>> = assemble(ways(true)).iter().filter_map(|r| resolve(r)).collect();
             let inners: Vec<Vec<P>> = assemble(ways(false)).iter().filter_map(|r| resolve(r)).collect();
-            let pack_ring = |r: Vec<P>| -> Vec<Packed> { r.iter().map(|p| pack(*p)).collect() };
+            let pack_ring = |r: Vec<P>| Points::from_points(&r);
             let mut polygons: Vec<Vec<Vec<P>>> = outers.into_iter().map(|o| vec![o]).collect();
             // Smallest outers first, so a hole goes to the smallest outer that contains it.
             polygons.sort_by(|a, b| ring_area(&a[0]).abs().total_cmp(&ring_area(&b[0]).abs()));
@@ -598,67 +699,38 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
                 .collect::<Vec<_>>()
         })
         .collect();
-    drop(member_refs);
+    member_index.clear();
     drop(members);
 
-    // The tagged ways: areas (allocated once at their number, with room for the multipolygons) and lines.
+    // The areas (allocated once at their number, with room for the multipolygons), the coastline and the lines.
     let ways = std::mem::take(&mut pass1.ways);
-    let area_ways = ways.iter().filter(|w| w.2).count();
-    data.areas.reserve_exact(area_ways + multipolygon_areas.len());
-    let mut lines: Vec<(u8, u8, Span)> = Vec::with_capacity(ways.len() - area_ways + boundary_lines.len());
-    // Taken, not cloned: the node lists of all ways are one of the largest blocks.
-    for (id, class, is_area, min_zoom, refs) in ways {
-        if is_area {
-            let class = Class::from_u8(class).expect("a fill class");
-            if let Some(points) = resolve_packed(&way_refs.to_vec(refs)) {
-                let mut area = AreaFeature::new(class, vec![points]);
-                area.max_zoom = max_zoom(area.max_zoom);
-                data.areas.push(area);
-            }
-        } else {
-            if class == Class::Coastline as u8
-                && let Some(points) = resolve(&way_refs.to_vec(refs))
-            {
-                data.coast.push((id, points));
-            }
-            lines.push((class, min_zoom, refs));
+    data.areas.reserve_exact(ways.len() + multipolygon_areas.len());
+    for (_, class, _, _, refs) in ways {
+        let class = Class::from_u8(class).expect("a fill class");
+        if let Some(points) = resolve_packed(&area_refs.to_vec(refs)) {
+            let mut area = AreaFeature::new(class, vec![Points::from_packed(&points)]);
+            area.max_zoom = max_zoom(area.max_zoom);
+            data.areas.push(area);
         }
     }
-    lines.append(&mut boundary_lines);
-    // Join lines of the same class and minimum zoom that share an end node: fewer, longer lines simplify better
-    // and need fewer vertices (OSM splits roads at every bridge, speed limit or lane change).
-    let before = lines.len();
-    let mut groups: HashMap<(u8, u8), Vec<Span>> = HashMap::new();
-    for (class, min_zoom, span) in lines {
-        groups.entry((class, min_zoom)).or_default().push(span);
-    }
-    // One list per group, then one list of exactly their size (collected through rayon's own lists, the lines would
-    // be held twice for a moment).
-    let per_group: Vec<Vec<LineFeature>> = groups
-        .into_par_iter()
-        .map(|((class, min_zoom), ways)| {
-            let mut out = Vec::new();
-            merge_lines_by(
-                &ways,
-                |span| way_refs.to_vec(*span),
-                |refs| {
-                    if let Some(points) = resolve_packed(&refs) {
-                        out.push(LineFeature { class, min_zoom, max_zoom: max_zoom(u8::MAX), points });
-                    }
-                },
-            );
-            out.shrink_to_fit();
-            out
+    drop(area_refs);
+    data.areas.extend(multipolygon_areas);
+    data.coast = coast.iter().filter_map(|(id, refs)| Some((*id, resolve(&coast_refs.to_vec(*refs))?))).collect();
+    drop(coast_refs);
+    // One list at the lines' number; a line with a node missing from the extract keeps no points and is taken out
+    // in place.
+    data.lines = lines
+        .par_iter()
+        .map(|(class, min_zoom, refs)| LineFeature {
+            class: *class,
+            min_zoom: *min_zoom,
+            max_zoom: max_zoom(u8::MAX),
+            points: resolve_packed(&line_refs.to_vec(*refs)).map_or_else(Points::default, |p| Points::from_packed(&p)),
         })
         .collect();
-    drop(way_refs);
-    let mut merged: Vec<LineFeature> = Vec::with_capacity(per_group.iter().map(Vec::len).sum());
-    for group in per_group {
-        merged.extend(group);
-    }
-    eprintln!("merged {before} ways into {} lines", merged.len());
-    data.lines = merged;
-    data.areas.extend(multipolygon_areas);
+    data.lines.retain(|l| !l.points.is_empty());
+    drop(lines);
+    drop(line_refs);
     eprintln!(
         "geometry: {} lines, {} areas, {} places in {:.1?}",
         data.lines.len(),
@@ -669,17 +741,27 @@ pub fn read(path: &Path, opts: &Options) -> Result<Data> {
     Ok(data)
 }
 
-/// Applies `map` to every node of the ways' node lists, in place: `map` gives each node its rank among the sorted
-/// node ids, and ranks lie no further apart than the ids themselves, so each list's zig-zag varints only get shorter
-/// (the bytes they leave free stay unused). In parallel, by chunks of ways, whose node lists lie one after the other
-/// in the buffer in the order of the ways (pass 1 appends both alike).
-fn remap_ways(ways: &mut [(i64, u8, bool, u8, Span)], arena: &mut RefArena, map: &(dyn Fn(i64) -> i64 + Sync)) {
+/// The zoom level a context extract stops at.
+fn context_zoom(opts: &Options) -> Option<u8> {
+    opts.context.map(|(z, _)| z)
+}
+
+/// Applies `map` to every node of the node lists in `arena` named by `items` (through `span`), in place: `map` gives
+/// each node its rank among the sorted node ids, and ranks lie no further apart than the ids themselves, so each
+/// list's zig-zag varints only get shorter (the bytes they leave free stay unused). In parallel, by chunks of items,
+/// whose node lists lie one after the other in the buffer in the order of the items.
+fn remap<T: Send>(
+    items: &mut [T],
+    span: impl Fn(&mut T) -> &mut Span + Sync,
+    arena: &mut RefArena,
+    map: &(dyn Fn(i64) -> i64 + Sync),
+) {
     let mut jobs = Vec::new();
     let (mut rest, mut base) = (arena.0.as_mut_slice(), 0u64);
-    for chunk in ways.chunks_mut(1 << 16) {
-        let start = chunk[0].4.start;
-        let end = chunk.iter().map(|w| w.4.start + w.4.len as u64).max().unwrap_or(start);
-        assert!(start >= base, "the ways' node lists are in the order of the ways");
+    for chunk in items.chunks_mut(1 << 16) {
+        let start = span(&mut chunk[0]).start;
+        let end = chunk.iter_mut().map(|w| span(w).start + span(w).len as u64).max().unwrap_or(start);
+        assert!(start >= base, "the node lists are in the order of the items");
         let (_, after) = std::mem::take(&mut rest).split_at_mut((start - base) as usize);
         let (mine, after) = after.split_at_mut((end - start) as usize);
         (rest, base) = (after, end);
@@ -687,16 +769,17 @@ fn remap_ways(ways: &mut [(i64, u8, bool, u8, Span)], arena: &mut RefArena, map:
     }
     jobs.into_par_iter().for_each(|(chunk, bytes, offset)| {
         let (mut ids, mut out) = (Vec::new(), Vec::new());
-        for way in chunk {
-            let at = (way.4.start - offset) as usize;
-            let len = way.4.len as usize;
+        for item in chunk {
+            let s = span(item);
+            let at = (s.start - offset) as usize;
+            let len = s.len as usize;
             ids.clear();
             ids.extend(decode_refs(&bytes[at..at + len]).map(map));
             out.clear();
             encode_refs(&ids, &mut out);
             assert!(out.len() <= len, "a node list grew when its ids became ranks");
             bytes[at..at + out.len()].copy_from_slice(&out);
-            way.4.len = out.len() as u32;
+            s.len = out.len() as u32;
         }
     });
 }
@@ -785,7 +868,21 @@ pub struct Span {
     len: u32,
 }
 
+impl Span {
+    /// The same list in a buffer appended at `offset`.
+    fn moved(self, offset: u64) -> Span {
+        Span { start: self.start + offset, ..self }
+    }
+}
+
 impl RefArena {
+    /// Copies a list in the encoding of [`RefArena::push`] (from another buffer).
+    fn push_bytes(&mut self, bytes: &[u8]) -> Span {
+        let start = self.0.len();
+        self.0.extend_from_slice(bytes);
+        Span { start: start as u64, len: bytes.len() as u32 }
+    }
+
     fn push(&mut self, ids: &[i64]) -> Span {
         let start = self.0.len();
         encode_refs(ids, &mut self.0);
@@ -812,28 +909,54 @@ impl RefArena {
     }
 }
 
-/// Sorted, distinct node ids in half the memory: the low 32 bits of each, and where each value of the high bits
-/// starts (OSM node ids are below 2³⁶ today – a handful of runs).
+/// Sorted, distinct node ids, delta-coded: in blocks of [`ID_BLOCK`], the first id of each block in full and the
+/// others as varints of their distance to the one before (consecutive needed nodes have close ids: about a byte
+/// each instead of the 4 of their low halves – Germany's 187 M ids in about 0.25 GB instead of 0.75 GB). A lookup
+/// searches the blocks' first ids, then decodes at most one block.
+#[derive(Debug, Default)]
 pub struct NodeIds {
-    /// (high bits, index of the first id with them), ascending.
-    runs: Vec<(i64, usize)>,
-    low: Vec<u32>,
+    /// The first id of each block.
+    firsts: Vec<i64>,
+    /// Where each block's varints start in `deltas`.
+    starts: Vec<u64>,
+    /// Per id but the first of its block: its distance to the id before, less one, as an LEB128 varint.
+    deltas: Vec<u8>,
+    len: usize,
+    /// The id pushed last.
+    last: i64,
 }
+
+/// Ids per block of [`NodeIds`].
+const ID_BLOCK: usize = 64;
 
 impl NodeIds {
     /// From sorted, distinct ids.
     #[cfg(test)]
     pub fn new(ids: Vec<i64>) -> NodeIds {
-        let mut runs: Vec<(i64, usize)> = Vec::new();
-        let mut low = Vec::with_capacity(ids.len());
-        for (i, id) in ids.into_iter().enumerate() {
-            let high = id >> 32;
-            if runs.last().is_none_or(|r| r.0 != high) {
-                runs.push((high, i));
-            }
-            low.push(id as u32);
+        let mut out = NodeIds::default();
+        for id in ids {
+            out.push(id);
         }
-        NodeIds { runs, low }
+        out
+    }
+
+    /// Appends an id above all before it.
+    fn push(&mut self, id: i64) {
+        if self.len.is_multiple_of(ID_BLOCK) {
+            self.firsts.push(id);
+            self.starts.push(self.deltas.len() as u64);
+        } else {
+            let last = self.last;
+            debug_assert!(id > last, "ids sorted and distinct");
+            let mut d = (id.wrapping_sub(last) as u64) - 1;
+            while d >= 0x80 {
+                self.deltas.push((d as u8) | 0x80);
+                d >>= 7;
+            }
+            self.deltas.push(d as u8);
+        }
+        self.last = id;
+        self.len += 1;
     }
 
     /// From ids in any order, with duplicates, as `all` yields them (each call anew): counted by ranges of ids
@@ -863,7 +986,7 @@ impl NodeIds {
         }
         let mut ranges: Vec<(i64, usize)> = counts.into_iter().collect();
         ranges.sort_unstable();
-        let mut out = NodeIds { runs: Vec::new(), low: Vec::new() };
+        let mut out = NodeIds::default();
         let mut ranges = ranges.as_slice();
         while let Some(first) = ranges.first() {
             // A batch: ranges until BATCH ids (at least one range).
@@ -878,36 +1001,200 @@ impl NodeIds {
             batch.par_sort_unstable();
             batch.dedup();
             for id in batch {
-                let high = id >> 32;
-                if out.runs.last().is_none_or(|r| r.0 != high) {
-                    out.runs.push((high, out.low.len()));
-                }
-                out.low.push(id as u32);
+                out.push(id);
             }
             ranges = &ranges[k..];
         }
-        out.low.shrink_to_fit();
+        out.firsts.shrink_to_fit();
+        out.starts.shrink_to_fit();
+        out.deltas.shrink_to_fit();
         out
     }
 
     pub fn len(&self) -> usize {
-        self.low.len()
+        self.len
     }
 
     /// The index of `id`.
     pub fn find(&self, id: i64) -> Option<usize> {
-        let high = id >> 32;
-        let r = self.runs.binary_search_by_key(&high, |r| r.0).ok()?;
-        let end = self.runs.get(r + 1).map_or(self.low.len(), |n| n.1);
-        let start = self.runs[r].1;
-        self.low[start..end].binary_search(&(id as u32)).ok().map(|i| start + i)
+        let block = self.firsts.partition_point(|f| *f <= id).checked_sub(1)?;
+        let mut at = block * ID_BLOCK;
+        let mut current = self.firsts[block];
+        if current == id {
+            return Some(at);
+        }
+        let end = self.len.min(at + ID_BLOCK);
+        let mut bytes = &self.deltas[self.starts[block] as usize..];
+        while at + 1 < end {
+            let (mut d, mut shift) = (0u64, 0);
+            loop {
+                let b = bytes[0];
+                bytes = &bytes[1..];
+                d |= ((b & 0x7f) as u64) << shift;
+                shift += 7;
+                if b < 0x80 {
+                    break;
+                }
+            }
+            current = current.wrapping_add(d.wrapping_add(1) as i64);
+            at += 1;
+            if current >= id {
+                return (current == id).then_some(at);
+            }
+        }
+        None
     }
 }
 
 /// How many ids (duplicates included) [`NodeIds::collect`] holds at a time: 512 MB.
 const BATCH: usize = 64 << 20;
 
-/// A node position not (yet) found.
+/// Node positions by their rank among the sorted node ids, delta-coded: in blocks of [`POSITION_BLOCK`] ranks, which
+/// of them were found (a bit each), and per position found its x and y as zig-zag varints of the difference to the
+/// one before in the block. Nodes with neighbouring ids mostly lie close together (a way's nodes are created
+/// together), so about 5 bytes a node instead of 8 – Germany's 187 M positions in under 1 GB instead of 1.5 GB.
+#[derive(Debug, Default)]
+pub struct Positions {
+    found: Vec<u64>,
+    starts: Vec<u64>,
+    bytes: Vec<u8>,
+    /// Ranks pushed so far (found or not).
+    len: usize,
+    /// The position pushed last in the current block.
+    last: (i64, i64),
+    /// Positions handed over out of order (an extract not sorted by id): looked up here.
+    late: HashMap<usize, Packed>,
+}
+
+/// Ranks per block of [`Positions`].
+const POSITION_BLOCK: usize = 64;
+
+impl Positions {
+    /// Room for `n` ranks, at about the bytes they take found (grown by doubling, the table would be held twice for a
+    /// moment).
+    fn with_capacity(n: usize) -> Positions {
+        let blocks = n.div_ceil(POSITION_BLOCK);
+        Positions {
+            found: Vec::with_capacity(blocks),
+            starts: Vec::with_capacity(blocks),
+            bytes: Vec::with_capacity(n * 11 / 2),
+            ..Positions::default()
+        }
+    }
+
+    /// Adds the position of rank `i`; ranks skipped are not found. Ranks come in ascending order but for extracts not
+    /// sorted by id.
+    fn push(&mut self, i: usize, position: Packed) {
+        if i < self.len {
+            self.late.insert(i, position);
+            return;
+        }
+        while self.len < i {
+            self.next_rank();
+        }
+        let k = self.next_rank();
+        let b = self.found.len() - 1;
+        self.found[b] |= 1 << k;
+        let (x, y) = ((position >> 32) as i64, (position & 0xffff_ffff) as i64);
+        for d in [x - self.last.0, y - self.last.1] {
+            let mut z = ((d << 1) ^ (d >> 63)) as u64;
+            while z >= 0x80 {
+                self.bytes.push((z as u8) | 0x80);
+                z >>= 7;
+            }
+            self.bytes.push(z as u8);
+        }
+        self.last = (x, y);
+    }
+
+    /// Opens a rank (not found yet) and gives its place in its block.
+    fn next_rank(&mut self) -> usize {
+        let k = self.len % POSITION_BLOCK;
+        if k == 0 {
+            self.found.push(0);
+            self.starts.push(self.bytes.len() as u64);
+            self.last = (0, 0);
+        }
+        self.len += 1;
+        k
+    }
+
+    /// Ends the table at `len` ranks and gives back the room it grew into.
+    fn finish(&mut self, len: usize) {
+        while self.len < len {
+            self.next_rank();
+        }
+        self.found.shrink_to_fit();
+        self.starts.shrink_to_fit();
+        self.bytes.shrink_to_fit();
+    }
+
+    /// Bytes the table takes.
+    fn memory(&self) -> usize {
+        (self.found.len() + self.starts.len()) * 8 + self.bytes.len() + self.late.len() * 24
+    }
+
+    /// Looks positions up, keeping the block decoded last (a way's nodes mostly lie in the same few blocks).
+    fn lookup(&self) -> Lookup<'_> {
+        Lookup { positions: self, block: usize::MAX, upto: 0, at: 0, x: 0, y: 0, decoded: [MISSING; POSITION_BLOCK] }
+    }
+}
+
+/// Lookups in [`Positions`]: the block looked at last, decoded as far as asked for.
+struct Lookup<'a> {
+    positions: &'a Positions,
+    block: usize,
+    /// Ranks of the block decoded so far, and where its bytes go on.
+    upto: usize,
+    at: usize,
+    x: i64,
+    y: i64,
+    decoded: [Packed; POSITION_BLOCK],
+}
+
+impl Lookup<'_> {
+    fn get(&mut self, i: usize) -> Option<Packed> {
+        let (b, k) = (i / POSITION_BLOCK, i % POSITION_BLOCK);
+        let p = self.positions;
+        if b != self.block {
+            (self.block, self.upto, self.at, self.x, self.y) = (b, 0, p.starts[b] as usize, 0, 0);
+        }
+        let found = p.found[b];
+        while self.upto <= k {
+            self.decoded[self.upto] = if found >> self.upto & 1 == 0 {
+                MISSING
+            } else {
+                self.x += unzigzag(read_varint(&p.bytes, &mut self.at));
+                self.y += unzigzag(read_varint(&p.bytes, &mut self.at));
+                (self.x as u64) << 32 | self.y as u64
+            };
+            self.upto += 1;
+        }
+        match self.decoded[k] {
+            MISSING => p.late.get(&i).copied(),
+            position => Some(position),
+        }
+    }
+}
+
+fn unzigzag(z: u64) -> i64 {
+    ((z >> 1) as i64) ^ -((z & 1) as i64)
+}
+
+fn read_varint(bytes: &[u8], at: &mut usize) -> u64 {
+    let (mut v, mut shift) = (0u64, 0);
+    loop {
+        let b = bytes[*at];
+        *at += 1;
+        v |= ((b & 0x7f) as u64) << shift;
+        if b < 0x80 {
+            return v;
+        }
+        shift += 7;
+    }
+}
+
+/// A node position not found (`geom::pack` never gives it).
 const MISSING: u64 = u64::MAX;
 
 /// Joins ways (node id lists) that share an end node into longer lines, greedily.
@@ -1048,7 +1335,7 @@ mod tests {
             lists.iter().enumerate().map(|(i, l)| (i as i64, 0, false, 0, arena.push(l))).collect();
         let before = arena.0.len();
         let table = NodeIds::new(ids.clone());
-        remap_ways(&mut ways, &mut arena, &|id| table.find(id).unwrap() as i64);
+        remap(&mut ways, |w| &mut w.4, &mut arena, &|id| table.find(id).unwrap() as i64);
         assert_eq!(arena.0.len(), before);
         for (way, list) in ways.iter().zip(&lists) {
             let ranks: Vec<i64> = list.iter().map(|id| ids.binary_search(id).unwrap() as i64).collect();
@@ -1100,6 +1387,25 @@ mod tests {
         }
         for id in [0, 3, (1 << 32) + 1, 5 << 32, i64::MIN] {
             assert_eq!(ids.find(id), None);
+        }
+    }
+
+    #[test]
+    fn positions_by_rank() {
+        let mut positions = Positions::default();
+        let at = |i: usize| pack([0.5 + i as f64 * 1e-6, 0.3 - (i % 7) as f64 * 1e-6]);
+        // Found: every rank but multiples of 5, one rank handed over late, a far jump.
+        for i in (0..300).filter(|i| i % 5 != 0 && *i != 77) {
+            positions.push(i, if i == 151 { pack([0.01, 0.99]) } else { at(i) });
+        }
+        positions.push(77, at(77));
+        positions.finish(310);
+        let mut lookup = positions.lookup();
+        for i in [3, 299, 1, 151, 152, 77, 64, 63, 128] {
+            assert_eq!(lookup.get(i), Some(if i == 151 { pack([0.01, 0.99]) } else { at(i) }), "rank {i}");
+        }
+        for i in [0, 5, 300, 305, 309] {
+            assert_eq!(lookup.get(i), None, "rank {i}");
         }
     }
 

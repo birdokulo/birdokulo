@@ -115,8 +115,8 @@ enum Command {
         /// same extract.
         #[arg(long)]
         addon_of: Option<PathBuf>,
-        /// Strips of columns the highest zoom level is built in, one after the other (half as many one level
-        /// below, and so on): more strips, less memory (the pieces of one strip at a time), a little more time.
+        /// Strips of columns each zoom level is built in, one after the other (at most one a column): more strips,
+        /// less memory (the pieces of one strip at a time), a little more time.
         #[arg(long, default_value_t = 8)]
         strips: u32,
     },
@@ -307,7 +307,7 @@ struct Layers {
     overlay: Vec<(PathBuf, u8)>,
     /// The base's `meta.json` when building a 3D add-on.
     addon_of: Option<PathBuf>,
-    /// Strips of columns at the highest level (`--strips`).
+    /// Strips of columns of each level (`--strips`).
     strips: u32,
 }
 
@@ -450,21 +450,27 @@ fn build(
     }
     data.lines.extend(overlay_lines);
     if base.is_none() {
-        let line_points: usize = data.lines.iter().map(|l| l.points.len()).sum();
-        let area_points: usize = data.areas.iter().flat_map(|a| &a.rings).map(Vec::len).sum();
-        let label_points: usize = data.labels.lines.iter().map(|l| l.points.len()).sum();
+        let points = |p: &geom::Points| (p.len(), p.encoded_len() + size_of::<geom::Points>());
+        let sum = |a: (usize, usize), b: (usize, usize)| (a.0 + b.0, a.1 + b.1);
+        let lines = data.lines.iter().map(|l| points(&l.points)).fold((0, 0), sum);
+        let areas = data.areas.iter().flat_map(|a| &a.rings).map(points).fold((0, 0), sum);
+        let labels = data.labels.lines.iter().map(|l| points(&l.points)).fold((0, 0), sum);
         eprintln!(
-            "in memory: {} lines with {line_points} points, {} areas with {area_points} points, {} labels along \
-             {label_points} points, {} house numbers (about {:.0} MB)",
+            "in memory: {} lines with {} points, {} areas with {} points, {} labels along {} points, {} house numbers \
+             (about {:.0} MB)",
             data.lines.len(),
+            lines.0,
             data.areas.len(),
+            areas.0,
             data.labels.lines.len(),
+            labels.0,
             data.labels.numbers.len(),
-            ((line_points + area_points) * 8
-                + label_points * 8
-                + data.lines.len() * 32
-                + data.areas.len() * 56
-                + data.labels.numbers.len() * 24) as f64
+            (lines.1
+                + areas.1
+                + labels.1
+                + data.lines.len() * size_of::<osm::LineFeature>()
+                + data.areas.len() * size_of::<osm::AreaFeature>()
+                + data.labels.numbers.len() * size_of::<labels::HouseNumber>()) as f64
                 / 1e6
         );
     }
@@ -492,7 +498,7 @@ fn build(
     // Bounds from all line points (good enough for the client's initial view; country borders alone cover only
     // part of an extract of a state).
     let (mut x0, mut y0, mut x1, mut y1) = (1.0f64, 1.0f64, 0.0f64, 0.0f64);
-    for p in data.lines.iter().flat_map(|l| &l.points).map(|c| geom::unpack(*c)) {
+    for p in data.lines.iter().flat_map(|l| l.points.iter()).map(geom::unpack) {
         x0 = x0.min(p[0]);
         y0 = y0.min(p[1]);
         x1 = x1.max(p[0]);
@@ -524,7 +530,7 @@ fn build(
             keep_small: true,
             ..osm::AreaFeature::new(
                 birdokulo_map_format::Class::Water,
-                rings.iter().map(|r| geom::pack_all(r)).collect(),
+                rings.iter().map(|r| geom::Points::from_points(r)).collect(),
             )
         }));
     }
@@ -572,7 +578,7 @@ fn build(
             min_zoom: 0,
             ..osm::AreaFeature::new(
                 birdokulo_map_format::Class::Water,
-                rings.iter().map(|r| geom::pack_all(r)).collect(),
+                rings.iter().map(|r| geom::Points::from_points(r)).collect(),
             )
         }));
     }
@@ -580,7 +586,9 @@ fn build(
     let mut zooms = Vec::new();
     for z in 0..=max_zoom {
         let bounds = geom::Rect { x0, y0, x1, y1 };
-        let strips = (layers.strips >> (max_zoom - z).min(31)).max(1);
+        // Every level in as many strips (as it has columns): the levels below the highest simplify less than they
+        // shrink, so halving the strips level by level made z11 and z12 the peak of the whole build.
+        let strips = layers.strips.max(1);
         let stats = tiles::build_zoom(&data, z, max_zoom, &out, terrain.as_ref(), bounds, strips)?;
         eprintln!(
             "z{:>2}: {:>7} tiles, {:>9.1} MB in {:>6.1} s",

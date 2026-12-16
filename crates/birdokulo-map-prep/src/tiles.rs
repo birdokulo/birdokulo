@@ -10,9 +10,7 @@ use anyhow::Result;
 use birdokulo_map_format::{Class, EXTENT, Icon, LINE_LABEL_BUFFER, Label, LineLabel, Tile, TileId};
 use rayon::prelude::*;
 
-use crate::geom::{
-    P, Q, Rect, clip_line, clip_ring, push_line, push_polygon, quantize, ring_area, simplify, unpack_all,
-};
+use crate::geom::{P, Q, Rect, clip_line, clip_ring, push_line, push_polygon, quantize, ring_area, simplify};
 use crate::labels;
 use crate::osm::Data;
 use crate::terrain::Terrain;
@@ -79,6 +77,16 @@ impl Grid {
         let (bx0, by0, bx1, by1) = (r.x0 - b / self.n, r.y0 - b / self.n, r.x1 + b / self.n, r.y1 + b / self.n);
         let (x0, x1) = (t(bx0).max(self.cols.0), t(bx1).min(self.cols.1));
         (x0 <= x1).then_some((x0, t(by0), x1, t(by1)))
+    }
+
+    /// Whether a feature spanning `x0..=x1` (world x) reaches into the strip: [`Grid::range`] is none otherwise,
+    /// whatever its y. Checked before a feature is unpacked and simplified – simplifying only shrinks its box – so
+    /// that a level in many strips does not simplify every feature once per strip.
+    fn reaches(&self, x0: f64, x1: f64, buffer: f64) -> bool {
+        let b = buffer / EXTENT as f64;
+        let max = self.n as i64 - 1;
+        let t = |v: f64| ((v * self.n).floor() as i64).clamp(0, max) as u32;
+        t(x0 - b / self.n).max(self.cols.0) <= t(x1 + b / self.n).min(self.cols.1)
     }
 
     fn in_strip(&self, x: u32) -> bool {
@@ -255,9 +263,13 @@ fn build_strip(
         .lines
         .par_iter()
         .filter(|f| f.min_zoom <= z && z <= f.max_zoom)
+        .filter(|f| {
+            let (x0, x1) = f.points.x_span();
+            g.reaches(x0, x1, LINE_BUFFER)
+        })
         .flat_map_iter(|f| {
             let mut out = Vec::new();
-            let all = unpack_all(&f.points);
+            let all = f.points.unpack();
             let b = Rect::bbox(&all);
             if (b.x1 - b.x0).max(b.y1 - b.y0) < min_length {
                 return out;
@@ -270,26 +282,35 @@ fn build_strip(
             }
             out
         })
-        .chain(data.areas.par_iter().filter(|f| f.min_zoom <= z && z <= f.max_zoom).flat_map_iter(|f| {
-            let mut out = Vec::new();
-            let all: Vec<Vec<P>> = f.rings.iter().map(|r| unpack_all(r)).collect();
-            if !f.keep_small && ring_area(&all[0]).abs() < min_area {
-                return out;
-            }
-            let rings: Vec<Vec<P>> = all
-                .iter()
-                .enumerate()
-                .filter(|(i, r)| *i == 0 || ring_area(r).abs() >= min_area)
-                .map(|(_, r)| simplify(r, tolerance))
-                .filter(|r| r.len() >= 3)
-                .collect();
-            if rings.first().is_some_and(|r| r.len() >= 3)
-                && let Some(range) = g.range(Rect::bbox(&rings[0]), FILL_BUFFER)
-            {
-                split_polygon(&g, &rings, range, f.class, &mut out);
-            }
-            out
-        }))
+        .chain(
+            data.areas
+                .par_iter()
+                .filter(|f| f.min_zoom <= z && z <= f.max_zoom)
+                .filter(|f| {
+                    let (x0, x1) = f.rings[0].x_span();
+                    g.reaches(x0, x1, FILL_BUFFER)
+                })
+                .flat_map_iter(|f| {
+                    let mut out = Vec::new();
+                    let all: Vec<Vec<P>> = f.rings.iter().map(|r| r.unpack()).collect();
+                    if !f.keep_small && ring_area(&all[0]).abs() < min_area {
+                        return out;
+                    }
+                    let rings: Vec<Vec<P>> = all
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, r)| *i == 0 || ring_area(r).abs() >= min_area)
+                        .map(|(_, r)| simplify(r, tolerance))
+                        .filter(|r| r.len() >= 3)
+                        .collect();
+                    if rings.first().is_some_and(|r| r.len() >= 3)
+                        && let Some(range) = g.range(Rect::bbox(&rings[0]), FILL_BUFFER)
+                    {
+                        split_polygon(&g, &rings, range, f.class, &mut out);
+                    }
+                    out
+                }),
+        )
         .chain(
             data.places
                 .par_iter()
@@ -316,17 +337,27 @@ fn build_strip(
                 .filter(|p| label_in(p.min_zoom, z, max_zoom) && g.in_strip((p.point[0] * g.n).floor() as u32))
                 .map(|p| point_piece(&g, p.point, p.class, p.icon, p.min_zoom, p.rank, p.name.to_string())),
         )
-        .chain(data.labels.lines.par_iter().filter(|l| label_in(l.min_zoom, z, max_zoom)).flat_map_iter(|l| {
-            let mut out = Vec::new();
-            // A name needs room: lines shorter than about 40 pixels at this level are left out (but at the
-            // highest level, which is overzoomed).
-            let min_length = if z == max_zoom { 0.0 } else { 40.0 / pixels_per_world };
-            let points = simplify(&unpack_all(&l.points), tolerance);
-            if points.len() >= 2 {
-                split_line_label(&g, l, &points, min_length, &mut out);
-            }
-            out
-        }))
+        .chain(
+            data.labels
+                .lines
+                .par_iter()
+                .filter(|l| label_in(l.min_zoom, z, max_zoom))
+                .filter(|l| {
+                    let (x0, x1) = l.points.x_span();
+                    g.reaches(x0, x1, LINE_LABEL_BUFFER as f64)
+                })
+                .flat_map_iter(|l| {
+                    let mut out = Vec::new();
+                    // A name needs room: lines shorter than about 40 pixels at this level are left out (but at the
+                    // highest level, which is overzoomed).
+                    let min_length = if z == max_zoom { 0.0 } else { 40.0 / pixels_per_world };
+                    let points = simplify(&l.points.unpack(), tolerance);
+                    if points.len() >= 2 {
+                        split_line_label(&g, l, &points, min_length, &mut out);
+                    }
+                    out
+                }),
+        )
         .collect();
     pieces.par_sort_by_key(|p| (p.x, p.y, p.class));
 
