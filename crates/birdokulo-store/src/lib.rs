@@ -229,6 +229,35 @@ mod tests {
         assert!(matches!(load(&["/nonexistent.csv"]), Err(StoreError::Io(..))));
     }
 
+    /// OpenStreetMap without the official district, before or after the official file, or in the same file first:
+    /// one street, one house, both sources, the official coordinate.
+    #[test]
+    fn the_order_of_the_files_does_not_matter() {
+        const HEADER: &str = "source,street,housenumber,postcode,place,district,area,lon,lat\n";
+        const OSM: &str = "osm,Römerberg,23,60311,Frankfurt am Main,,,8.6816243,50.1105754\n";
+        const OFFICIAL: &str = "he,Römerberg,23,,Frankfurt am Main,Frankfurt Bezirk 1,06412000,8.6818637,50.1106797\n";
+        let dir = std::env::temp_dir().join(format!("birdokulo-store-order-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, lines: &[&str]| {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("{HEADER}{}", lines.concat())).unwrap();
+            path
+        };
+        let (osm, official, mixed) =
+            (file("osm.csv", &[OSM]), file("he.csv", &[OFFICIAL]), file("mixed.csv", &[OSM, OFFICIAL]));
+        for paths in [vec![&official, &osm], vec![&osm, &official], vec![&mixed]] {
+            let (index, loaded) = read(&paths).unwrap();
+            assert_eq!((index.size(), loaded.records), ((1, 1), 2), "{paths:?}");
+            let hit = &index.search("Römerberg 23 Frankfurt am Main", 5)[0];
+            assert_eq!(
+                (hit.sources.clone(), hit.lat, hit.postcode.as_deref()),
+                (vec!["he".to_owned(), "osm".to_owned()], 50.1106797, Some("60311")),
+                "{paths:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn an_index_file_loads_on_its_own() {
         let (index, _) = read(&[FIXTURE]).unwrap();
