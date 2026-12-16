@@ -134,23 +134,33 @@ fn open(path: &Path, memory: Memory) -> Result<Layer, StoreError> {
 pub fn read(paths: &[impl AsRef<Path>]) -> Result<(Index, Loaded), StoreError> {
     let mut index = Index::new();
     let mut loaded = Loaded::default();
-    for path in paths {
-        let path = path.as_ref();
-        // Line by line: a file of all Germany is 2 GB, its records in memory several times that.
-        let io = |e| StoreError::Io(path.to_owned(), e);
-        let format = |e| StoreError::Format(path.to_owned(), e);
-        let mut lines = std::io::BufReader::new(std::fs::File::open(path).map_err(io)?).lines();
-        intermediate::header(&lines.next().transpose().map_err(io)?.unwrap_or_default()).map_err(format)?;
-        for (at, line) in lines.enumerate() {
-            let Some(record) = intermediate::record(at + 2, &line.map_err(io)?).map_err(format)? else { continue };
-            let record = &record;
-            loaded.records += 1;
-            if !index.add(record) {
-                loaded.skipped += 1;
-                let (count, examples) = loaded.skipped_by_source.entry(record.source.clone()).or_default();
-                *count += 1;
-                if examples.len() < 5 {
-                    examples.push(format!("{:?} {:?}", record.housenumber, record.street));
+    // Official data first, then OpenStreetMap, whatever the order of the files and of the lines in them: an
+    // OpenStreetMap address joins the official street it matches, not the other way round (spec § 7.2) – read the
+    // other way, an official address whose district OpenStreetMap lacks made a second street.
+    for osm in [false, true] {
+        for path in paths {
+            let path = path.as_ref();
+            // Line by line: a file of all Germany is 2 GB, its records in memory several times that.
+            let io = |e| StoreError::Io(path.to_owned(), e);
+            let format = |e| StoreError::Format(path.to_owned(), e);
+            let mut lines = std::io::BufReader::new(std::fs::File::open(path).map_err(io)?).lines();
+            intermediate::header(&lines.next().transpose().map_err(io)?.unwrap_or_default()).map_err(format)?;
+            for (at, line) in lines.enumerate() {
+                let line = line.map_err(io)?;
+                // The source is the first field, never quoted (it holds no comma or quote).
+                if line.starts_with("osm,") != osm {
+                    continue;
+                }
+                let Some(record) = intermediate::record(at + 2, &line).map_err(format)? else { continue };
+                let record = &record;
+                loaded.records += 1;
+                if !index.add(record) {
+                    loaded.skipped += 1;
+                    let (count, examples) = loaded.skipped_by_source.entry(record.source.clone()).or_default();
+                    *count += 1;
+                    if examples.len() < 5 {
+                        examples.push(format!("{:?} {:?}", record.housenumber, record.street));
+                    }
                 }
             }
         }

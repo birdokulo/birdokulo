@@ -144,8 +144,9 @@ jobs:
             curl -fsS -A "birdokulo release (https://github.com/birdokulo/birdokulo)" \
               "https://crates.io/api/v1/crates/$1/$VERSION" >/dev/null 2>&1
           }
+          # The map crates before birdokulo-tui, which draws with birdokulo-map (since 0.2.5).
           for name in birdokulo-core birdokulo-store birdokulo-sources birdokulo-service birdokulo-http \
-                      birdokulo-tui birdokulo birdokulo-map-format birdokulo-map birdokulo-map-prep; do
+                      birdokulo-map-format birdokulo-map birdokulo-tui birdokulo birdokulo-map-prep; do
             if there "$name"; then echo "$name $VERSION is on crates.io already"; continue; fi
             cargo publish --locked --no-verify -p "$name"
           done
