@@ -2289,7 +2289,7 @@ The runs of "Memory of the preparation, 0.2.6" again: the base of Germany (`germ
 Max, 10 cores, 64 GB, `/usr/bin/time -l`, the machine shared with other builds (load average 50–240, so the times
 are long). Linux: the same build for aarch64-linux (glibc), run in a virtual machine with 6 cores and 12 GB on that
 host (`time -v`, the extract and the water polygons copied in). GB here, and in the goal of 4 GB, are 10⁹ bytes as the
-tools print them (4.2 GB = 3.9 GiB); the run with context on Linux is **OPEN**:
+tools print them (4.2 GB = 3.9 GiB):
 
 | Run | Time | Peak footprint | Peak RSS | Tiles | Size |
 |---|---|---|---|---|---|
@@ -2298,6 +2298,7 @@ tools print them (4.2 GB = 3.9 GiB); the run with context on Linux is **OPEN**:
 | **0.3.0, Linux** | 1 151 s | – | **2.8 GB** | 257 286 | 7 599.4 MB |
 | 0.2.6, nine neighbours, macOS | 777 s | 5.6 GB | 6.6 GB | 319 804 | 7 699.1 MB |
 | **0.3.0, nine neighbours, macOS** | 928 s | **4.9 GB** | 7.0 GB | 319 804 | 7 699.1 MB |
+| **0.3.0, nine neighbours, Linux** | 3 396 s | – | **3.2 GB** | 319 804 | 7 699.1 MB |
 
 The tiles of both macOS runs are those of 0.2.6, byte for byte (the SHA-256 of every tile, by path). Linux gives other
 bytes for some building tiles than macOS – 0.2.6 did the same (Brandenburg with buildings: 0.2.6 and 0.3.0 agree on
@@ -2306,7 +2307,8 @@ the two systems' maths libraries is **OPEN**.
 
 **Footprint and RSS.** On Linux (glibc gives large freed blocks back to the system at once) the peak RSS was 2.8 GB
 while reading (the ways' node lists, 187 million node ids and positions, the headers of the features), 2.5 GB in the
-zoom levels and 2.1 GB in the building bands. On macOS the footprint adds what the allocator keeps of freed memory
+zoom levels and 2.1 GB in the building bands; with the nine neighbours 3.0 GB while reading and 3.2 GB at the peak,
+in the zoom levels (that run took 57 min: the host was busy with other builds). On macOS the footprint adds what the allocator keeps of freed memory
 for reuse, and how much depends on the timing of the threads. The reading peaked at 4.0 GB footprint in the base run
 above and at 3.2 GB in the run with context; the zoom levels reached 3.5 GB and 2.8 GB. The building bands, whose code
 0.3.0 did not change, reached 3.7 GB (base) and 4.7 GB (context) in bands 7–8 of these runs, where 0.2.6's runs and
@@ -2314,7 +2316,7 @@ an earlier 0.3.0 run stayed below 2.5 GB; that earlier run, of the state before 
 24 bytes), peaked at 3.5 GB footprint and 4.4 GB RSS in 648 s on a quieter machine. Why the bands vary that much is
 **OPEN**. macOS's RSS also counts pages freed but not yet taken back by the system (it takes them when memory runs
 short): in the building bands RSS was up to 2.2 GB above the footprint, which is why it says little on macOS.
-So on Linux the base of Germany needs about 3 GB besides the system; on a machine with 4 GB it should fit, page
+So on Linux the base of Germany needs about 3 GB besides the system (3.2 GB with the neighbours); on a machine with 4 GB it should fit, page
 cache aside (the extract is read several times, through the page cache, which the system gives up under
 pressure) – a run on a machine with 4 GB itself is **OPEN**. 8 GB is comfortable. Disk: the tiles (7.6 GB)
 plus `points.tmp` (1.0 GB, 1.3 GB with the neighbours) while the build runs.

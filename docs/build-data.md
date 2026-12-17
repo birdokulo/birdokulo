@@ -310,7 +310,7 @@ nine bands are 4.2 GB together (France 0.56, Czechia 0.63, Austria 0.68, the Net
 | Base of Germany (`--buildings --building-bands 16 --water`) | Time | Peak memory (footprint / RSS) | Tiles | Size |
 |---|---|---|---|---|
 | without context, 0.3.0 (2026-12-16) | 1,138 s | **4.2 / 4.7 GB**; Linux: 2.8 GB RSS | 257,286 | 7,599 MB |
-| with the nine neighbours, 0.3.0 (2026-12-16) | 928 s | **4.9 / 7.0 GB** | 319,804 | 7,699 MB |
+| with the nine neighbours, 0.3.0 (2026-12-16) | 928 s | **4.9 / 7.0 GB**; Linux: 3.2 GB RSS | 319,804 | 7,699 MB |
 | without context, 0.2.6 (2026-12-16) | 739 s | 5.3 / 6.1 GB | 257,286 | 7,599 MB |
 | with the nine neighbours, 0.2.6 (2026-12-16) | 777 s | 5.6 / 6.6 GB | 319,804 | 7,699 MB |
 | without context, 0.2.4 | 674 s | 7.8 / 8.8 GB | 257,286 | 7,600 MB |
