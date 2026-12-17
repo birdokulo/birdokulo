@@ -49,7 +49,7 @@ Map preparation:
   The node lists of member ways, joined lines and named lines and areas share buffers instead of one allocation per
   way; house numbers on ways are delta-coded in blocks, and a house number takes 16 bytes instead of 24; the batches
   of node ids reuse one buffer. Germany with buildings (`--buildings --building-bands 16 --water`): peak RSS 2.8 GB on
-  Linux; on macOS peak footprint 4.2 GB (0.2.6: 5.3 GB), with the nine neighbours' context 4.9 GB (0.2.6: 5.6 GB) –
+  Linux (3.2 GB with the nine neighbours' context); on macOS peak footprint 4.2 GB (0.2.6: 5.3 GB), with the nine neighbours' context 4.9 GB (0.2.6: 5.6 GB) –
   [map: memory of the preparation, 0.3.0](map.md#memory-of-the-preparation-030-2026-12-16).
 - The tiles are unchanged: byte for byte those of 0.2.6, with and without the neighbours' context.
 
