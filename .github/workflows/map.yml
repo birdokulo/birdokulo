@@ -147,7 +147,7 @@ jobs:
   # synthetic town (tests/fixtures/map/musterstadt.osm) with the snapshot example; they are compared with
   # tests/fixtures/map/reference/ with a tolerance (scripts/compare-images.py). The pictures – and the differences,
   # where there are any – are kept as the artifact `map-snapshots`: the source of the reference pictures (docs/map.md,
-  # "Headless drawing in CI"). Until references are checked in, the comparison is OPEN and the job only draws.
+  # "Headless drawing in CI"). References checked in for 0.3.0 from two runs that drew the same bytes.
   snapshot:
     name: headless drawing (lavapipe)
     runs-on: ubuntu-latest

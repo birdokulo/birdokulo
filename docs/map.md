@@ -427,10 +427,12 @@ beside the candidates.
 **Reference pictures** come from that job, not from a developer's machine (Metal or a real GPU anti-aliases
 differently): run *Map packages* by hand, take the pictures from the artifact `map-snapshots`, look at each, and
 check them in under `tests/fixtures/map/reference/` with the Mesa version from the job's log. Do the same when a
-change to the engine changes the pictures on purpose, or when the runner's Mesa changes them. **OPEN:** until the
-first references are checked in, the job only draws (the comparison says so and passes); the tolerance is a first
-guess until lavapipe's pictures of two runs have been compared. Locally the script draws the same views with the
-machine's GPU (checked 2026-12-12 on Metal, the six views on 2026-12-16).
+change to the engine changes the pictures on purpose, or when the runner's Mesa changes them. The six references
+were checked in for 0.3.0 (2026-12-17) from the runs of 9034325 and 8dbea67, whose pictures were byte for byte the
+same: runner image `ubuntu-26.04` 20261129.15.1, `mesa-vulkan-drivers` 26.2.4-1ubuntu1~26.04.1, llvmpipe with LLVM
+22.1.2. Since two runs drew the same bytes, the tolerance only has to absorb a new Mesa; whether 24/255 and 0.5 % suit
+that is **OPEN** until the runner's Mesa changes. Locally the script draws the same views with the machine's GPU
+(checked 2026-12-12 on Metal, the six views on 2026-12-16).
 
 New in ABI 1.2 (0.2.1; see "Embedding"): `birdokulo_map_context_new`, `_context_free`, `_context_adapter`,
 `birdokulo_map_new_in`, `_new_for_surface`, `_present`, `_rotate_tilt_around`, `_fling`, `_ease_to`,
@@ -845,7 +847,7 @@ or a server's tiles suit it), and a software context on the web (a browser choos
 macOS (Metal: no fallback adapter, the test is skipped); the fallback path on Linux and Windows is proven only by CI
 (`cargo test` of `birdokulo-map-ffi` on the Linux runner, which has no GPU; which skips without Mesa;
 since 0.3.0 the lavapipe job of `map.yml` runs it with `BIRDOKULO_REQUIRE_SOFTWARE=1`, where it must find the software
-adapter – OPEN until that job's first run).
+adapter – passed on its first run, 2026-12-17, on 8dbea67).
 
 ## Attribution and meta.json
 

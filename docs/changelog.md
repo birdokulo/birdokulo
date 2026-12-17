@@ -58,6 +58,8 @@ Release:
 - **Raster image:** the base of `birdokulo-map-prep`'s image is pulled from `mirror.gcr.io` (the same digest as on
   Docker Hub, which refused the runners' pulls when 0.2.6 was released – so 0.2.6 has no raster image); this release
   has one again.
+- **Reference pictures:** the six views of the headless drawing check are checked in (`tests/fixtures/map/reference/`,
+  from two CI runs that drew the same bytes); CI now compares each run with them instead of only drawing.
 - CI checks the C ABI's software context on lavapipe (`BIRDOKULO_REQUIRE_SOFTWARE=1`): there a fallback adapter must
   be found, not skipped.
 
