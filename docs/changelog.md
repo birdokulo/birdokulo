@@ -8,7 +8,10 @@ nav_order: 10
 What changed from release to release – newest first. A release (`.github/workflows/release.yml`) takes its notes from
 its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the code has (`scripts/release-version.py`).
 
-## [0.3.0] – unreleased
+## [0.3.0] – 2026-12-17
+
+The terminal map on the engine's camera and labels, host lines and polygons draped on the terrain, clusters on the
+GPU, and the base map of Germany in under 3 GB on Linux – its tiles byte for byte those of 0.2.6.
 
 Terminal interface:
 
@@ -49,6 +52,14 @@ Map preparation:
   Linux; on macOS peak footprint 4.2 GB (0.2.6: 5.3 GB), with the nine neighbours' context 4.9 GB (0.2.6: 5.6 GB) –
   [map: memory of the preparation, 0.3.0](map.md#memory-of-the-preparation-030-2026-12-16).
 - The tiles are unchanged: byte for byte those of 0.2.6, with and without the neighbours' context.
+
+Release:
+
+- **Raster image:** the base of `birdokulo-map-prep`'s image is pulled from `mirror.gcr.io` (the same digest as on
+  Docker Hub, which refused the runners' pulls when 0.2.6 was released – so 0.2.6 has no raster image); this release
+  has one again.
+- CI checks the C ABI's software context on lavapipe (`BIRDOKULO_REQUIRE_SOFTWARE=1`): there a fallback adapter must
+  be found, not skipped.
 
 ## [0.2.6] – 2026-12-16
 
