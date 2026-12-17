@@ -1060,6 +1060,15 @@ delta-coded in blocks of 64, the node positions delta-coded by rank in blocks of
 reach without decoding it). Every zoom level is built in `--strips` strips: halving them level by level made z11 and
 z12 the peak of the whole build. Germany: see "Memory of the preparation, 0.2.6".
 
+**Memory (0.3.0):** the points of lines, areas and label lines (the encoding of 0.2.6) go to a temporary file in the
+output directory, `points.tmp` (Germany: 1.0 GB), written in pieces of 4 MB and read back by position through a
+window of 16 KB per thread; only a 24-byte header per feature stays in memory (Germany: 0.97 GB of headers). The file
+is removed at the end of the build, and a leftover one (a killed build) at the start of the next build into the same
+directory. The node lists of the member ways, the joined lines and the named lines and areas sit in shared buffers
+instead of one allocation per way, a list's place in them takes 12 bytes, the house numbers on ways are delta-coded
+in blocks and renumbered in place, and a house number takes 16 bytes (texts of more than 7 bytes – 7 935 in Germany –
+beside the list). The tiles are the same as 0.2.6's, byte for byte. Germany: see "Memory of the preparation, 0.3.0".
+
 `birdokulo-map-prep serve` is a small std-only HTTP server for these files (only `meta.json` and `digits/digits/digits.bmt`
 are served, CORS `*`, keep-alive). Any static web server works too.
 
@@ -2065,9 +2074,9 @@ Preparation, Germany (`germany-latest.osm.pbf`, 2026-12), M1 Max (10 cores):
 | **total** | **79 s** (93 s wall clock including the build), peak RSS 6.9 GB |
 
 Output: 212 769 tiles, **3.58 GB** uncompressed (z5: 4 tiles, 0.25 MB; z8: 16.7 MB; z10: 132 MB; z12: 569 MB;
-z13: 917 MB; z14: 158 326 tiles, 1.64 GB). The peak memory is above the 4 GB of a target server: preparation runs
-elsewhere today (0.2.6: 5.3 GB peak footprint for the base of Germany with buildings, "Memory of the preparation,
-0.2.6"; a 4 GB server stays **OPEN**).
+z13: 917 MB; z14: 158 326 tiles, 1.64 GB). The peak memory was above the 4 GB of a target server (0.2.6: 5.3 GB peak
+footprint for the base of Germany with buildings). 0.3.0: 2.8 GB peak RSS on Linux, 4.2 GB peak footprint on
+macOS ("Memory of the preparation, 0.3.0"); a run on a server with 4 GB itself is **OPEN**.
 
 Frame time (GPU draw plus readback, headless, median):
 
@@ -2163,8 +2172,9 @@ Labels: 3.8 M named ways joined into 1.70 M named lines, 609 694 point labels (s
 areas), **20.9 M house numbers** (16.9 M on building ways, the rest on nodes); collected in the existing passes in
 3.3 s. Nearly all the growth is in z14 (house numbers and street names; +656 MB). The peak memory grows by 3.6 GB:
 35 M more node positions (two per numbered building) and the house numbers themselves (24 bytes each; they go into
-their tiles by index, not as pieces, which saved about 1 GB). An 8 GB runner could no longer prepare Germany; since
-0.2.6 the base peaks at 5.3 GB footprint, 6.1 GB RSS ("Memory of the preparation, 0.2.6").
+their tiles by index, not as pieces, which saved about 1 GB; 16 bytes each since 0.3.0). An 8 GB runner could no
+longer prepare Germany; since 0.2.6 the base peaks at 5.3 GB footprint, 6.1 GB RSS ("Memory of the preparation,
+0.2.6"), since 0.3.0 at 4.2 GB footprint, 2.8 GB RSS on Linux ("Memory of the preparation, 0.3.0").
 
 Brandenburg with a box of buildings over Berlin Mitte: 205 → 241 MB of tiles, peak RSS 722 → 958 MB, 24 → 20 s.
 
@@ -2353,6 +2363,61 @@ replacing 34 210 007 OSM ones, 60 512 411 drawn, 2 772 over budget – the same 
 LoD2 documents (5–50 s) and the extract twice, and takes 34–107 s, 47 s on average. Fewer bands, now that memory
 allows, and bands by the LoD2 documents' density would make it faster (not measured, OPEN).
 
+### Memory of the preparation, 0.3.0 (2026-12-16)
+
+The runs of "Memory of the preparation, 0.2.6" again: the base of Germany (`germany-latest.osm.pbf` of 2026-12-09,
+`--buildings --building-bands 16 --water`), alone and with the nine neighbours' bands as context. macOS: Apple M1
+Max, 10 cores, 64 GB, `/usr/bin/time -l`, the machine shared with other builds (load average 50–240, so the times
+are long). Linux: the same build for aarch64-linux (glibc), run in a virtual machine with 6 cores and 12 GB on that
+host (`time -v`, the extract and the water polygons copied in). GB here, and in the goal of 4 GB, are 10⁹ bytes as the
+tools print them (4.2 GB = 3.9 GiB); the run with context on Linux is **OPEN**:
+
+| Run | Time | Peak footprint | Peak RSS | Tiles | Size |
+|---|---|---|---|---|---|
+| 0.2.6, macOS (2026-12-16) | 739 s | 5.3 GB | 6.1 GB | 257 286 | 7 599.4 MB |
+| **0.3.0, macOS** | 1 138 s | **4.2 GB** | 4.7 GB | 257 286 | 7 599.4 MB |
+| **0.3.0, Linux** | 1 151 s | – | **2.8 GB** | 257 286 | 7 599.4 MB |
+| 0.2.6, nine neighbours, macOS | 777 s | 5.6 GB | 6.6 GB | 319 804 | 7 699.1 MB |
+| **0.3.0, nine neighbours, macOS** | 928 s | **4.9 GB** | 7.0 GB | 319 804 | 7 699.1 MB |
+
+The tiles of both macOS runs are those of 0.2.6, byte for byte (the SHA-256 of every tile, by path). Linux gives other
+bytes for some building tiles than macOS – 0.2.6 did the same (Brandenburg with buildings: 0.2.6 and 0.3.0 agree on
+Linux, and agree on macOS; without buildings Linux and macOS agree): which floating-point function differs between
+the two systems' maths libraries is **OPEN**.
+
+**Footprint and RSS.** On Linux (glibc gives large freed blocks back to the system at once) the peak RSS was 2.8 GB
+while reading (the ways' node lists, 187 million node ids and positions, the headers of the features), 2.5 GB in the
+zoom levels and 2.1 GB in the building bands. On macOS the footprint adds what the allocator keeps of freed memory
+for reuse, and how much depends on the timing of the threads. The reading peaked at 4.0 GB footprint in the base run
+above and at 3.2 GB in the run with context; the zoom levels reached 3.5 GB and 2.8 GB. The building bands, whose code
+0.3.0 did not change, reached 3.7 GB (base) and 4.7 GB (context) in bands 7–8 of these runs, where 0.2.6's runs and
+an earlier 0.3.0 run stayed below 2.5 GB; that earlier run, of the state before the last change (house numbers of
+24 bytes), peaked at 3.5 GB footprint and 4.4 GB RSS in 648 s on a quieter machine. Why the bands vary that much is
+**OPEN**. macOS's RSS also counts pages freed but not yet taken back by the system (it takes them when memory runs
+short): in the building bands RSS was up to 2.2 GB above the footprint, which is why it says little on macOS.
+So on Linux the base of Germany needs about 3 GB besides the system; on a machine with 4 GB it should fit, page
+cache aside (the extract is read several times, through the page cache, which the system gives up under
+pressure) – a run on a machine with 4 GB itself is **OPEN**. 8 GB is comfortable. Disk: the tiles (7.6 GB)
+plus `points.tmp` (1.0 GB, 1.3 GB with the neighbours) while the build runs.
+
+The steps, measured on macOS without buildings (`--water`, reading and z0–14: everything but the building bands;
+257 286 tiles, 3 928.2 MB each time; at every step the tiles of Brandenburg were those of 0.2.6, byte for byte):
+
+| State | Time | Peak footprint | Peak RSS |
+|---|---|---|---|
+| points in a file, read one feature at a time; member ways and joined lines in shared buffers | 191 s | 4.2 GB | 4.6 GB |
+| … read through a window of 16 KB (system time 441 s → 94 s) and house numbers on ways delta-coded | 148 s | 3.7 GB | 4.1 GB |
+| … spans of 12 bytes | 159 s | 5.4 GB | 5.7 GB |
+| … one buffer for the batches of node ids, 256 MB instead of 512 MB | 157 s | 3.6 GB | 4.0 GB |
+| … named lines and areas in shared buffers | 160 s | 3.5 GB | 3.9 GB |
+
+The jump at "spans of 12 bytes" was not the spans: it came while the node ids were collected, in batches of up to
+512 MB, each in a buffer of its own a little larger than the one before – freed buffers that macOS's allocator kept,
+1.7 GB more than in the run before. With one buffer for all batches, of 256 MB, it has not come back. Tried and left: mimalloc (0.1.52) as the
+global allocator – 4.1 GB footprint and 5.7 GB RSS within the first 74 s, more than the system's allocator; starting
+with `MallocLargeCache=0` (an undocumented setting of macOS's allocator) – 0.2.6 code: 3.9 GB footprint, 4.6 GB RSS,
+1 087 s, not used because it is undocumented; `--strips 16` – the peak is in the reading, not in the zoom levels.
+
 ### Memory of the preparation, 0.2.6 (2026-12-16)
 
 The base of Germany as in 0.2.3 (`germany-latest.osm.pbf` of 2026-12-09, water polygons, `--buildings
@@ -2449,9 +2514,9 @@ centre, and documents outside every box are not read.
   a software adapter and offers a software context (C ABI 1.4) but switches to raster tiles only when the host does.
   OPEN: render times on a CPU, labels placed across
   metatile edges by one rule (today each metatile places its own).
-- **Memory of the preparation** (0.2.6: base 5.3 GB peak footprint, 6.6 GB RSS with the neighbours' context; add-on
-  1.8 GB; see "Memory of the preparation, 0.2.6"; a run on a machine with 8 GB itself: OPEN) and incremental updates
-  (OSM diffs).
+- **Memory of the preparation** (0.3.0: base 2.8 GB peak RSS on Linux, 4.2 GB peak footprint on macOS, 4.9 GB with context; add-on
+  1.8 GB; see "Memory of the preparation, 0.3.0"; a run on a machine with 4 GB itself: OPEN; the footprint on macOS
+  varies by what the allocator keeps) and incremental updates (OSM diffs).
 - **Dependency age:** one exception to the 14-day rule: `pin-project-lite` 0.2.19 (2026-12-02, via
   `futures-util` ← `js-sys` ← wgpu), because 0.2.16–0.2.18 are yanked. Re-run `check-age.py` after 2026-12-16.
 - **Geocoder ranking** (observed, not part of the engine): since 0.2 "Potsdam" finds the city first. While typing

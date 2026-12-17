@@ -13,8 +13,8 @@ use std::sync::OnceLock;
 use birdokulo_map_format::{Class, Icon};
 use rayon::prelude::*;
 
-use crate::geom::{P, Points, point_in_ring, ring_area};
-use crate::osm::{Refs, assemble, merge_lines_by};
+use crate::geom::{P, PointStore, Points, point_in_ring, ring_area};
+use crate::osm::{RefArena, Span, assemble, merge_lines_by, remap};
 
 /// The language of the names (`build --lang de`): `name:<lang>` where a feature has it, else `name`. Set once,
 /// before the passes; without it, `name`.
@@ -51,32 +51,84 @@ pub struct PointLabel {
     pub name: Box<str>,
 }
 
-/// A house number: position (world coordinates × 2³²) and up to 15 bytes of text. Kept small – Germany has
-/// tens of millions.
+/// A house number: position (world coordinates × 2³²) and up to 7 bytes of text, 16 bytes in all – Germany has
+/// 21 million (24 bytes each with room for 15 bytes of text, before 0.3.0). The few longer ones (up to 15 bytes)
+/// are kept beside the list ([`HouseNumbers`]).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HouseNumber {
     pub xy: [u32; 2],
-    pub len: u8,
-    pub text: [u8; 15],
+    /// The text's length, then the text; [`LONG`] for a text kept beside the list.
+    text: [u8; 8],
 }
 
-impl HouseNumber {
-    fn new(point: P, text: &str) -> Option<HouseNumber> {
-        let text = text.trim();
-        if text.is_empty() || text.len() > 15 {
-            return None;
-        }
-        let mut out = HouseNumber { xy: [fixed(point[0]), fixed(point[1])], len: text.len() as u8, text: [0; 15] };
-        out.text[..text.len()].copy_from_slice(text.as_bytes());
-        Some(out)
-    }
+/// Marks a house number whose text is kept beside the list.
+const LONG: u8 = u8::MAX;
 
+impl HouseNumber {
     pub fn point(&self) -> P {
         [self.xy[0] as f64 / FIXED, self.xy[1] as f64 / FIXED]
     }
+}
 
-    pub fn text(&self) -> &str {
-        std::str::from_utf8(&self.text[..self.len as usize]).unwrap_or("")
+/// The text of a house number as kept: trimmed, not empty, at most 15 bytes.
+fn number_text(text: &str) -> Option<&str> {
+    let text = text.trim();
+    (!text.is_empty() && text.len() <= 15).then_some(text)
+}
+
+/// House numbers in a list of 16 bytes each, the texts longer than 7 bytes beside it by index.
+#[derive(Debug, Default)]
+pub struct HouseNumbers {
+    list: Vec<HouseNumber>,
+    /// Index in `list` and text, by index.
+    long: Vec<(u32, Box<str>)>,
+}
+
+impl HouseNumbers {
+    /// Adds a number with a text from [`number_text`].
+    fn push(&mut self, point: P, text: &str) {
+        let mut n = HouseNumber { xy: [fixed(point[0]), fixed(point[1])], text: [0; 8] };
+        if text.len() < n.text.len() {
+            n.text[0] = text.len() as u8;
+            n.text[1..=text.len()].copy_from_slice(text.as_bytes());
+        } else {
+            n.text[0] = LONG;
+            self.long.push((self.list.len() as u32, text.into()));
+        }
+        self.list.push(n);
+    }
+
+    pub fn append(&mut self, other: &mut HouseNumbers) {
+        let offset = self.list.len() as u32;
+        self.long.extend(other.long.drain(..).map(|(i, text)| (i + offset, text)));
+        self.list.append(&mut other.list);
+    }
+
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    pub fn list(&self) -> &[HouseNumber] {
+        &self.list
+    }
+
+    pub fn text(&self, i: usize) -> &str {
+        let n = &self.list[i];
+        if n.text[0] == LONG {
+            let k = self.long.binary_search_by_key(&(i as u32), |l| l.0).expect("a long house number");
+            &self.long[k].1
+        } else {
+            std::str::from_utf8(&n.text[1..=n.text[0] as usize]).unwrap_or("")
+        }
+    }
+
+    /// The texts kept beside the list.
+    pub fn long(&self) -> usize {
+        self.long.len()
+    }
+
+    fn reserve_exact(&mut self, n: usize) {
+        self.list.reserve_exact(n);
     }
 }
 
@@ -254,34 +306,32 @@ type Members = Vec<(i64, bool)>;
 #[derive(Debug, Default)]
 pub struct WayLabels {
     /// Named lines: (class, rank, min zoom), name, node ids.
-    lines: Vec<(LineSpec, Box<str>, Refs)>,
+    lines: Vec<(LineSpec, Box<str>, Span)>,
+    line_refs: RefArena,
     /// Named areas (closed ways): kind, name, node ids.
-    areas: Vec<(PointSpec, Box<str>, Refs)>,
+    areas: Vec<(PointSpec, Box<str>, Span)>,
+    area_refs: RefArena,
     /// Multipolygons with a label: kind, name, member ways (id, outer).
     pub multipolygons: Vec<(PointSpec, Box<str>, Members)>,
-    /// House numbers on ways (position not yet set; no string of its own – there are millions) …
-    numbers: Vec<HouseNumber>,
-    /// … and for each two node ids about opposite on the outline: apart, so that the numbers are resolved in place
-    /// and these given back in one piece.
-    number_nodes: Vec<(i64, i64)>,
+    /// House numbers on ways, before their position is known: text and two nodes about opposite on the outline.
+    numbers: WayNumbers,
 }
 
 impl WayLabels {
     /// A tagged way.
     pub fn way(&mut self, tags: &HashMap<&str, &str>, refs: &[i64]) {
         let closed = refs.len() >= 4 && refs.first() == refs.last();
-        if closed && let Some(n) = tags.get("addr:housenumber").and_then(|t| HouseNumber::new([0.0, 0.0], t)) {
-            self.numbers.push(n);
-            self.number_nodes.push((refs[0], refs[refs.len() / 2]));
+        if closed && let Some(text) = tags.get("addr:housenumber").and_then(|t| number_text(t)) {
+            self.numbers.push(refs[0], refs[refs.len() / 2], text);
         }
         if let Some((spec, text)) = ref_spec(tags) {
-            self.lines.push((spec, text.into(), Refs::new(refs)));
+            self.lines.push((spec, text.into(), self.line_refs.push(refs)));
         }
         let Some(name) = name(tags) else { return };
         if let Some(spec) = line_spec(tags) {
-            self.lines.push((spec, name.into(), Refs::new(refs)));
+            self.lines.push((spec, name.into(), self.line_refs.push(refs)));
         } else if closed && let Some(spec) = point_spec(tags) {
-            self.areas.push((spec, name.into(), Refs::new(refs)));
+            self.areas.push((spec, name.into(), self.area_refs.push(refs)));
         }
     }
 
@@ -294,28 +344,30 @@ impl WayLabels {
     }
 
     pub fn append(&mut self, other: &mut WayLabels) {
-        self.lines.append(&mut other.lines);
-        self.areas.append(&mut other.areas);
+        let offset = self.line_refs.append(&mut other.line_refs);
+        self.lines.extend(other.lines.drain(..).map(|(spec, name, span)| (spec, name, span.moved(offset))));
+        let offset = self.area_refs.append(&mut other.area_refs);
+        self.areas.extend(other.areas.drain(..).map(|(spec, name, span)| (spec, name, span.moved(offset))));
         self.multipolygons.append(&mut other.multipolygons);
         self.numbers.append(&mut other.numbers);
-        self.number_nodes.append(&mut other.number_nodes);
     }
 
     /// Gives back the room the lists grew into while the blocks were appended.
     pub fn shrink_to_fit(&mut self) {
         self.lines.shrink_to_fit();
+        self.line_refs.shrink_to_fit();
         self.areas.shrink_to_fit();
+        self.area_refs.shrink_to_fit();
         self.multipolygons.shrink_to_fit();
         self.numbers.shrink_to_fit();
-        self.number_nodes.shrink_to_fit();
     }
 
     /// Applies `map` to every node the labels name (`osm.rs` numbers the nodes by their place in the table of
     /// positions once that is read).
     pub fn map_nodes(&mut self, map: &(dyn Fn(i64) -> i64 + Sync)) {
-        self.lines.par_iter_mut().for_each(|(_, _, refs)| *refs = refs.map(map));
-        self.areas.par_iter_mut().for_each(|(_, _, refs)| *refs = refs.map(map));
-        self.number_nodes.par_iter_mut().for_each(|(a, b)| (*a, *b) = (map(*a), map(*b)));
+        remap(&mut self.lines, |l| &mut l.2, &mut self.line_refs, map);
+        remap(&mut self.areas, |a| &mut a.2, &mut self.area_refs, map);
+        self.numbers.map_nodes(map);
     }
 
     /// Member ways of the multipolygons (the relation pass fetches them).
@@ -327,13 +379,143 @@ impl WayLabels {
     pub fn node_ids(&self) -> impl Iterator<Item = i64> + '_ {
         self.lines
             .iter()
-            .flat_map(|(_, _, r)| r.iter())
-            .chain(self.areas.iter().flat_map(|(_, _, r)| r.iter()))
-            .chain(self.number_nodes.iter().flat_map(|(a, b)| [*a, *b]))
+            .flat_map(|(_, _, r)| self.line_refs.iter(*r))
+            .chain(self.areas.iter().flat_map(|(_, _, r)| self.area_refs.iter(*r)))
+            .chain(self.numbers.iter().flat_map(|(a, b, _)| [a, b]))
     }
 
     pub fn counts(&self) -> (usize, usize, usize, usize) {
-        (self.lines.len(), self.areas.len(), self.multipolygons.len(), self.numbers.len())
+        (self.lines.len(), self.areas.len(), self.multipolygons.len(), self.numbers.len)
+    }
+}
+
+/// House numbers on ways before their position is known, compact: per number the zig-zag varint of its first node
+/// id less the first node of the number before, of its second node less its first, the text's length and the
+/// text – about 8 bytes a number instead of the 40 of a [`HouseNumber`] beside two node ids (Germany has 17
+/// million). In blocks as the extract's blocks gave them (the differences start anew in each), so that they can be
+/// read in parallel and their nodes renumbered in place. The texts are those of [`number_text`].
+#[derive(Debug, Default)]
+pub struct WayNumbers {
+    bytes: Vec<u8>,
+    /// Where each block starts in `bytes`, its length and its count.
+    blocks: Vec<NumberBlock>,
+    len: usize,
+    /// The first node of the number pushed last (in the current block).
+    last: i64,
+    /// Whether the next number opens a block (after an append).
+    closed: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct NumberBlock {
+    start: u64,
+    bytes: u32,
+    count: u32,
+}
+
+impl WayNumbers {
+    fn push(&mut self, a: i64, b: i64, text: &str) {
+        if self.blocks.is_empty() || self.closed {
+            self.blocks.push(NumberBlock { start: self.bytes.len() as u64, bytes: 0, count: 0 });
+            (self.last, self.closed) = (0, false);
+        }
+        let start = self.bytes.len();
+        encode_number(a.wrapping_sub(self.last), b.wrapping_sub(a), text, &mut self.bytes);
+        self.last = a;
+        let block = self.blocks.last_mut().expect("a block");
+        block.bytes += (self.bytes.len() - start) as u32;
+        block.count += 1;
+        self.len += 1;
+    }
+
+    /// Appends another list's blocks.
+    fn append(&mut self, other: &mut WayNumbers) {
+        let offset = self.bytes.len() as u64;
+        self.bytes.append(&mut other.bytes);
+        self.blocks.extend(other.blocks.drain(..).map(|b| NumberBlock { start: b.start + offset, ..b }));
+        self.len += std::mem::take(&mut other.len);
+        self.closed = true;
+    }
+
+    fn shrink_to_fit(&mut self) {
+        self.bytes.shrink_to_fit();
+        self.blocks.shrink_to_fit();
+    }
+
+    /// The numbers of a block: first node, second node, text.
+    fn block(&self, b: &NumberBlock) -> impl Iterator<Item = (i64, i64, &str)> + '_ {
+        let bytes = &self.bytes[b.start as usize..b.start as usize + b.bytes as usize];
+        let (mut at, mut last) = (0, 0i64);
+        (0..b.count).map(move |_| {
+            let a = last.wrapping_add(unzigzag(read_varint(bytes, &mut at)));
+            let second = a.wrapping_add(unzigzag(read_varint(bytes, &mut at)));
+            let len = bytes[at] as usize;
+            let text = std::str::from_utf8(&bytes[at + 1..at + 1 + len]).unwrap_or("");
+            at += 1 + len;
+            last = a;
+            (a, second, text)
+        })
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (i64, i64, &str)> + '_ {
+        self.blocks.iter().flat_map(|b| self.block(b))
+    }
+
+    /// Applies `map` to every node, in place: `map` gives each node its rank among the sorted node ids, which lie no
+    /// further apart than the ids, so no varint gets longer.
+    fn map_nodes(&mut self, map: &(dyn Fn(i64) -> i64 + Sync)) {
+        let mut jobs = Vec::with_capacity(self.blocks.len());
+        let mut rest = self.bytes.as_mut_slice();
+        let mut base = 0u64;
+        for b in &mut self.blocks {
+            let (_, after) = std::mem::take(&mut rest).split_at_mut((b.start - base) as usize);
+            let (mine, after) = after.split_at_mut(b.bytes as usize);
+            (rest, base) = (after, b.start + b.bytes as u64);
+            jobs.push((b, mine));
+        }
+        jobs.into_par_iter().for_each(|(b, bytes)| {
+            let read = WayNumbers { bytes: bytes.to_vec(), ..WayNumbers::default() };
+            let mut out = Vec::with_capacity(bytes.len());
+            let mut last = 0i64;
+            for (a, second, text) in read.block(&NumberBlock { start: 0, ..*b }) {
+                let (a, second) = (map(a), map(second));
+                encode_number(a.wrapping_sub(last), second.wrapping_sub(a), text, &mut out);
+                last = a;
+            }
+            assert!(out.len() <= bytes.len(), "a block of house numbers grew when its nodes became ranks");
+            bytes[..out.len()].copy_from_slice(&out);
+            b.bytes = out.len() as u32;
+        });
+    }
+}
+
+fn encode_number(first: i64, second: i64, text: &str, out: &mut Vec<u8>) {
+    for d in [first, second] {
+        let mut z = ((d << 1) ^ (d >> 63)) as u64;
+        while z >= 0x80 {
+            out.push((z as u8) | 0x80);
+            z >>= 7;
+        }
+        out.push(z as u8);
+    }
+    out.push(text.len() as u8);
+    out.extend_from_slice(text.as_bytes());
+}
+
+fn unzigzag(z: u64) -> i64 {
+    ((z >> 1) as i64) ^ -((z & 1) as i64)
+}
+
+fn read_varint(bytes: &[u8], at: &mut usize) -> u64 {
+    let (mut v, mut shift) = (0u64, 0);
+    loop {
+        let b = bytes[*at];
+        *at += 1;
+        v |= ((b & 0x7f) as u64) << shift;
+        if b < 0x80 {
+            return v;
+        }
+        shift += 7;
     }
 }
 
@@ -341,14 +523,14 @@ impl WayLabels {
 #[derive(Debug, Default)]
 pub struct NodeLabels {
     pub points: Vec<PointLabel>,
-    pub numbers: Vec<HouseNumber>,
+    pub numbers: HouseNumbers,
 }
 
 impl NodeLabels {
     /// A node with tags.
     pub fn node(&mut self, tags: &HashMap<&str, &str>, point: P) {
-        if let Some(n) = tags.get("addr:housenumber").and_then(|t| HouseNumber::new(point, t)) {
-            self.numbers.push(n);
+        if let Some(text) = tags.get("addr:housenumber").and_then(|t| number_text(t)) {
+            self.numbers.push(point, text);
         }
         let Some(name) = name(tags) else { return };
         if let Some((class, icon, min_zoom, rank)) = point_spec(tags) {
@@ -371,7 +553,7 @@ impl NodeLabels {
 #[derive(Debug, Default)]
 pub struct Labels {
     pub points: Vec<PointLabel>,
-    pub numbers: Vec<HouseNumber>,
+    pub numbers: HouseNumbers,
     pub lines: Vec<LineLabel>,
 }
 
@@ -420,25 +602,33 @@ pub fn resolve(
     nodes: NodeLabels,
     resolve: &(dyn Fn(&[i64]) -> Option<Vec<P>> + Sync),
     member: &(dyn Fn(i64) -> Option<Vec<i64>> + Sync),
-) -> Labels {
+    store: &PointStore,
+) -> std::io::Result<Labels> {
     let mut out = Labels { points: nodes.points, numbers: nodes.numbers, lines: Vec::new() };
     let point = |a: i64, b: i64| {
         let p = resolve(&[a, b])?;
         Some([(p[0][0] + p[1][0]) / 2.0, (p[0][1] + p[1][1]) / 2.0])
     };
-    // The numbers on ways (tens of millions for a country) are resolved in place – those whose nodes are missing
-    // keep no text and are taken out – and go after those on nodes.
-    let WayLabels { lines, areas, multipolygons, numbers: mut way_numbers, number_nodes } = ways;
-    way_numbers.par_iter_mut().zip(number_nodes.par_iter()).for_each(|(n, (a, b))| {
-        *n = point(*a, *b).and_then(|p| HouseNumber::new(p, n.text())).unwrap_or_default();
-    });
-    drop(number_nodes);
-    way_numbers.retain(|n| n.len > 0);
-    // The few on nodes go in front, into the list of those on ways: not the other way round, which would hold the
-    // larger list twice for a moment.
-    way_numbers.reserve_exact(out.numbers.len());
-    way_numbers.splice(0..0, std::mem::take(&mut out.numbers));
-    out.numbers = way_numbers;
+    // The numbers on ways (tens of millions for a country) go after those on nodes, into one list at its final
+    // size, a few blocks at a time; those whose nodes are missing are left out.
+    let WayLabels { lines, line_refs, areas, area_refs, multipolygons, numbers: way_numbers } = ways;
+    out.numbers.reserve_exact(way_numbers.len);
+    for blocks in way_numbers.blocks.chunks(256) {
+        let resolved: Vec<HouseNumbers> = blocks
+            .par_iter()
+            .map(|b| {
+                let mut numbers = HouseNumbers::default();
+                for (a, b, text) in way_numbers.block(b) {
+                    if let Some(p) = point(a, b) {
+                        numbers.push(p, text);
+                    }
+                }
+                numbers
+            })
+            .collect();
+        resolved.into_iter().for_each(|mut r| out.numbers.append(&mut r));
+    }
+    drop(way_numbers);
     let area_label = |(class, icon, zoom, rank): PointSpec, name: &str, rings: &[Vec<P>]| {
         let point = label_point(rings)?;
         let (min_zoom, rank) = match by_area(class, icon, ring_area(&rings[0]).abs()) {
@@ -449,7 +639,7 @@ pub fn resolve(
     };
     let area_labels: Vec<PointLabel> = areas
         .par_iter()
-        .filter_map(|(spec, name, refs)| area_label(*spec, name, &[resolve(&refs.to_vec())?]))
+        .filter_map(|(spec, name, refs)| area_label(*spec, name, &[resolve(&area_refs.to_vec(*refs))?]))
         .chain(multipolygons.par_iter().filter_map(|(spec, name, members)| {
             let outers: Vec<Vec<i64>> =
                 members.iter().filter(|(_, outer)| *outer).filter_map(|(id, _)| member(*id)).collect();
@@ -463,26 +653,37 @@ pub fn resolve(
         .collect();
     out.points.extend(area_labels);
     drop(areas);
+    drop(area_refs);
     drop(multipolygons);
     // In the order of their keys, so that the labels come out the same in every run.
-    let mut groups: BTreeMap<(LineSpec, Box<str>), Vec<Refs>> = BTreeMap::new();
+    let mut groups: BTreeMap<(LineSpec, Box<str>), Vec<Span>> = BTreeMap::new();
     for (spec, name, refs) in lines {
         groups.entry((spec, name)).or_default().push(refs);
     }
     out.lines = groups
         .into_par_iter()
-        .flat_map_iter(|(((class, rank, min_zoom), name), ways)| {
+        .map(|(((class, rank, min_zoom), name), ways)| -> std::io::Result<Vec<LineLabel>> {
             let mut out = Vec::new();
-            merge_lines_by(&ways, Refs::to_vec, |refs| {
-                if let Some(points) = resolve(&refs) {
-                    let points = Points::from_points(&points);
-                    out.push(LineLabel { class, rank, min_zoom, points, name: name.clone() });
-                }
-            });
-            out
+            let mut error = Ok(());
+            merge_lines_by(
+                &ways,
+                |s| line_refs.to_vec(*s),
+                |refs| {
+                    if let Some(points) = resolve(&refs) {
+                        match store.put(&points) {
+                            Ok(points) => out.push(LineLabel { class, rank, min_zoom, points, name: name.clone() }),
+                            Err(e) => error = Err(e),
+                        }
+                    }
+                },
+            );
+            error.map(|()| out)
         })
+        .collect::<std::io::Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
         .collect();
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -562,10 +763,41 @@ mod tests {
     }
 
     #[test]
+    fn way_numbers_by_blocks() {
+        // Two blocks, as two parts of the way pass; ids far apart and one beyond 2³².
+        let mut all = WayNumbers::default();
+        let mut part = WayNumbers::default();
+        part.push(10, 14, "1");
+        part.push(5_000_000_000, 4_999_999_990, "12a");
+        all.append(&mut part);
+        let mut part = WayNumbers::default();
+        part.push(7, 8, "7-9");
+        all.append(&mut part);
+        all.append(&mut WayNumbers::default());
+        all.shrink_to_fit();
+        let list = |w: &WayNumbers| w.iter().map(|(a, b, t)| (a, b, t.to_string())).collect::<Vec<_>>();
+        let expected = vec![(10, 14, "1".into()), (5_000_000_000, 4_999_999_990, "12a".into()), (7, 8, "7-9".into())];
+        assert_eq!((list(&all), all.len, all.blocks.len()), (expected, 3, 2));
+        // Ranks in place.
+        let ranks = [7, 8, 10, 14, 4_999_999_990, 5_000_000_000];
+        all.map_nodes(&|id| ranks.iter().position(|r| *r == id).unwrap() as i64);
+        assert_eq!(list(&all), vec![(2, 3, "1".into()), (5, 4, "12a".into()), (0, 1, "7-9".into())]);
+    }
+
+    #[test]
     fn house_number_round_trip() {
-        let n = HouseNumber::new([0.25, 0.75], " 12a ").unwrap();
-        assert_eq!(n.text(), "12a");
-        assert!((n.point()[0] - 0.25).abs() < 1e-9);
-        assert!(HouseNumber::new([0.0, 0.0], "1234567890123456").is_none());
+        assert_eq!(size_of::<HouseNumber>(), 16);
+        let mut numbers = HouseNumbers::default();
+        numbers.push([0.25, 0.75], number_text(" 12a ").unwrap());
+        let mut more = HouseNumbers::default();
+        more.push([0.5, 0.5], number_text("1234567").unwrap());
+        more.push([0.5, 0.5], number_text("12345678").unwrap());
+        more.push([0.5, 0.5], number_text("123456789012345").unwrap());
+        numbers.append(&mut more);
+        let texts: Vec<&str> = (0..numbers.len()).map(|i| numbers.text(i)).collect();
+        assert_eq!(texts, ["12a", "1234567", "12345678", "123456789012345"]);
+        assert_eq!(numbers.long(), 2);
+        assert!((numbers.list()[0].point()[0] - 0.25).abs() < 1e-9);
+        assert!(number_text("1234567890123456").is_none() && number_text("  ").is_none());
     }
 }

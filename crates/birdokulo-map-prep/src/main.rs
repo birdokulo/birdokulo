@@ -27,6 +27,10 @@ use birdokulo_map_format::{
     OPENSTREETMAP, OSM_WATER_POLYGONS, SOURCE_INFO, SOURCE_LOD2_BY, SOURCE_TERRAIN, Source, VERSION, world_to_lon_lat,
 };
 use clap::{Parser, Subcommand};
+use rayon::prelude::*;
+
+/// The store of points while a build runs, in its output directory ([`geom::PointStore`]).
+const POINTS_FILE: &str = "points.tmp";
 
 #[derive(Debug, Parser)]
 #[command(version, about = "Prepares and serves tiles for the birdokulo map engine")]
@@ -365,11 +369,14 @@ fn build(
             bail!("--overlay, --context, --water and --utilities belong to the base, not to a 3D add-on");
         }
     }
-    // Read the overlays first: a broken file fails here, not after the main stage.
+    // Read the overlays first: a broken file fails here, not after the main stage (their points in memory until the
+    // store of points is opened).
+    let overlay_points = geom::PointStore::memory();
     let mut overlay_lines = Vec::new();
     for (path, class) in &layers.overlay {
         let t = Instant::now();
-        let lines = overlay::read(path, *class).with_context(|| format!("overlay {}", path.display()))?;
+        let lines =
+            overlay::read(path, *class, &overlay_points).with_context(|| format!("overlay {}", path.display()))?;
         eprintln!("overlay {}: {} lines in {:.1?}", path.display(), lines.len(), t.elapsed());
         overlay_lines.extend(lines);
     }
@@ -382,6 +389,10 @@ fn build(
         bail!("--lod2 needs --buildings (or --buildings-bbox)");
     }
     if out.exists() {
+        // The store of points of a build that did not finish.
+        if out.join(POINTS_FILE).exists() {
+            fs::remove_file(out.join(POINTS_FILE))?;
+        }
         let earlier = out.join("meta.json").exists();
         let empty = fs::read_dir(&out)?.next().is_none();
         if !earlier && !empty {
@@ -399,6 +410,8 @@ fn build(
         }
     }
     fs::create_dir_all(&out)?;
+    let store = geom::PointStore::file(&out.join(POINTS_FILE))
+        .with_context(|| format!("creating {}", out.join(POINTS_FILE).display()))?;
     let started = Instant::now();
     // The LoD2 documents first: a broken one fails here, not after the main stage.
     let t_index = Instant::now();
@@ -427,13 +440,13 @@ fn build(
     let mut data = if base.is_some() {
         osm::Data::default()
     } else {
-        osm::read(&input, &options).with_context(|| format!("reading {}", input.display()))?
+        osm::read(&input, &options, &store).with_context(|| format!("reading {}", input.display()))?
     };
     if let Some(ids) = data.ids.take() {
         for path in &layers.context {
             let t = Instant::now();
             let options = osm::Options { context: Some((layers.context_max_zoom, &ids)), ..osm::Options::default() };
-            let mut more = osm::read(path, &options).with_context(|| format!("reading {}", path.display()))?;
+            let mut more = osm::read(path, &options, &store).with_context(|| format!("reading {}", path.display()))?;
             eprintln!(
                 "context {}: {} lines, {} areas, {} places in {:.1?}",
                 path.display(),
@@ -448,30 +461,34 @@ fn build(
             data.coast.append(&mut more.coast);
         }
     }
-    data.lines.extend(overlay_lines);
+    for mut line in overlay_lines {
+        line.points = store.put_packed(&overlay_points.packed(&line.points)?)?;
+        data.lines.push(line);
+    }
+    drop(overlay_points);
     if base.is_none() {
-        let points = |p: &geom::Points| (p.len(), p.encoded_len() + size_of::<geom::Points>());
-        let sum = |a: (usize, usize), b: (usize, usize)| (a.0 + b.0, a.1 + b.1);
-        let lines = data.lines.iter().map(|l| points(&l.points)).fold((0, 0), sum);
-        let areas = data.areas.iter().flat_map(|a| &a.rings).map(points).fold((0, 0), sum);
-        let labels = data.labels.lines.iter().map(|l| points(&l.points)).fold((0, 0), sum);
+        let points = |p: &geom::Points| p.len();
+        let lines: usize = data.lines.iter().map(|l| points(&l.points)).sum();
+        let areas: usize = data.areas.iter().flat_map(|a| &a.rings).map(points).sum();
+        let labels: usize = data.labels.lines.iter().map(|l| points(&l.points)).sum();
+        let rings: usize = data.areas.iter().map(|a| a.rings.len()).sum();
         eprintln!(
             "in memory: {} lines with {} points, {} areas with {} points, {} labels along {} points, {} house numbers \
-             (about {:.0} MB)",
+             (about {:.0} MB; the points {:.0} MB in {POINTS_FILE})",
             data.lines.len(),
-            lines.0,
+            lines,
             data.areas.len(),
-            areas.0,
+            areas,
             data.labels.lines.len(),
-            labels.0,
+            labels,
             data.labels.numbers.len(),
-            (lines.1
-                + areas.1
-                + labels.1
-                + data.lines.len() * size_of::<osm::LineFeature>()
+            (data.lines.len() * size_of::<osm::LineFeature>()
                 + data.areas.len() * size_of::<osm::AreaFeature>()
+                + rings * size_of::<geom::Points>()
+                + data.labels.lines.len() * size_of::<labels::LineLabel>()
                 + data.labels.numbers.len() * size_of::<labels::HouseNumber>()) as f64
-                / 1e6
+                / 1e6,
+            store.len() as f64 / 1e6
         );
     }
     let terrain = match terrain {
@@ -497,13 +514,19 @@ fn build(
 
     // Bounds from all line points (good enough for the client's initial view; country borders alone cover only
     // part of an extract of a state).
-    let (mut x0, mut y0, mut x1, mut y1) = (1.0f64, 1.0f64, 0.0f64, 0.0f64);
-    for p in data.lines.iter().flat_map(|l| l.points.iter()).map(geom::unpack) {
-        x0 = x0.min(p[0]);
-        y0 = y0.min(p[1]);
-        x1 = x1.max(p[0]);
-        y1 = y1.max(p[1]);
-    }
+    let (mut x0, mut y0, mut x1, mut y1) = data
+        .lines
+        .par_iter()
+        .map(|l| -> std::io::Result<[f64; 4]> {
+            Ok(store.unpack(&l.points)?.iter().fold([1.0, 1.0, 0.0, 0.0], |[x0, y0, x1, y1], p| {
+                [x0.min(p[0]), y0.min(p[1]), x1.max(p[0]), y1.max(p[1])]
+            }))
+        })
+        .try_reduce(
+            || [1.0, 1.0, 0.0, 0.0],
+            |a, b| Ok([a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]),
+        )
+        .map(|[x0, y0, x1, y1]| (x0, y0, x1, y1))?;
     if let Some(Base { bounds: [w, s, e, n], .. }) = &base {
         (x0, y0) = birdokulo_map_format::lon_lat_to_world(*w, *n);
         (x1, y1) = birdokulo_map_format::lon_lat_to_world(*e, *s);
@@ -525,14 +548,14 @@ fn build(
             shp.display(),
             t.elapsed()
         );
-        data.areas.extend(polygons.into_iter().map(|rings| osm::AreaFeature {
-            min_zoom: 0,
-            keep_small: true,
-            ..osm::AreaFeature::new(
-                birdokulo_map_format::Class::Water,
-                rings.iter().map(|r| geom::Points::from_points(r)).collect(),
-            )
-        }));
+        for rings in polygons {
+            let rings = rings.iter().map(|r| store.put(r)).collect::<std::io::Result<_>>()?;
+            data.areas.push(osm::AreaFeature {
+                min_zoom: 0,
+                keep_small: true,
+                ..osm::AreaFeature::new(birdokulo_map_format::Class::Water, rings)
+            });
+        }
     }
     // The sea, from the coastlines of all extracts (each way once), inside the bounds.
     if layers.sea && water.is_none() && !data.coast.is_empty() {
@@ -574,13 +597,13 @@ fn build(
             );
             Vec::new()
         };
-        data.areas.extend(polygons.into_iter().map(|rings| osm::AreaFeature {
-            min_zoom: 0,
-            ..osm::AreaFeature::new(
-                birdokulo_map_format::Class::Water,
-                rings.iter().map(|r| geom::Points::from_points(r)).collect(),
-            )
-        }));
+        for rings in polygons {
+            let rings = rings.iter().map(|r| store.put(r)).collect::<std::io::Result<_>>()?;
+            data.areas.push(osm::AreaFeature {
+                min_zoom: 0,
+                ..osm::AreaFeature::new(birdokulo_map_format::Class::Water, rings)
+            });
+        }
     }
 
     let mut zooms = Vec::new();
@@ -589,7 +612,7 @@ fn build(
         // Every level in as many strips (as it has columns): the levels below the highest simplify less than they
         // shrink, so halving the strips level by level made z11 and z12 the peak of the whole build.
         let strips = layers.strips.max(1);
-        let stats = tiles::build_zoom(&data, z, max_zoom, &out, terrain.as_ref(), bounds, strips)?;
+        let stats = tiles::build_zoom(&data, &store, z, max_zoom, &out, terrain.as_ref(), bounds, strips)?;
         eprintln!(
             "z{:>2}: {:>7} tiles, {:>9.1} MB in {:>6.1} s",
             z,
@@ -600,6 +623,7 @@ fn build(
         zooms.push(stats);
     }
     drop(data);
+    drop(store);
 
     // Buildings, with the memory of the other layers given back.
     let mut building_stats = buildings::Stats::default();

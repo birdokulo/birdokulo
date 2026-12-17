@@ -10,7 +10,9 @@ use anyhow::Result;
 use birdokulo_map_format::{Class, EXTENT, Icon, LINE_LABEL_BUFFER, Label, LineLabel, Tile, TileId};
 use rayon::prelude::*;
 
-use crate::geom::{P, Q, Rect, clip_line, clip_ring, push_line, push_polygon, quantize, ring_area, simplify};
+use crate::geom::{
+    P, PointStore, Q, Rect, clip_line, clip_ring, push_line, push_polygon, quantize, ring_area, simplify,
+};
 use crate::labels;
 use crate::osm::Data;
 use crate::terrain::Terrain;
@@ -197,6 +199,11 @@ fn point_piece(g: &Grid, point: P, class: Class, icon: Icon, min_zoom: u8, rank:
     Piece { x, y, class: class as u8, geom: Geom::Label(label) }
 }
 
+/// Points from the store; a file that cannot be read back (written by this build moments before) ends the build.
+fn unpack(store: &PointStore, points: &crate::geom::Points) -> Vec<P> {
+    store.unpack(points).unwrap_or_else(|e| panic!("reading back the store of points: {e}"))
+}
+
 /// Builds all tiles of one zoom level and writes them below `out`. With `terrain`, every tile gets its terrain grid
 /// (tiles inside `bounds` that hold nothing else are written for their terrain alone) and its fills and lines are
 /// cut along the grid.
@@ -206,6 +213,7 @@ fn point_piece(g: &Grid, point: P, class: Class, icon: Icon, min_zoom: u8, rank:
 #[allow(clippy::too_many_arguments)]
 pub fn build_zoom(
     data: &Data,
+    store: &PointStore,
     z: u8,
     max_zoom: u8,
     out: &Path,
@@ -229,7 +237,7 @@ pub fn build_zoom(
         if from > to {
             continue;
         }
-        let s = build_strip(data, z, max_zoom, out, terrain, bounds, (from, to))?;
+        let s = build_strip(data, store, z, max_zoom, out, terrain, bounds, (from, to))?;
         stats.tiles += s.tiles;
         stats.bytes += s.bytes;
     }
@@ -240,6 +248,7 @@ pub fn build_zoom(
 #[allow(clippy::too_many_arguments)]
 fn build_strip(
     data: &Data,
+    store: &PointStore,
     z: u8,
     max_zoom: u8,
     out: &Path,
@@ -269,7 +278,7 @@ fn build_strip(
         })
         .flat_map_iter(|f| {
             let mut out = Vec::new();
-            let all = f.points.unpack();
+            let all = unpack(store, &f.points);
             let b = Rect::bbox(&all);
             if (b.x1 - b.x0).max(b.y1 - b.y0) < min_length {
                 return out;
@@ -292,7 +301,7 @@ fn build_strip(
                 })
                 .flat_map_iter(|f| {
                     let mut out = Vec::new();
-                    let all: Vec<Vec<P>> = f.rings.iter().map(|r| r.unpack()).collect();
+                    let all: Vec<Vec<P>> = f.rings.iter().map(|r| unpack(store, r)).collect();
                     if !f.keep_small && ring_area(&all[0]).abs() < min_area {
                         return out;
                     }
@@ -351,7 +360,7 @@ fn build_strip(
                     // A name needs room: lines shorter than about 40 pixels at this level are left out (but at the
                     // highest level, which is overzoomed).
                     let min_length = if z == max_zoom { 0.0 } else { 40.0 / pixels_per_world };
-                    let points = simplify(&l.points.unpack(), tolerance);
+                    let points = simplify(&unpack(store, &l.points), tolerance);
                     if points.len() >= 2 {
                         split_line_label(&g, l, &points, min_length, &mut out);
                     }
@@ -366,6 +375,7 @@ fn build_strip(
     let mut numbers: Vec<(u32, u32, u32)> = if label_in(labels::HOUSE_NUMBER_ZOOM, z, max_zoom) {
         data.labels
             .numbers
+            .list()
             .par_iter()
             .enumerate()
             .map(|(i, n)| {
@@ -425,7 +435,7 @@ fn build_strip(
             let on_terrain = grid.as_ref().map(|t| (t, tolerance));
             let mut labels: Vec<Label> = Vec::new();
             for (_, _, i) in numbers {
-                let n = &data.labels.numbers[*i as usize];
+                let n = &data.labels.numbers.list()[*i as usize];
                 let q = g.local(x, y, &[n.point()])[0];
                 labels.push(Label {
                     x: q[0],
@@ -434,7 +444,7 @@ fn build_strip(
                     population: 0,
                     icon: Icon::None,
                     min_zoom: labels::HOUSE_NUMBER_ZOOM,
-                    name: n.text().into(),
+                    name: data.labels.numbers.text(*i as usize).into(),
                 });
             }
             for p in group.iter() {

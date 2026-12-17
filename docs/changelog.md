@@ -38,6 +38,18 @@ Map engine:
 - **Host labels and the marker fade** in and out as the map's labels do (`set_label_fade`, the same duration and
   step); the first frame and jumps show them at once, so snapshots are unchanged. The C ABI stays 1.5.
 
+Map preparation:
+
+- **The base of Germany in under 3 GB on Linux:** `birdokulo-map-prep build` keeps the points of lines, areas and
+  label lines in a temporary file in `--out` (`points.tmp`, 1.0 GB for Germany, removed at the end; a leftover one is
+  removed by the next build) and reads them back by position, so only a 24-byte header per feature stays in memory.
+  The node lists of member ways, joined lines and named lines and areas share buffers instead of one allocation per
+  way; house numbers on ways are delta-coded in blocks, and a house number takes 16 bytes instead of 24; the batches
+  of node ids reuse one buffer. Germany with buildings (`--buildings --building-bands 16 --water`): peak RSS 2.8 GB on
+  Linux; on macOS peak footprint 4.2 GB (0.2.6: 5.3 GB), with the nine neighbours' context 4.9 GB (0.2.6: 5.6 GB) –
+  [map: memory of the preparation, 0.3.0](map.md#memory-of-the-preparation-030-2026-12-16).
+- The tiles are unchanged: byte for byte those of 0.2.6, with and without the neighbours' context.
+
 ## [0.2.6] – 2026-12-16
 
 The base map of Germany in under 6 GB, host layers hidden by hills, labels that fade, the map's state without

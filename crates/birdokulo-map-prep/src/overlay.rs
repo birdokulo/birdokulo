@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use birdokulo_map_format::{ADDED_LINE_CLASSES, lon_lat_to_world};
 use serde_json::Value;
 
-use crate::geom::P;
+use crate::geom::{P, PointStore};
 use crate::osm::LineFeature;
 
 /// `<file>:<class>` with a class of [`ADDED_LINE_CLASSES`] by its style name.
@@ -23,22 +23,18 @@ pub fn parse_arg(s: &str) -> Result<(PathBuf, u8), String> {
     Ok((PathBuf::from(file), class.0))
 }
 
-/// The lines of a GeoJSON file (a FeatureCollection, a Feature or a bare geometry) in class `class`.
-pub fn read(path: &Path, class: u8) -> Result<Vec<LineFeature>> {
+/// The lines of a GeoJSON file (a FeatureCollection, a Feature or a bare geometry) in class `class`, their points in
+/// `store`.
+pub fn read(path: &Path, class: u8, store: &PointStore) -> Result<Vec<LineFeature>> {
     let text = std::fs::read_to_string(path).with_context(|| path.display().to_string())?;
     let value: Value = serde_json::from_str(&text)?;
     let min_zoom = birdokulo_map_format::line_min_zoom(class).unwrap_or(14);
     let mut lines = Vec::new();
     collect(&value, &mut lines, 0)?;
-    Ok(lines
+    lines
         .into_iter()
-        .map(|points| LineFeature {
-            class,
-            min_zoom,
-            max_zoom: u8::MAX,
-            points: crate::geom::Points::from_points(&points),
-        })
-        .collect())
+        .map(|points| Ok(LineFeature { class, min_zoom, max_zoom: u8::MAX, points: store.put(&points)? }))
+        .collect()
 }
 
 fn collect(v: &Value, out: &mut Vec<Vec<P>>, depth: usize) -> Result<()> {
@@ -128,12 +124,13 @@ mod tests {
         .unwrap();
         let (path, class) = parse_arg(&format!("{}:parcel", file.display())).unwrap();
         assert_eq!(class, birdokulo_map_format::PARCEL);
-        let lines = read(&path, class).unwrap();
+        let store = PointStore::memory();
+        let lines = read(&path, class, &store).unwrap();
         assert_eq!(lines.iter().map(|l| l.points.len()).collect::<Vec<_>>(), vec![4, 2, 3]);
         assert!(lines.iter().all(|l| l.min_zoom == 14 && l.class == class));
         assert!(parse_arg("x.geojson:road").is_err());
         std::fs::write(&file, r#"{"type": "LineString", "coordinates": [[200, 0], [0, 0]]}"#).unwrap();
-        assert!(read(&file, class).is_err());
+        assert!(read(&file, class, &store).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
