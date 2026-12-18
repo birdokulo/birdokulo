@@ -16,7 +16,7 @@ where no interface breaks: a new option and its default, a default that changes 
 [stability](stability.md#rules-before-10)), behaviour that differs, data to rebuild. `Nothing changes for hosts.`
 where nothing does. `scripts/release-version.py` refuses a release whose section lacks it.
 
-## [Unreleased]
+## [0.3.1] – 2026-12-18
 
 Pins in 2D drawn again over buildings, a signal that the camera stands still, stations without the other points of
 interest, a WASM module half the size, raster images in one's own themes, every German place answer with its state,
