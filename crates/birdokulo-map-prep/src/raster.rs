@@ -7,7 +7,8 @@
 //! - `/static?lon=&lat=&zoom=&w=&h=&ratio=&theme=` – one image of a view (logical pixels, at most 2048 × 2048
 //!   physical, ratio 1–4).
 //!
-//! Both take `theme=` (a built-in theme; default the engine's). One thread draws, offscreen as
+//! Both take `theme=`: a built-in theme (default the engine's) or a theme of one's own given with `--style` at start
+//! ([`Themes`], checked as the engine's `add_style` checks a style). One thread draws, offscreen as
 //! `examples/snapshot.rs` does, on the GPU's adapter or – where there is none – on wgpu's fallback adapter (a
 //! software rasteriser such as lavapipe or llvmpipe on Linux, WARP on Windows).
 //!
@@ -19,6 +20,7 @@
 //! in memory up to a budget, keyed by the set's tag.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -27,7 +29,7 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use birdokulo_map::format::{TileId, world_to_lon_lat};
 use birdokulo_map::offscreen::{FORMAT, Offscreen};
-use birdokulo_map::{Map, Theme, wgpu};
+use birdokulo_map::{Library, Map, Theme, wgpu};
 
 use crate::serve::{Loaded, Request, Response, Server};
 
@@ -37,6 +39,84 @@ const MARGIN: u32 = 64;
 const MAX_SIDE: u32 = 2048;
 /// Tiles per side of a metatile (at most).
 const META: u32 = 2;
+
+/// The longest name of a theme in a URL.
+const MAX_NAME: usize = 64;
+
+/// `serve --style` values: `<file.json>` (served under the style's `id`) or `<name>=<file.json>`. A value is read as
+/// `<name>=` only where the part before the first `=` is a valid name (so a path with `=` in it still works).
+pub fn parse_style(s: &str) -> Result<(Option<String>, PathBuf), String> {
+    if let Some((name, path)) = s.split_once('=')
+        && valid_name(name)
+        && !path.is_empty()
+    {
+        return Ok((Some(name.to_string()), PathBuf::from(path)));
+    }
+    Ok((None, PathBuf::from(s)))
+}
+
+/// A theme's name in a URL (`theme=<name>`): 1–64 ASCII letters, digits, `-` and `_` – nothing to escape.
+fn valid_name(name: &str) -> bool {
+    (1..=MAX_NAME).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The themes raster images can be drawn with: the built-in ones and the styles of one's own given at start, each
+/// under its name in URLs.
+#[derive(Debug, Default)]
+pub struct Themes {
+    /// Styles of one's own by name: the name in URLs and the theme (its `id` may differ with `<name>=`).
+    own: Vec<(String, Theme)>,
+}
+
+impl Themes {
+    /// Reads and checks styles of one's own, in order: each through the engine's style library – the check of
+    /// `Map::add_style`, so a style needs an `id` that is no built-in theme's, and its `extends` may name a built-in
+    /// theme or a style given before it. Names and ids must be unique.
+    pub fn load(styles: &[(Option<String>, PathBuf)]) -> Result<Themes> {
+        let mut library = Library::default();
+        let mut own: Vec<(String, Theme)> = Vec::new();
+        for (name, path) in styles {
+            let json = read_style(path)?;
+            let theme = library.add(&json).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+            if own.iter().any(|(_, t)| t.id() == theme.id()) {
+                anyhow::bail!("{}: a style with the id \"{}\" was given before", path.display(), theme.id());
+            }
+            let name = name.clone().unwrap_or_else(|| theme.id().to_owned());
+            if !valid_name(&name) {
+                anyhow::bail!(
+                    "{}: \"{name}\" cannot be a theme's name in URLs (1–{MAX_NAME} letters, digits, - or _): give one \
+                     with <name>={}",
+                    path.display(),
+                    path.display()
+                );
+            }
+            if Theme::builtin_json(&name).is_some() || own.iter().any(|(n, _)| *n == name) {
+                anyhow::bail!("{}: the name \"{name}\" is taken", path.display());
+            }
+            own.push((name, theme));
+        }
+        Ok(Themes { own })
+    }
+
+    /// A theme by its name in URLs: a built-in one or one of one's own.
+    pub fn get(&self, name: &str) -> Option<Theme> {
+        Theme::builtin(name).or_else(|| self.own.iter().find(|(n, _)| n == name).map(|(_, t)| t.clone()))
+    }
+
+    /// Every name, the built-in ones first.
+    pub fn names(&self) -> Vec<&str> {
+        Theme::builtin_ids().map(|n| -> &str { n }).chain(self.own.iter().map(|(n, _)| n.as_str())).collect()
+    }
+}
+
+fn read_style(path: &Path) -> Result<String> {
+    let len = std::fs::metadata(path).with_context(|| path.display().to_string())?.len();
+    // The engine refuses longer styles anyway; this keeps a wrong path (an archive, say) from being read whole.
+    if len > birdokulo_map::theme::MAX_LEN as u64 {
+        anyhow::bail!("{}: longer than {} KiB – no style", path.display(), birdokulo_map::theme::MAX_LEN / 1024);
+    }
+    std::fs::read_to_string(path).with_context(|| path.display().to_string())
+}
 
 /// A part of the drawn image (physical pixels: left, top, width, height).
 type Crop = (u32, u32, u32, u32);
@@ -56,11 +136,14 @@ struct View {
     want: usize,
 }
 
+/// The image asked for and the milliseconds it took, or what went wrong.
+type Reply = Result<(Arc<Vec<u8>>, f64), String>;
+
 struct Job {
     loaded: Arc<Loaded>,
     view: View,
     keys: Vec<String>,
-    reply: Sender<Result<(Arc<Vec<u8>>, f64), String>>,
+    reply: Sender<Reply>,
 }
 
 /// Images kept, by key, with the order of use; dropped oldest first beyond the budget.
@@ -103,6 +186,7 @@ pub struct Raster {
     cache: Arc<Mutex<Cache>>,
     /// The largest texture side the device allows, in physical pixels: bounds a metatile.
     max_texture: u32,
+    themes: Arc<Themes>,
 }
 
 /// A device on the GPU's adapter, else (or with `software`) on wgpu's fallback adapter.
@@ -139,10 +223,13 @@ fn lock(cache: &Mutex<Cache>) -> std::sync::MutexGuard<'_, Cache> {
 }
 
 impl Raster {
-    /// Starts the drawing thread; fails when no adapter can draw.
-    pub fn start(budget: usize, software: bool) -> Result<Raster> {
+    /// Starts the drawing thread with the themes `themes`; fails when no adapter can draw.
+    pub fn start(budget: usize, software: bool, themes: Themes) -> Result<Raster> {
         let (device, queue, adapter) = device(software)?;
         eprintln!("raster images: drawn on {adapter}");
+        eprintln!("raster images: themes {}", themes.names().join(", "));
+        let themes = Arc::new(themes);
+        let drawing = themes.clone();
         let max_texture = device.limits().max_texture_dimension_2d;
         let cache = Arc::new(Mutex::new(Cache::default()));
         let shared = cache.clone();
@@ -158,23 +245,24 @@ impl Raster {
                     continue;
                 }
                 let started = Instant::now();
-                let result = draw(&device, &queue, &mut maps, &mut target, &job.loaded, &job.view).map(|pngs| {
-                    let ms = started.elapsed().as_secs_f64() * 1000.0;
-                    let mut cache = lock(&shared);
-                    let mut wanted = None;
-                    for (i, (key, png)) in job.keys.into_iter().zip(pngs).enumerate() {
-                        let png = Arc::new(png);
-                        if i == job.view.want {
-                            wanted = Some(png.clone());
+                let result =
+                    draw(&device, &queue, &mut maps, &mut target, &drawing, &job.loaded, &job.view).map(|pngs| {
+                        let ms = started.elapsed().as_secs_f64() * 1000.0;
+                        let mut cache = lock(&shared);
+                        let mut wanted = None;
+                        for (i, (key, png)) in job.keys.into_iter().zip(pngs).enumerate() {
+                            let png = Arc::new(png);
+                            if i == job.view.want {
+                                wanted = Some(png.clone());
+                            }
+                            cache.put(key, png, budget);
                         }
-                        cache.put(key, png, budget);
-                    }
-                    (wanted.expect("one image per key"), ms)
-                });
+                        (wanted.expect("one image per key"), ms)
+                    });
                 let _ = job.reply.send(result);
             }
         })?;
-        Ok(Raster { jobs: Mutex::new(tx), cache, max_texture })
+        Ok(Raster { jobs: Mutex::new(tx), cache, max_texture, themes })
     }
 
     /// Draws a view of `loaded` (or takes the image asked for from the cache): PNG bytes and milliseconds (0 from the
@@ -200,9 +288,9 @@ impl Raster {
         let query: HashMap<&str, &str> = req.query.split('&').filter_map(|p| p.split_once('=')).collect();
         let theme = query.get("theme").map(|t| t.to_string());
         if let Some(t) = &theme
-            && Theme::builtin(t).is_none()
+            && self.themes.get(t).is_none()
         {
-            return Response::text("400 Bad Request", "theme: cigno, korvo or amtlich");
+            return Response::text("400 Bad Request", &format!("theme: one of {}", self.themes.names().join(", ")));
         }
         let view = if path == "static" { static_view(&query) } else { tile_view(path, self.max_texture) };
         let Some(mut view) = view else {
@@ -305,6 +393,7 @@ fn draw(
     queue: &wgpu::Queue,
     maps: &mut HashMap<(String, u32), Map>,
     target: &mut Option<Offscreen>,
+    themes: &Themes,
     loaded: &Loaded,
     view: &View,
 ) -> Result<Vec<Vec<u8>>, String> {
@@ -324,9 +413,10 @@ fn draw(
     }
     let map = maps.get_mut(&key).expect("inserted");
     map.resize(pw, ph, f64::from(view.ratio));
-    let theme = view.theme.as_deref().unwrap_or("cigno");
-    if map.theme().id() != theme {
-        map.set_theme(Theme::builtin(theme).ok_or("unknown theme")?);
+    // Names and ids are unique (`Themes::load`): the same id is the same theme.
+    let theme = themes.get(view.theme.as_deref().unwrap_or("cigno")).ok_or("unknown theme")?;
+    if map.theme().id() != theme.id() {
+        map.set_theme(theme);
     }
     map.set_view(view.lon, view.lat, view.zoom);
     loop {
@@ -384,6 +474,7 @@ fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::serve::{Request, Server};
 
     #[test]
     fn views() {
@@ -461,7 +552,10 @@ mod tests {
         let max = device.limits().max_texture_dimension_2d;
         // A fresh map and target for every image: nothing carried over from an earlier draw.
         let draw_view = |v: &View| {
-            draw(&device, &queue, &mut HashMap::new(), &mut None, &loaded, v).unwrap().into_iter().map(|p| decode(&p))
+            draw(&device, &queue, &mut HashMap::new(), &mut None, &Themes::default(), &loaded, v)
+                .unwrap()
+                .into_iter()
+                .map(|p| decode(&p))
         };
         let path = |x: u32| format!("raster/16/{x}/21617.png");
         let tile = |x: u32| {
@@ -500,6 +594,112 @@ mod tests {
         eprintln!("pixels that differ across a metatile edge (64 px strip): {:.2} %", share * 100.0);
         // Roads and areas meet; only labels may differ.
         assert!(share < 0.25, "{share}");
+    }
+
+    /// A style file in a fresh directory of its own.
+    fn style_file(dir: &Path, name: &str, json: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, json).unwrap();
+        path
+    }
+
+    const ACME: &str = r##"{"birdokulo_style": 1, "id": "acme", "extends": "cigno", "background": "#ff00ff",
+        "classes": {"water": {"color": "#ff00ff"}}}"##;
+
+    #[test]
+    fn style_arguments() {
+        assert_eq!(parse_style("acme=a/b.json"), Ok((Some("acme".into()), PathBuf::from("a/b.json"))));
+        assert_eq!(parse_style("a/b.json"), Ok((None, PathBuf::from("a/b.json"))));
+        // Not a name before the `=`: all of it is the path.
+        assert_eq!(parse_style("a/x=b.json"), Ok((None, PathBuf::from("a/x=b.json"))));
+        assert_eq!(parse_style("acme="), Ok((None, PathBuf::from("acme="))));
+        assert!(valid_name("Acme_2-dark") && !valid_name("") && !valid_name("a b") && !valid_name("ä"));
+        assert!(!valid_name(&"a".repeat(MAX_NAME + 1)));
+    }
+
+    #[test]
+    fn own_themes() {
+        let dir = std::env::temp_dir().join(format!("birdokulo-raster-styles-{}", std::process::id()));
+        let acme = style_file(&dir, "acme.json", ACME);
+        // Extends the style given before it.
+        let night = style_file(&dir, "night.json", r#"{"birdokulo_style": 1, "id": "acme-night", "extends": "acme"}"#);
+        let themes = Themes::load(&[(None, acme.clone()), (Some("dark".into()), night.clone())]).unwrap();
+        assert_eq!(themes.names(), ["cigno", "korvo", "amtlich", "acme", "dark"]);
+        assert_eq!(themes.get("acme").map(|t| t.id().to_owned()), Some("acme".into()));
+        assert_eq!(themes.get("dark").map(|t| t.id().to_owned()), Some("acme-night".into()));
+        assert_eq!(themes.get("korvo").map(|t| t.id().to_owned()), Some("korvo".into()));
+        assert!(themes.get("acme-night").is_none() && themes.get("nope").is_none());
+        let fails = |styles: &[(Option<String>, PathBuf)]| Themes::load(styles).unwrap_err().to_string();
+        // Order matters: `extends` names only styles given before.
+        assert!(fails(&[(None, night.clone()), (None, acme.clone())]).contains("extends"));
+        // The engine's check: an id is needed, and no built-in one; unknown keys are refused with their path.
+        let no_id = style_file(&dir, "no-id.json", r#"{"birdokulo_style": 1, "extends": "cigno"}"#);
+        assert!(fails(&[(Some("x".into()), no_id)]).contains("id"));
+        let builtin = style_file(&dir, "cigno.json", r#"{"birdokulo_style": 1, "id": "cigno", "extends": "korvo"}"#);
+        assert!(fails(&[(None, builtin)]).contains("built-in"));
+        let typo =
+            style_file(&dir, "typo.json", r#"{"birdokulo_style": 1, "id": "t", "extends": "cigno", "colour": 1}"#);
+        assert!(fails(&[(None, typo)]).contains("colour"));
+        let broken = style_file(&dir, "broken.json", "{");
+        assert!(fails(&[(None, broken)]).contains("JSON"));
+        // Names and ids unique, names usable in URLs, files there.
+        assert!(fails(&[(None, acme.clone()), (Some("other".into()), acme.clone())]).contains("id \"acme\""));
+        assert!(fails(&[(None, acme.clone()), (Some("acme".into()), night.clone())]).contains("taken"));
+        assert!(fails(&[(Some("korvo".into()), acme.clone())]).contains("taken"));
+        let spaced = style_file(&dir, "spaced.json", r#"{"birdokulo_style": 1, "id": "a b", "extends": "cigno"}"#);
+        assert!(fails(&[(None, spaced.clone())]).contains("<name>="));
+        assert!(Themes::load(&[(Some("ab".into()), spaced)]).is_ok());
+        assert!(fails(&[(None, dir.join("missing.json"))]).contains("missing.json"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `serve --raster --style`, end to end: the synthetic town's tile drawn on a real adapter through the server's
+    /// answer, with a style of one's own (background and water magenta) and with cigno – the pictures differ, the own
+    /// one shows its colour, an unknown theme is refused. Like `neighbours_share_their_edge` it needs
+    /// `BIRDOKULO_RASTER_TILES` and an adapter (CI: lavapipe), else it is skipped.
+    #[test]
+    fn draws_with_an_own_style() {
+        let Ok(dir) = std::env::var("BIRDOKULO_RASTER_TILES") else {
+            eprintln!("skipped: BIRDOKULO_RASTER_TILES not set (a tile set of scripts/render-fixtures.sh)");
+            return;
+        };
+        let styles = std::env::temp_dir().join(format!("birdokulo-raster-own-{}", std::process::id()));
+        let acme = style_file(&styles, "acme.json", ACME);
+        let themes = Themes::load(&[(Some("brand".into()), acme)]).unwrap();
+        let mut server = Server::new(vec![(None, PathBuf::from(&dir))], 60).unwrap();
+        server.raster = match Raster::start(16 << 20, false, themes) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                eprintln!("skipped: {e}");
+                return;
+            }
+        };
+        let get = |query: &str| {
+            let req = Request {
+                method: "GET".into(),
+                path: "raster/15/17576/10808.png".into(),
+                query: query.into(),
+                ..Request::default()
+            };
+            crate::serve::respond(&server, &req).unwrap()
+        };
+        let magenta = |png: &[u8]| {
+            let (_, rgba) = decode(png);
+            let n = rgba.chunks(4).filter(|p| p[0] > 230 && p[1] < 40 && p[2] > 230).count();
+            n as f64 / (rgba.len() / 4) as f64
+        };
+        let (own, cigno) = (get("theme=brand"), get("theme=cigno"));
+        assert_eq!((own.status, cigno.status), ("200 OK", "200 OK"));
+        assert_ne!(own.body, cigno.body);
+        let share = magenta(&own.body);
+        eprintln!("magenta in the own style's tile: {:.1} %", share * 100.0);
+        assert!(share > 0.01 && magenta(&cigno.body) == 0.0, "{share}");
+        // Its id is no name of it here; unknown names are refused with the list.
+        let r = get("theme=acme");
+        assert_eq!(r.status, "400 Bad Request");
+        assert!(String::from_utf8_lossy(&r.body).contains("brand"));
+        std::fs::remove_dir_all(&styles).unwrap();
     }
 
     #[test]

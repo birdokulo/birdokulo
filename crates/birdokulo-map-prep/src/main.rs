@@ -172,6 +172,12 @@ enum Command {
         #[cfg(feature = "raster")]
         #[arg(long)]
         raster: bool,
+        /// A theme of one's own for raster images (a style JSON as for the engine's `add_style`): `<file.json>`,
+        /// served as `theme=<its id>`, or `<name>=<file.json>`, served as `theme=<name>` (repeatable; `extends` may
+        /// name a built-in theme or a style given before). Checked at start; read once – restart to change one.
+        #[cfg(feature = "raster")]
+        #[arg(long = "style", value_name = "[NAME=]FILE", value_parser = raster::parse_style, requires = "raster")]
+        styles: Vec<(Option<String>, PathBuf)>,
         /// Megabytes of raster images kept in memory.
         #[cfg(feature = "raster")]
         #[arg(long, default_value_t = 256)]
@@ -257,12 +263,16 @@ fn main() -> Result<()> {
             raster_cache_mb,
             #[cfg(feature = "raster")]
             raster_software,
+            #[cfg(feature = "raster")]
+            styles,
         } => {
             #[allow(unused_mut)]
             let mut server = serve::Server::new(dir.into_iter().chain(archive).collect(), max_age)?;
             #[cfg(feature = "raster")]
             if raster {
-                server.raster = Some(raster::Raster::start(raster_cache_mb << 20, raster_software)?);
+                // The styles first: a wrong one stops the server before it looks for an adapter.
+                let themes = raster::Themes::load(&styles)?;
+                server.raster = Some(raster::Raster::start(raster_cache_mb << 20, raster_software, themes)?);
             }
             serve::run(server, &host, port)
         }
