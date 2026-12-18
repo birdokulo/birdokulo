@@ -47,8 +47,56 @@ interface's keys – may change in any release.
   `.js` file (names starting with `__wbg`, `__wbindgen`) are not. The module and its `.js` file belong together –
   use both from the same release.
 - **SDKs:** follow birdokulo's version; a breaking change in them only in a minor release, as above.
+- **New visible behaviour of the map engine comes as an option first** (decided by the maintainer, 2026-12-18): until
+  1.0, a change a host or its users would see in the map – how it draws, places or fades labels, handles gestures,
+  moves the camera, lays out what a host added – is introduced as an option that is **off by default**, in any
+  release; it becomes the default only in a **later minor release**, announced in "For hosts" of the release that
+  adds the option and of the one that turns it on. A host that wants it early turns it on; one that does nothing sees
+  no change within a minor release. Fixes of what was plainly wrong (a crash, a label drawn in the wrong place) are no
+  new behaviour and come at once; they are named in "For hosts" all the same.
+- **"For hosts" in every release:** each release's notes have a section "For hosts" – what an app embedding the map
+  or a server operator sees change, even where no interface breaks: new options and their defaults, defaults that
+  change, behaviour that differs, formats a host must rebuild data for, what to do. "Nothing changes for hosts." where
+  nothing does ([changelog](changelog.md), how sections are written).
 
 From 1.0 on: [semantic versioning](https://semver.org/) for everything listed above.
+
+## How long the file formats stay valid
+
+**(proposal, OPEN: maintainer)** – not yet decided; until it is, only the rules above hold.
+
+The formats of 0.3 are **tile format 8** (`.bmt`, `.bmap`; since 0.2.0) and **index layout 3** (`.birdokulo`; since
+0.2.1). For them and their successors before 1.0:
+
+- **Not before 2027-04-01:** tile format 8 and index layout 3 do not change before 2027-04-01 – at the earliest in the
+  first minor release after that date.
+- **Only in a minor release, announced one minor release ahead:** a new tile format or index layout comes only in a
+  minor release (0.x.0), and "For hosts" of the minor release before it says that it will come and what it changes.
+  So a host always has at least one minor release's time between the notice and the change.
+- **Old tile formats stay servable:** `birdokulo-map-prep serve` serves every earlier tile format under
+  `/v<format>/` (it reads only `version` from `meta.json`, [map](map.md#serving-several-formats)) – kept until 1.0
+  at least. An operator keeps serving the previous format for **at least 6 months** after the release that changed
+  it, for apps in stores that still ship the older engine; the project's own monthly tile sets (`map-YYYY-MM`) are
+  built in the previous format too for those 6 months, with the last release that writes it.
+- **Index files are rebuilt, not converted:** a server reads only its own layout (rule above), so a new layout means
+  building the index again with the new release – the same commands, [building the data](build-data.md). The
+  metadata beside each index (`<index>.meta.json`, 0.3.1) names the program and options that built it.
+- **From 1.0:** a format change is a major release.
+
+## The way to 1.0
+
+**(rough plan, OPEN: maintainer)** – derived from the [spec](spec.md) (§ 1 order of work, § 11 open points) and the
+open points of the [changelog](changelog.md); no dates.
+
+1. **Interfaces settled:** the HTTP API `/api/v1`, the command line, the C ABI and WASM exports, the SDKs, the tile
+   format and the index layout reviewed once more and frozen – what 1.0 keeps under semantic versioning.
+2. **Data the project publishes:** the licence question for index files decided (spec § 11, legal review OPEN), the
+   workflows *Data* and *Map data* run and published regularly, their time and memory on hosted runners known.
+3. **Platforms tested where they run:** Windows (reads at positions, renaming over an open file, the SwapChainPanel
+   host), Android hosts, real devices with 4 and 8 GB – each OPEN today.
+4. **Germany complete:** the open states' house coordinates read and fetched, the paid or account-bound ones
+   (Bayern, Brandenburg, Schleswig-Holstein) documented end to end; the quality targets of spec § 9 met.
+5. **Then 1.0**, with semantic versioning for everything under "What is public".
 
 ## Verifying release files
 
@@ -72,8 +120,11 @@ Since 0.2.1 (written in `release.yml`; the GitHub API lists an attestation for t
 - **Data:** index files by hand (workflow *Data*, started by a maintainer), as a draft release that a maintainer
   publishes ([getting the data](data.md)) – **not run for now**: no index files are published until it is settled
   which sources a release may pass on (OPEN; decided 2026-12-13).
-- **Map tiles:** the 2D base map of Germany by hand (workflow *Map data*, started by a maintainer), as a draft
-  release `map-YYYY-MM` that a maintainer publishes ([map](map.md#ready-made-tile-sets)) – **not run for now**: the
-  project publishes no tile sets until the licence question is settled (decided 2026-12-13).
+- **Map tiles:** the 2D base map of Germany and its 3D add-on every month (workflow *Map data*, on the 4th, since
+  0.3.1; also by hand), as a **draft** release `map-YYYY-MM` that a maintainer reads and publishes
+  ([map](map.md#ready-made-tile-sets)). The tiles hold OpenStreetMap data (and the BKG's terrain in the add-on): a
+  published set is under the ODbL 1.0 ([building the data](build-data.md#published-tile-sets)). First run: OPEN.
+- **Test data:** a small set of Berlin (2D base map and index), `testdata-berlin-YYYY-MM`, for tests only – a fixed
+  snapshot, not updated on a schedule ([building the data](build-data.md#test-data-berlin)).
 - **Security fixes:** at once, as a patch release. Before 1.0 only the latest release gets them
   ([security policy](https://github.com/birdokulo/.github/blob/main/SECURITY.md)).

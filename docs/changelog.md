@@ -7,6 +7,44 @@ nav_order: 10
 
 What changed from release to release – newest first. A release (`.github/workflows/release.yml`) takes its notes from
 its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the code has (`scripts/release-version.py`).
+Changes collect under `## [Unreleased]` until the release renames it.
+
+How a section is written: a sentence or two on what the release brings, then the changes by part (`Map engine:`,
+`Geocoder:`, `Map preparation:`, `Release:` …), breaking changes marked **Breaking** with what to do. Since 0.3.1
+every section has a part **`For hosts:`** – what an app that embeds the map, or a server's operator, sees change even
+where no interface breaks: a new option and its default, a default that changes (announced a minor release ahead,
+[stability](stability.md#rules-before-10)), behaviour that differs, data to rebuild. `Nothing changes for hosts.`
+where nothing does. `scripts/release-version.py` refuses a release whose section lacks it.
+
+## [Unreleased]
+
+For hosts:
+
+- **`meta.json` of a tile set** names the program and options it was built with: `"generator"` (`name`,
+  `version`), `"built"` (UTC) and `"args"` (the effective options, file names without directories). Hosts that read
+  `meta.json` need do nothing; the fields are for operators.
+- **Beside each index file** `birdokulo index` writes `<index>.meta.json` (program, layout, options, the sources'
+  dates, sizes, and what `birdokulo build` recorded in `<intermediate>.meta.json`). Move it with the index when you
+  swap files; the server does not read it.
+
+Data:
+
+- **Map tiles every month:** the workflow *Map data* runs on the 4th of each month into a draft release
+  `map-YYYY-MM` that a maintainer publishes; a run finding the month's release stops before building. The notes and
+  [building the data](build-data.md#published-tile-sets) state that published tile sets are under the ODbL 1.0.
+- **Build metadata** (above) in both preparation programs; the workflow *Data* attaches each index file's
+  `.meta.json`.
+- **Building the data** has a fixed, reproducible guide for the index (pinned release, exact commands, sources and
+  their checksums, expected outputs), what a build records, the label language of Germany (local names such as
+  "Cottbus - Chóśebuz" without `--lang`, German with `--lang de`), and the Berlin test data with
+  `scripts/build-testdata.sh` (a box cut with osmium, the 2D base and one index, ODbL notice, `SHA256SUMS`).
+
+Release:
+
+- **"For hosts"** in every release's notes, checked by `scripts/release-version.py`; until 1.0 new visible behaviour
+  of the map engine comes as an option first and becomes the default in a later minor release
+  ([stability](stability.md#rules-before-10)). A proposal for how long tile format 8 and index layout 3 stay valid,
+  and a rough plan to 1.0 ([stability](stability.md#how-long-the-file-formats-stay-valid); both OPEN: maintainer).
 
 ## [0.3.0] – 2026-12-17
 

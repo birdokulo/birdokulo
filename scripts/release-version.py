@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # One version everywhere: the workspace's crates (and the versions they name each other with), the Flutter package,
 # the TypeScript SDK. CI runs it on every push; a release runs it with its tag, which must name that version and have
-# its section in docs/changelog.md – the section's text is written to --notes=<file> as the release's notes.
+# its section in docs/changelog.md, with a part "For hosts:" (since 0.3.1; docs/stability.md) – the section's text is
+# written to --notes=<file> as the release's notes.
 #   scripts/release-version.py [--tag=v<version>] [--notes=<file>]
 # Prints the version. Exit status 1 with what differs. Modelled on omaflake's script of the same name.
 import json
@@ -52,6 +53,9 @@ def main():
         notes = changelog_section(version)
         if not notes:
             problems.append(f"docs/changelog.md has no section [{version}] (or it is empty)")
+        elif not re.search(r"^(\*\*)?For hosts:", notes, re.M):
+            problems.append(f"docs/changelog.md: section [{version}] has no part \"For hosts:\" (\"Nothing changes for "
+                            "hosts.\" where nothing does)")
         elif (out := option("notes")) is not None:
             Path(out).write_text(notes + "\n", encoding="utf-8")
 

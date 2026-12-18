@@ -25,3 +25,7 @@ scripts/check-age.py                                                  # after ch
   days old – `scripts/check-age.py` for Cargo, `minimumReleaseAge` in `web/pnpm-workspace.yaml` for pnpm; a fix for
   a security advisory may be younger.
 - **The TUI** can be used with the keyboard alone and with the mouse: a click does what the key does.
+- **Changelog:** a change others notice gets a line under `## [Unreleased]` in `docs/changelog.md`; what an app
+  embedding the map or a server's operator sees change goes under **For hosts:** – a release without that part is
+  refused. New visible behaviour of the map engine comes as an option, off by default, first
+  ([stability](docs/stability.md#rules-before-10)).
