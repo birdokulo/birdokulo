@@ -117,7 +117,8 @@ pub struct Hit {
     /// The municipality's official key (in Germany the *Amtlicher Gemeindeschlüssel*, 8 digits), where the found
     /// addresses share one.
     pub municipality_key: Option<String>,
-    /// The state, as an ISO 3166-2 code (`DE-BE`), from the municipality key (spec § 6).
+    /// The state, as an ISO 3166-2 code (`DE-BE`), from the municipality key (spec § 6); for a place of several
+    /// municipalities, from the key with the most addresses.
     pub state: Option<String>,
     /// The country, as an ISO 3166-1 code (`DE`), from the municipality key.
     pub country: Option<String>,
@@ -1285,8 +1286,9 @@ const STRAY: usize = 100;
 struct PlaceSum {
     place: String,
     district: String,
-    /// The municipality key its addresses share, or empty.
-    area: String,
+    /// The municipality keys of its addresses, the unknown (empty) left out, each with its place's size: one key is
+    /// the place's; of several, the one with the most addresses gives the state (F-2).
+    areas: Vec<(String, usize)>,
     size: usize,
     lon: f64,
     lat: f64,
@@ -1315,9 +1317,27 @@ impl PlaceSum {
         (self.lon, self.lat, self.n, self.bits) =
             (self.lon + other.lon, self.lat + other.lat, self.n + other.n, self.bits | other.bits);
         self.size += other.size;
-        if self.area != other.area {
-            self.area.clear();
+        for (area, size) in other.areas {
+            match self.areas.iter_mut().find(|(a, _)| *a == area) {
+                Some((_, sum)) => *sum += size,
+                None => self.areas.push((area, size)),
+            }
         }
+    }
+
+    /// The municipality key the addresses share, where they name only one; empty otherwise.
+    fn area(&self) -> &str {
+        match self.areas.as_slice() {
+            [(one, _)] => one,
+            _ => "",
+        }
+    }
+
+    /// The key that gives the place's state and country: the one with the most addresses – Kassel's own, not that of
+    /// a neighbouring municipality whose addresses OpenStreetMap gives the postal place Kassel; Berlin's, not one in
+    /// Brandenburg. Empty where no address has a key.
+    fn main_area(&self) -> &str {
+        self.areas.iter().max_by_key(|(_, size)| *size).map_or("", |(area, _)| area)
     }
 }
 
@@ -1383,7 +1403,8 @@ fn places(store: &impl Store, query: &str, unfinished: bool) -> Vec<Hit> {
         .into_iter()
         .map(|((place, district, size, area, completed, errors), members)| {
             let every = members.len().div_ceil(PLACE_SAMPLE).max(1);
-            let mut sum = PlaceSum { place, district, size, area, completed, errors, ..PlaceSum::default() };
+            let areas = if area.is_empty() { Vec::new() } else { vec![(area, size)] };
+            let mut sum = PlaceSum { place, district, size, areas, completed, errors, ..PlaceSum::default() };
             for &id in members.iter().step_by(every) {
                 for (_, house) in store.street(id).houses {
                     (sum.lon, sum.lat, sum.n, sum.bits) =
@@ -1428,7 +1449,9 @@ fn places(store: &impl Store, query: &str, unfinished: bool) -> Vec<Hit> {
     found.retain(|_| !stray.next().unwrap_or(false));
     found
         .into_iter()
-        .map(|PlaceSum { place, district, area, size, lon, lat, n, bits, completed, errors }| {
+        .map(|sum| {
+            let (area, main) = (sum.area().to_owned(), sum.main_area().to_owned());
+            let PlaceSum { place, district, size, lon, lat, n, bits, completed, errors, .. } = sum;
             let n = n.max(1) as f64;
             let sources = store.sources(bits);
             let base = if district.is_empty() { 0.85 } else { 0.84 };
@@ -1458,6 +1481,8 @@ fn places(store: &impl Store, query: &str, unfinished: bool) -> Vec<Hit> {
                 matched: Matched { reading: PLACE_READING, place_errors: errors, street_errors: 0, completed },
             };
             hit.locate(&area);
+            hit.state = region::state(&main).map(str::to_owned);
+            hit.country = region::country(&main).map(str::to_owned);
             hit
         })
         .collect()

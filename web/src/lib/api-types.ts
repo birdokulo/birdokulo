@@ -205,7 +205,7 @@ export interface components {
             attribution: string[];
             /** @description What a named place is, as OpenStreetMap's `key=value`: `tourism=attraction`, `shop=bakery`, `amenity=school`. */
             category?: string | null;
-            /** @description The country as an ISO 3166-1 code (`DE`), from the municipality key. */
+            /** @description The country as an ISO 3166-1 code (`DE`), from the municipality key, as `state`. */
             country?: string | null;
             /**
              * Format: double
@@ -254,7 +254,12 @@ export interface components {
              *     estimated from neighbouring houses.
              */
             sources: string[];
-            /** @description The state as an ISO 3166-2 code (`DE-BE`), from the municipality key. */
+            /**
+             * @description The state as an ISO 3166-2 code (`DE-BE`), from the municipality key. For a place (quality `place`) whose
+             *     addresses lie in several municipalities – OpenStreetMap gives addresses around Kassel the postal place
+             *     Kassel – from the key with the most addresses, `municipality_key` then none. None only where no address has a
+             *     key: in Germany, a place with OpenStreetMap addresses alone and outside the municipal boundaries the data has.
+             */
             state?: string | null;
             /** @description The street as the source writes it. */
             street: string;

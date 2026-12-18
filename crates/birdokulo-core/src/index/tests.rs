@@ -702,3 +702,42 @@ fn sights_before_stations_and_the_biggest_main_station() {
         assert_eq!(names("Tempelhofer Feld")[0], "Tempelhofer Feld");
     }
 }
+
+/// F-2 (0.3.1): a place whose addresses come with several municipality keys – official ones and OpenStreetMap's
+/// `addr:city` in a neighbouring municipality, or without a key – still has a state: that of the key with the most
+/// addresses. Before 0.3.1 it had none ("Kassel", `state: null`).
+#[test]
+fn a_place_of_several_keys_has_the_state_of_most_of_its_addresses() {
+    let mut index = Index::new();
+    let mut add = |source: &str, street: &str, number: usize, area: &str, lon: f64| {
+        let mut r = record(street, &number.to_string(), "Kassel", "");
+        (r.source, r.area, r.lon, r.lat) = (source.into(), area.into(), lon, 51.31);
+        assert!(index.add(&r));
+    };
+    for n in 1..=30 {
+        add("he", "Königsstraße", n, "06611000", 9.49);
+    }
+    // OpenStreetMap: a street of Kassel without a key, and one of a neighbouring municipality with the postal place.
+    add("osm", "Friedrich-Ebert-Straße", 1, "", 9.48);
+    add("osm", "Kasseler Straße", 1, "06633017", 9.52);
+    let frozen = crate::frozen::Frozen::open(index.to_bytes()).unwrap();
+    for store in [&index as &dyn Geocoder, &frozen] {
+        let hits = store.search("Kassel", 5);
+        let place = hits.iter().find(|h| h.quality == Quality::Place).unwrap();
+        assert_eq!((place.state.as_deref(), place.country.as_deref()), (Some("DE-HE"), Some("DE")), "{hits:?}");
+        assert_eq!(place.municipality_key, None, "two municipalities: no key is claimed");
+        assert_eq!(store.search("Kassl", 5)[0].state.as_deref(), Some("DE-HE"));
+    }
+    // Across a state border: Berlin's state, not that of a few addresses in Brandenburg called Berlin.
+    let mut index = Index::new();
+    for n in 1..=20 {
+        let mut r = record("Unter den Linden", &n.to_string(), "Berlin", "");
+        (r.source, r.area, r.lat, r.lon) = ("be".into(), "11000000".into(), 52.52, 13.39);
+        assert!(index.add(&r));
+    }
+    let mut r = record("Berliner Straße", "1", "Berlin", "");
+    (r.area, r.lat, r.lon) = ("12061433".into(), 52.4, 13.5);
+    assert!(index.add(&r));
+    let place = index.search("Berlin", 5).into_iter().find(|h| h.quality == Quality::Place).unwrap();
+    assert_eq!(place.state.as_deref(), Some("DE-BE"));
+}

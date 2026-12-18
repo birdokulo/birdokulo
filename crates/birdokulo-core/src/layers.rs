@@ -197,6 +197,8 @@ fn join(hit: &mut Hit, mut other: Hit) {
     }
     if hit.municipality_key.is_none() && other.municipality_key.is_some() {
         (hit.municipality_key, hit.state, hit.country) = (other.municipality_key, other.state, other.country);
+    } else if hit.state.is_none() && other.state.is_some() {
+        (hit.state, hit.country) = (other.state, other.country);
     }
     hit.score = hit.score.max(other.score);
     hit.place_size = hit.place_size.max(other.place_size);

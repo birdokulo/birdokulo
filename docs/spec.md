@@ -359,7 +359,10 @@ A result:
 where the found addresses share one; `state` (ISO 3166-2) and `country` (ISO 3166-1) follow from it: the first two
 digits are the state's key (*Länderschlüssel*, 01 Schleswig-Holstein to 16 Thüringen). Where the data has no key
 (0.2 % of the addresses of Germany, 2026-12-12 – OpenStreetMap addresses, mostly across the border, § 9), all three are `null` – nothing is
-guessed. Every field is always there, `null` where empty.
+guessed. A place answer (`place`) whose addresses lie in several municipalities – OpenStreetMap gives addresses of
+neighbouring municipalities the postal place (`addr:city=Kassel`), official and OpenStreetMap addresses of one city
+merge – has no `municipality_key`, but the `state` and `country` of the key with the most addresses (since 0.3.1; before,
+all three were `null`, F-2). Every field is always there, `null` where empty.
 
 ## 7. Data
 
