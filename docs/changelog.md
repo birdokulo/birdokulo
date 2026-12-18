@@ -28,6 +28,9 @@ For hosts:
   and `birdokulo_map_android_release_window(window)` do what the JNI functions of `org.birdokulo.sdk.BirdokuloNative`
   do, as plain C functions: call them from your own JNI code with any class name (or through FFI with a `JNIEnv`)
   and pass the window to `birdokulo_map_new_for_surface` / `_set_surface` as kind 4. The JNI functions stay.
+- **A WASM module half the size:** 3.4 MB instead of 6.5 MB (1.26 MB instead of 2.28 MB with gzip): without the
+  names of its functions and with the label font stripped to what the engine reads. Labels look the same. The
+  native libraries lose the 1.27 MB of the font too. Measurements in docs/map.md, "Size of the WASM module".
 - **C ABI 1.6:** the functions above and below are new; a host written for 1.5 runs unchanged. The Flutter package
   now needs a library with 1.6.
 

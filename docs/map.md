@@ -385,6 +385,32 @@ written against the 0.2.1 `.d.ts`, not run as it stands (OPEN); the Solid exampl
 `WebContext` – `await WebContext.create()` (WebGPU) or `await WebContext.create_webgl()` (WebGL 2, since 0.2.3), then
 `WebMap.create_in(context, canvas, devicePixelRatio, 14)` per map (see "Several maps on one device").
 
+### Size of the WASM module
+
+Measured 2026-12-18 on the code of 0.3.1 (`packages/ts/scripts/build-wasm.sh`: profile `wasm` – `opt-level = "s"`,
+fat LTO, one codegen unit –, wasm-bindgen 0.2.130; compressed with `gzip -9` and `brotli -q 11`):
+
+| Build | `.wasm` | gzip | brotli |
+|---|---|---|---|
+| before: 0.3.0's settings (function names kept, the full variable font) | 6,512,892 | 2,282,250 | 1,718,109 |
+| without the function names (`--remove-name-section`) | 4,694,112 | 2,052,405 | 1,575,946 |
+| … and `wasm-opt -Oz` (binaryen 132) on top | 4,378,443 | 2,099,359 | 1,616,830 |
+| without the names, the label font stripped (**0.3.1**) | **3,417,452** | **1,263,739** | **969,959** |
+| … and `opt-level = "z"` | 3,112,512 | 1,164,159 | 916,787 |
+
+What 0.3.1 does: wasm-bindgen leaves out the name section (1.8 MB: the names of the functions, only for stack traces
+in the browser's tools; `BIRDOKULO_WASM_NAMES=1` keeps them), and the embedded Noto Sans keeps only the tables the
+engine reads (1.58 MB → 0.31 MB, `scripts/strip-font.py`; every glyph rasterised byte for byte as before). Together
+−48 % raw, −45 % with gzip, −44 % with brotli. Not done: `wasm-opt -Oz` makes the module smaller but its compressed
+size larger – what goes over the wire grows; `opt-level = "z"` saves another 9 % raw (8 % gzip) but trades speed
+for it, which was not measured (OPEN – a choice for later).
+
+**No separate 2D module:** of the rest, wgpu (core, HAL, naga – the WebGL 2 path translates WGSL to GLSL in the page)
+is about 1.7 MB of code, the engine itself 0.29 MB, and the functions for shadows, terrain, buildings, outlines,
+occlusion and add-ons about 31 KB by their names (plus parts of the two shaders, 30 KB of WGSL in all): a module
+without 3D would save a few per cent, not enough for a second artifact and a cargo feature through the renderer.
+A module for WebGPU only (without the WebGL 2 path) is not measured (OPEN).
+
 ## Ready-made tile sets
 
 **The project publishes no tile sets for now** (decided 2026-12-13): you build the map yourself –
