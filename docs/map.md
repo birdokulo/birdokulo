@@ -142,7 +142,7 @@ The dev server (port 8096) proxies `/tiles` to the tile server (18098) and `/api
 `?maps=N` shows N maps in a grid (`&share`: on one device or WebGL 2 context), `?bench&maps=N` measures them (see
 "Several maps on one device").
 `?lon=&lat=&zoom=&pitch=&bearing=` sets the first view; `?labels=` picks the label layers (bits: 1 places, 2 street
-names, 4 water names, 8 stations and points of interest, 16 house numbers; default 31); `?terrain=` the terrain
+names, 4 water names, 8 stations and points of interest, 16 house numbers, 32 stations alone; default 63); `?terrain=` the terrain
 exaggeration (0 flat, 1 true heights, the default). `BIRDOKULO_TILES` and
 `BIRDOKULO_WEB_PORT` move the tile server and the dev server. Right-drag or
 Ctrl-drag turns and tilts; two fingers twist to turn and move up or down together to tilt; the 2D/3D button switches between flat footprints on flat terrain and buildings on the terrain (the camera stays free); the compass shows where north is and turns the map back to north; the third button looks straight down again.
@@ -1788,8 +1788,14 @@ Mitte; screenshots are not checked in):
 
 Per frame, the labels of the drawn tiles (not of parents standing in) are collected, filtered by their minimum zoom
 and the layers the host shows (`set_label_mask`: 1 places, 2 street names, 4 water names, 8 stations and points of
-interest, 16 house numbers), sorted by priority and placed greedily; a grid of 48-pixel cells indexes the boxes
+interest, 16 house numbers, 32 stations alone; default 63, all), sorted by priority and placed greedily; a grid of 48-pixel cells indexes the boxes
 already taken, so a test costs a few boxes, not all of them.
+
+**Stations alone** (since 0.3.1): bit 32 shows railway stations and halts (subway and light rail too) without the
+other points of interest – bus and tram stops are points of interest. A station shows where bit 8 or bit 32 is set,
+so a mask without 32 shows exactly what it showed before; `8 | …` keeps stations with the points of interest, `32 |
+…` without 8 shows stations and no other points of interest. The default became 63 (all; before, 31 – the same
+labels). The terminal's labels in cells use the same layers.
 
 - **Priority:** city, state, town, station, village, suburb, waterway name, street name, hamlet, lake name, point of
   interest, area name, house number; within a class by population or rank (streets: trunk before primary before

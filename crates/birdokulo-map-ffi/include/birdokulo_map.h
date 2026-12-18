@@ -56,7 +56,8 @@ const char *birdokulo_map_sources(BirdokuloMap *map);
 int32_t birdokulo_map_set_meta(BirdokuloMap *map, const uint8_t *json, size_t len);
 // 0 data date (ISO 8601, empty if none), 1 sources (lines as birdokulo_map_sources), 2 why set_meta failed
 const char *birdokulo_map_meta_text(BirdokuloMap *map, uint32_t what);
-// Label layers: 1 places, 2 street names, 4 water names, 8 stations and points of interest, 16 house numbers.
+// Label layers: 1 places, 2 street names, 4 water names, 8 stations and points of interest, 16 house numbers,
+// 32 stations alone (birdokulo 0.3.1; a station shows where 8 or 32 is set). Default 63, all.
 uint32_t birdokulo_map_set_label_mask(BirdokuloMap *map, uint32_t mask); // returns the mask in effect
 void birdokulo_map_set_bounds(BirdokuloMap *map, double west, double south, double east, double north);
 void birdokulo_map_pan(BirdokuloMap *map, double dx, double dy);

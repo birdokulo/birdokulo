@@ -20,6 +20,10 @@ For hosts:
   `isMoving()`, Flutter `MapEngine.isMoving`) is true while a flight or a fling moves the camera and false while
   only labels fade. `is_animating` is unchanged: still true while labels fade, so keep drawing while it is. Your own
   gestures are yours to know; the view revision counts every move.
+- **Stations without the other points of interest:** label mask bit 32 (`LABELS_STATIONS`) shows railway stations
+  and halts alone. A station shows where bit 8 or bit 32 is set, so your masks without 32 show what they showed
+  before; for stations without points of interest set 32 and leave out 8. The default mask is now 63 (all; before 31,
+  the same labels) – `set_label_mask` returns 63 where it returned 31.
 - **C ABI 1.6:** the functions above and below are new; a host written for 1.5 runs unchanged. The Flutter package
   now needs a library with 1.6.
 

@@ -40,7 +40,10 @@ export interface MapOptions {
   /** Tilt and turn of the first view, in degrees. */
   pitch?: number;
   bearing?: number;
-  /** Label layers: bits 1 places, 2 street names, 4 water names, 8 stations and points of interest, 16 house numbers. */
+  /**
+   * Label layers: bits 1 places, 2 street names, 4 water names, 8 stations and points of interest, 16 house numbers,
+   * 32 stations alone (a station shows where 8 or 32 is set; since 0.3.1). Default 63, all.
+   */
   labels?: number;
   /** Terrain exaggeration: 0 flat, 1 true heights (the default). */
   terrain?: number;

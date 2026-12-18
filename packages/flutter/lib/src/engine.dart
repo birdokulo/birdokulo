@@ -687,7 +687,9 @@ class MapEngine {
   ({double pitch, double bearing}) get orientation => (pitch: _mapView(_map, 3), bearing: _mapView(_map, 4));
   void setOrientation(double pitch, double bearing) => _mapSetOrientation(_map, pitch, bearing);
   void rotateTilt(double bearing, double pitch) => _mapRotateTilt(_map, bearing, pitch);
-  /// Label layers: 1 places, 2 street names, 4 water names, 8 stations and points of interest, 16 house numbers.
+  /// Label layers: 1 places, 2 street names, 4 water names, 8 stations and points of interest, 16 house numbers,
+  /// 32 stations alone (a station shows where 8 or 32 is set; since 0.3.1). Default 63, all; returns the mask in
+  /// effect.
   int setLabelMask(int mask) => _mapSetLabelMask(_map, mask);
   /// Terrain exaggeration: 0 flat, 1 true heights (default), at most 10; returns the value in effect.
   double setTerrain(double exaggeration) => _mapSetTerrain(_map, exaggeration);
