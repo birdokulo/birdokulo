@@ -8,6 +8,20 @@ nav_order: 10
 What changed from release to release – newest first. A release (`.github/workflows/release.yml`) takes its notes from
 its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the code has (`scripts/release-version.py`).
 
+## [Unreleased]
+
+For hosts:
+
+- **Host layers are not depth-tested in 2D** (fix): in 2D (`set_2d`), with flat footprints and with the terrain off,
+  points, lines, polygons and rasters are drawn over the ground and the building footprints again, whatever their
+  style's `depth_test` says. From 0.2.6 to 0.3.0 they were tested there too, so pins over a footprint were hidden or
+  cut at high zoom. In 3D nothing changes.
+
+Map engine:
+
+- **Depth test only in 3D** (see "For hosts"): one rule for points, clusters, lines, polygons, rasters and host
+  labels; a headless test draws a point over a footprint in 2D.
+
 ## [0.3.0] – 2026-12-17
 
 The terminal map on the engine's camera and labels, host lines and polygons draped on the terrain, clusters on the

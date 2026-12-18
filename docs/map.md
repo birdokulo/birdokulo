@@ -1911,9 +1911,14 @@ along its ray – by 60 m (`DEPTH_LIFT_METRES`) plus 0.3 % of its distance –, 
 win against the ground mesh, and buildings near a point (the house a shop is in, the houses along a street) do not
 hide it, while hills and buildings farther in front do. A cluster's count is tested at its point's depth; a host
 label is left out where the map's label test (see "Labels", hidden by buildings and hills) finds its point hidden.
-`"depth_test": false` in a layer's style draws it over everything of its stage, as before 0.2.6; in 2D nothing is
-tested. Checked on Metal with the `layers` example over the Wetterstein (with the 3D add-on for Germany, pitch 80°):
-points and lines behind the ridges are hidden, the others unchanged; WebGPU and WebGL 2 in the browser: OPEN.
+`"depth_test": false` in a layer's style draws it over everything of its stage, as before 0.2.6. In 2D (`set_2d`),
+with flat footprints (`set_footprints`) and with the terrain turned off (`set_terrain(0)`) nothing is tested: every
+host layer is drawn over the ground and the footprints, whatever its style says (since 0.3.1; 0.2.6 to 0.3.0 tested
+points, lines, polygons and rasters in 2D too, so points over a footprint were hidden at high zoom). Checked headless
+by the test `points_over_footprints_are_drawn_in_2d` (a point over a footprint at z18 in 2D, on the machine's GPU
+where it has one: Metal on macOS) and `depth_is_tested_only_in_3d` (the decision, without a GPU). Checked on Metal with the `layers` example over the Wetterstein (with the 3D add-on for Germany, pitch 80°):
+points and lines behind the ridges are hidden, the others unchanged. WebGPU and WebGL 2 in the browser, in 3D and
+in 2D: OPEN (no automated browser check; open the web example with a point layer, once with `?gl`).
 
 **Draped on the terrain** (since 0.3.0): in 3D, a bucket of lines or polygons with any vertex on terrain is cut
 along the terrain's grid – the cells of the 17 × 17 grid of the map's highest level (14: about 94 m in Germany)

@@ -468,13 +468,20 @@ impl Projector {
     }
 }
 
+/// Whether a layer whose style asks for the depth test (`depth_test`) is tested this frame: only in 3D (terrain
+/// shown); in 2D and with flat footprints nothing is (docs/map.md, "Depth"). Since 0.3.1; before, points, lines,
+/// polygons and rasters were tested in 2D too, against the ground and the footprints.
+fn depth_tested(c: &Camera, depth_test: bool) -> bool {
+    depth_test && c.exaggeration > 0.0
+}
+
 /// `Draw::depth` of `layers.wgsl` for a frame: how far points move towards the camera for the depth test (physical
-/// pixels; 0 where it is off – `tested` false, or no terrain in 2D), the camera's distance, the projection's depth
+/// pixels; 0 where it is off – `tested` false, see [`depth_tested`]), the camera's distance, the projection's depth
 /// factor and near plane (as `Camera::tile_matrix`).
 fn depth_params(c: &Camera, tested: bool) -> [f32; 4] {
     let d = c.distance();
     let (near, far) = (d * 0.02, d * 100.0);
-    let lift = if tested && c.exaggeration > 0.0 { DEPTH_LIFT_METRES * c.pixels_per_metre() } else { 0.0 };
+    let lift = if tested { DEPTH_LIFT_METRES * c.pixels_per_metre() } else { 0.0 };
     [lift as f32, d as f32, (far / (far - near)) as f32, near as f32]
 }
 
@@ -1309,7 +1316,7 @@ impl Map {
             l.point_buckets_stale = false;
         }
         let r = self.state.camera.pixel_ratio as f32;
-        let tested = l.style.depth_test;
+        let tested = depth_tested(&self.state.camera, l.style.depth_test);
         let depth = depth_params(&self.state.camera, tested);
         let radius = l.style.radius.at(self.state.camera.zoom as f32) * r;
         // Symbols reach beyond their points: buckets are taken that far around the visible ground.
@@ -1448,7 +1455,7 @@ impl Map {
         };
         order.sort_unstable();
         let proj = Projector::new(&self.state.camera);
-        let tested = l.style.depth_test && self.state.camera.exaggeration > 0.0;
+        let tested = depth_tested(&self.state.camera, l.style.depth_test);
         let r = self.state.camera.pixel_ratio as f32;
         let (w, h) = (self.state.camera.width as f32, self.state.camera.height as f32);
         let heights = self.host_heights();
@@ -1516,7 +1523,7 @@ impl Map {
         } else {
             (style.width.at(zoom) * r, style.selected.width * r)
         };
-        let tested = style.depth_test;
+        let tested = depth_tested(&self.state.camera, style.depth_test);
         let depth = depth_params(&self.state.camera, tested);
         let mut fills = Vec::new();
         let mut lines = Vec::new();
@@ -1655,7 +1662,7 @@ impl Map {
 
     fn raster_frame(&self, l: &mut Layer, frame: &mut Frame, stage: Stage, terrain: u64, heights: bool, frame_no: u64) {
         let opacity = l.style.opacity;
-        let tested = l.style.depth_test;
+        let tested = depth_tested(&self.state.camera, l.style.depth_test);
         let depth = depth_params(&self.state.camera, tested);
         let Some(r) = &mut l.raster else { return };
         let tiles = self.raster_tiles(r);
