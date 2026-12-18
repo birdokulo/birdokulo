@@ -31,7 +31,7 @@ For hosts:
 - **A WASM module half the size:** 3.4 MB instead of 6.5 MB (1.26 MB instead of 2.28 MB with gzip): without the
   names of its functions and with the label font stripped to what the engine reads. Labels look the same. The
   native libraries lose the 1.27 MB of the font too. Measurements in docs/map.md, "Size of the WASM module".
-- **C ABI 1.6:** the functions above and below are new; a host written for 1.5 runs unchanged. The Flutter package
+- **C ABI 1.6:** the functions above are new; a host written for 1.5 runs unchanged. The Flutter package
   now needs a library with 1.6.
 
 Map engine:
