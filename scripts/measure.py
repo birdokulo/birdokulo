@@ -7,6 +7,12 @@
 #   scripts/measure.py places <sample.json>                   is the place itself first? – typed in full and as starts
 #   scripts/measure.py typos <sample.json>                    the 200 largest places with one typing error (a letter
 #                                                             left out, a letter changed): is the place itself first?
+#   scripts/measure.py towns <sample.json>                    a typing error in the place beside a street or a name:
+#                                                             "street number, place" and "street, place" of the
+#                                                             1,000 addresses, "Rathaus place" and "Bahnhof place" of
+#                                                             the 200 largest places – does the first answer lie in
+#                                                             the place it lies in when typed right? Does every place
+#                                                             answer of the 200 have a state?
 #   scripts/measure.py typing <sample.json>                   every start from three characters of 100 addresses
 #   scripts/measure.py load <sample.json> --pid=PID           1,000,000 mixed queries on 4 threads; the server's RSS
 #   scripts/measure.py reverse <sample.json>                  reverse geocoding at 1,000 points near addresses
@@ -166,6 +172,54 @@ def typos(path):
         print(f"{kind}: the place first in {ok} of {n} ({100 * ok / max(n, 1):.1f} %)")
     for kind, q, label in misses:
         print(f"  {kind}: {q!r} → {label}")
+
+
+def towns(path):
+    """A typing error in the place beside a street or a named place (`typo_variants` of the place): for each query
+    typed right whose first answer lies in that place, does the first answer lie there too with the place misspelt –
+    the same place and municipality key, not a smaller namesake one letter away (G-1)? Then the
+    200 largest places alone: how many place answers come without a state?"""
+    client = Client()
+    data = load_sample(path)
+    found = {"street number, place": [0, 0], "street, place": [0, 0], "name place": [0, 0]}
+    misses = []
+
+    def first(query):
+        _, hits, _ = client.get("search", q=query, limit=5)
+        return hits[0] if hits else None
+
+    def same(a, b):
+        return b is not None and (a["place"], a.get("municipality_key")) == (b["place"], b.get("municipality_key"))
+
+    cases = []
+    for a in data["addresses"]:
+        cases.append(("street number, place", a["place"], lambda p, a=a: f"{a['street']} {a['housenumber']}, {p}"))
+        cases.append(("street, place", a["place"], lambda p, a=a: f"{a['street']}, {p}"))
+    for p in data["places"]:
+        for name in ("Rathaus", "Bahnhof"):
+            cases.append(("name place", p["place"], lambda q, name=name: f"{name} {q}"))
+    for kind, place, query in cases:
+        right = first(query(place))
+        if right is None or right["place"] != place:
+            continue
+        for typo in typo_variants(place):
+            hit = first(query(typo))
+            ok = same(right, hit)
+            found[kind][0] += ok
+            found[kind][1] += 1
+            if not ok:
+                misses.append((kind, query(typo), right["label"], hit["label"] if hit else "nothing"))
+    for kind, (ok, n) in found.items():
+        print(f"{kind}: the first answer in the place meant in {ok} of {n} ({100 * ok / max(n, 1):.1f} %)")
+    stateless = []
+    for p in data["places"]:
+        _, hits, _ = client.get("search", q=p["place"], limit=5)
+        stateless += [h["label"] for h in hits if h["quality"] == "place" and not h.get("state")]
+    print(f"place answers without a state (the 200 largest places, 5 answers each): {len(stateless)}")
+    for kind, q, want, got in misses:
+        print(f"  {kind}: {q!r} → {got} (typed right: {want})")
+    for label in stateless:
+        print(f"  without a state: {label}")
 
 
 def search(path):
@@ -339,8 +393,9 @@ def offset(official, osm):
 
 if __name__ == "__main__":
     commands = {"sample": lambda: sample(args[1], args[2]), "places": lambda: places(args[1]),
-                "typos": lambda: typos(args[1]), "typing": lambda: typing(args[1]), "search": lambda: search(args[1]),
+                "typos": lambda: typos(args[1]), "typing": lambda: typing(args[1]),
+                "towns": lambda: towns(args[1]), "search": lambda: search(args[1]),
                 "load": lambda: load(args[1]), "reverse": lambda: reverse(args[1]), "offset": lambda: offset(args[1], args[2])}
     if not args or args[0] not in commands:
-        sys.exit(__doc__ or "usage: scripts/measure.py sample|places|typos|typing|search|load|reverse|offset …")
+        sys.exit(__doc__ or "usage: scripts/measure.py sample|places|typos|towns|typing|search|load|reverse|offset …")
     commands[args[0]]()
