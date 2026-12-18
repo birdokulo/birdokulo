@@ -77,6 +77,23 @@ Map engine:
 - **Depth test only in 3D** (see "For hosts"): one rule for points, clusters, lines, polygons, rasters and host
   labels; a headless test draws a point over a footprint in 2D.
 
+## [Unreleased]
+
+Map preparation:
+
+- **Raster images in one's own themes:** `serve --raster --style <file.json>` (or `<name>=<file.json>`, repeatable)
+  draws raster tiles and `static` images with styles of one's own – the same JSON an app gives the engine's
+  `add_style` – as `theme=<name>` next to cigno, korvo and amtlich. Each file is checked at start by the engine's
+  style library (an `id`, `extends` a built-in theme or a style given before); an error stops the server.
+
+For hosts:
+
+- **Render time on a CPU, measured:** on lavapipe restricted to two CPUs (a Linux VM on Apple cores, Berlin from the
+  base map of Germany) a metatile of four tiles took about 0.2–0.5 s at 256 px, 0.35–0.7 s at `@2x` – 50–120 ms per
+  tile; the server peaked at 0.92 GB. `scripts/raster-bench.sh` measures a host of one's own; CI runs it on two CPUs
+  of a GitHub runner (numbers OPEN until it runs). Details: Operation, "Raster images without a GPU".
+- Styles given with `--style` are read once – restart the server to change one.
+
 ## [0.3.0] – 2026-12-17
 
 The terminal map on the engine's camera and labels, host lines and polygons draped on the terrain, clusters on the

@@ -226,10 +226,46 @@ Alpine is musl: the glibc program does not run there, and the static musl one ca
 Alpine itself with Alpine's Rust (`apk add cargo`, then `cargo install birdokulo-map-prep --features raster`), which
 links dynamically against musl – OPEN: not tried. The packages pull in LLVM (the installed size is OPEN).
 
-**Speed:** lavapipe draws on the CPU with all its threads (`LP_NUM_THREADS` limits them). Render times on a CPU are
-OPEN (CI logs them as `Server-Timing` in the artifact of job `raster-programs`); every image is cached
-(`--raster-cache-mb`, default 256) and has an ETag, so a cache or CDN in front takes most of the load. Tiles are
-drawn four at a time (metatiles, [map engine](map.md), "Raster images").
+**Speed:** lavapipe draws on the CPU with all its threads (`LP_NUM_THREADS` limits them). Tiles are drawn four at a
+time (metatiles of 2 × 2 tiles, [map engine](map.md), "Raster images"): the first tile of a metatile waits for all
+four, its neighbours come from the cache. Every image is cached (`--raster-cache-mb`, default 256) and has an ETag, so
+a cache or CDN in front takes most of the load.
+
+Measured with `scripts/raster-bench.sh` (0.3.1): it starts `serve --raster`, asks for a square of 8 × 8 distinct tiles
+(16 metatiles) around a point at each zoom and reads the server's `Server-Timing` – reading the tiles, drawing and PNG
+encoding, not the network; the first image (pipelines, glyphs) is drawn before. The table gives the **median time
+per metatile** (four tiles); per tile it is a quarter of that once a client asks for the neighbours, as map clients
+do. Machine (2026-12-18): a Linux VM (aarch64, NixOS, 6 vCPUs and 12 GB on an Apple M1 Max) with Mesa 26.2.4's
+lavapipe (LLVM 21, 128 bits), the program cross-built for glibc 2.35; the server restricted to **two CPUs**
+(`taskset -c 0,1`, `LP_NUM_THREADS=2`), and for comparison to one CPU (`taskset -c 0`, `LP_NUM_THREADS=0`: lavapipe
+draws in the server's thread); data: the 0.3.0 base map of Germany cut to Berlin (2 493 tiles, z0–14, drawn the same
+as from the whole archive – checked on Metal), centred on 13.40° E, 52.52° N, cigno. The host was shared with other
+jobs (load average 7–24), so single images vary a lot (p90 up to several seconds); two runs, both medians given:
+
+| Zoom | 256 px, 2 CPUs | 512 px (`@2x`), 2 CPUs | 256 px, 1 CPU | 512 px, 1 CPU |
+|---|---|---|---|---|
+| 12 | 197 / 826 ms | 349 / 383 ms | 323 / 556 ms | 625 / 571 ms |
+| 14 | 265 / 316 ms | 431 / 433 ms | 444 / 477 ms | 728 / 721 ms |
+| 15 | 455 / 477 ms | 657 / 708 ms | 904 / 836 ms | 1 193 / 1 161 ms |
+| 16 | 237 / 288 ms | 394 / 397 ms | 421 / 397 ms | 705 / 699 ms |
+
+So on two CPUs a metatile takes about 0.2–0.5 s at 256 px (one run's z12: 0.8 s) and 0.35–0.7 s at `@2x` – roughly
+**50–120 ms per 256-pixel tile** and 90–180 ms per `@2x` tile, 8–20 tiles a second while the cache is cold. A second CPU makes it 1.5–2 times
+faster. For comparison, on the M1 Max's GPU (Metal, same data and method, 2026-12-18): 23–74 ms per metatile at
+256 px, 58–99 ms at `@2x`. **Memory:** the server's peak on lavapipe was 0.88–0.92 GB (`VmHWM`, with the image cache
+far from full), on Metal 0.25 GB RSS – a host with 4 GB has room; the unit below allows 2 GB.
+
+OPEN: these are Apple cores in a VM, not a cloud VM's – a typical 2-vCPU x86 VM may be slower (its two vCPUs are often
+the two threads of one core). CI measures the same on a GitHub Linux runner (x64) restricted to two CPUs, on the
+synthetic town (job *headless drawing (lavapipe)* in `map.yml`, `bench.log` in the artifact `map-snapshots`); the
+town is sparse, so those times are a floor – OPEN until it runs. Not measured: many clients at once (one thread
+draws; the others wait), x86 at all.
+
+To measure a host of your own, with the program and an archive there:
+
+```sh
+LP_NUM_THREADS=2 WRAP="taskset -c 0,1" sh scripts/raster-bench.sh de.bmap out 13.40 52.52 /usr/local/bin/birdokulo-map-prep
+```
 
 A systemd unit for a VM without a GPU – the same hardening as the geocoder's above; Mesa's shader cache goes to the
 unit's cache directory (OPEN: not run under systemd yet; the program itself is checked by CI as above):
@@ -260,7 +296,9 @@ WantedBy=multi-user.target
 
 It listens on 127.0.0.1 (`--host` for another address); put the reverse proxy in front as for the geocoder. A tile
 set moved over the old archive is opened again by itself – no reload needed. `MemoryMax` leaves room for the image
-cache (256 MB) and the drawing; OPEN: measured on a CPU.
+cache (256 MB) and the drawing: lavapipe peaked at 0.92 GB in the measurement above (Berlin, z12–16, the cache far
+from full). Themes of one's own (`--style`, [map engine](map.md), "Raster images") are read at start – restart the
+unit to change one (`systemctl restart`; there is no reload).
 
 **Container image (0.2.3):** `ghcr.io/birdokulo/birdokulo-map-prep:<version>` (linux/amd64, linux/arm64;
 `packaging/Containerfile.raster`, built and attested by `release.yml`, its digest in the release notes – **OPEN until
