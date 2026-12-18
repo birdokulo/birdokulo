@@ -303,6 +303,9 @@ pub(crate) struct Matched {
     /// The street or place was reached by completing what was typed, not by its whole name: such a hit comes after
     /// every hit of the same quality matched by a whole name, with or without typing errors (spec § 5.4).
     pub(crate) completed: bool,
+    /// Typing errors in the name of the place the answer lies in, wherever they were typed: in the place, or in a
+    /// named place's name beside it ("Rathaus Kassl" for "Rathaus Kastl"). Only for ranking (G-1).
+    pub(crate) place_typed: usize,
 }
 
 /// One house of a street: a coordinate and its sources. Postcodes and sources are kept once in [`Tables`] and named
@@ -1120,7 +1123,33 @@ fn structured(store: &impl Store, fields: &Structured) -> Vec<Hit> {
         place: fields.place.trim().to_owned(),
         natural: true,
     };
-    resolve(store, &reading, &Unfinished::default()).into_iter().map(|(hit, _)| hit).collect()
+    let mut hits = resolve(store, &reading, &Unfinished::default());
+    prefer_big_places(hits.iter_mut().map(|(hit, _)| hit));
+    hits.into_iter().map(|(hit, _)| hit).collect()
+}
+
+/// How many times bigger a place one typing error away must be for a smaller one to count the error twice.
+const BIGGER_PLACE: usize = 10;
+/// What a typing error in the place costs a street or named place (spec § 5.4).
+const PLACE_ERROR: f64 = 0.05;
+
+/// A place typed with an error is more likely the big place than a village one letter away: among the answers whose
+/// place was typed with errors (in any reading of the query), those in a place a tenth the size of the biggest one at the same
+/// distance count the error twice (G-1) – "Kassl Rathaus" is the town hall of Kassel, not "Rathaus Kastl". A place
+/// alone ranks by size anyway (`rank`); this keeps a named place's prominence or its name standing beside a smaller
+/// place's from outweighing that.
+fn prefer_big_places<'a>(hits: impl Iterator<Item = &'a mut Hit>) {
+    let mut hits: Vec<&mut Hit> = hits.filter(|hit| hit.matched.place_typed > 0).collect();
+    let mut biggest: HashMap<usize, usize> = HashMap::new();
+    for hit in &hits {
+        let size = biggest.entry(hit.matched.place_typed).or_default();
+        *size = (*size).max(hit.place_size);
+    }
+    for hit in &mut hits {
+        if hit.place_size.saturating_mul(BIGGER_PLACE) < biggest[&hit.matched.place_typed] {
+            hit.score = ((hit.score - PLACE_ERROR) * 100.0_f64).round().max(0.0) / 100.0;
+        }
+    }
 }
 
 /// Forward geocoding of free text: every answer, unranked.
@@ -1165,6 +1194,7 @@ fn search(store: &impl Store, query: &str, complete: bool) -> Vec<Hit> {
     // of a village (spec § 5.4). Namesakes within one place stay in label order – how many houses a street has says
     // nothing about which one is meant; OPEN: an importance, e.g. from the road class.
     let mut hits: Vec<Hit> = hits.into_iter().chain(named).map(|(hit, _)| hit).collect();
+    prefer_big_places(hits.iter_mut());
     if unfinished.postcode.is_none() {
         hits.extend(places(store, &query, unfinished.word.is_some()));
     }
@@ -1258,6 +1288,7 @@ fn resolve(store: &impl Store, reading: &Reading, unfinished: &Unfinished) -> Ve
         let mut hit = answer(&store.street(id), reading.numbers.as_ref(), store);
         hit.place_size = store.place_size(id);
         hit.matched.place_errors = place_errors;
+        hit.matched.place_typed = place_errors;
         hit.matched.street_errors = errors;
         hit.matched.completed = completed || place_completed.completed(id);
         let base = match hit.quality {
@@ -1478,7 +1509,13 @@ fn places(store: &impl Store, query: &str, unfinished: bool) -> Vec<Hit> {
                 distance: None,
                 place_size: size,
                 prominence: 0,
-                matched: Matched { reading: PLACE_READING, place_errors: errors, street_errors: 0, completed },
+                matched: Matched {
+                    reading: PLACE_READING,
+                    place_errors: errors,
+                    street_errors: 0,
+                    completed,
+                    place_typed: errors,
+                },
             };
             hit.locate(&area);
             hit.state = region::state(&main).map(str::to_owned);

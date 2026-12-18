@@ -158,6 +158,21 @@ without a typing error, starts of 60 addresses typed) gave a different first ans
 street rather than a school in Brehmweg, and two-letter starts such as "Am " a place one letter away instead of a
 motorway.
 
+**A place typed with an error beside a street or a name** (0.3.1, G-1). A place typed with an error is more likely the
+big place than a village one letter away. Among the answers whose place was typed with errors – in the place words,
+or in the part of a named place's name that is its place's name ("Rathaus Kassl" for "Rathaus Kastl") – those in a
+place less than a tenth the size (in addresses) of the biggest one found with as many errors count the error twice
+(another 0.05). "Kassl Rathaus" is the town hall of Kassel, no longer "Rathaus Kastl" – the village's town hall
+carries the village's name and has a Wikidata entry, which outweighed the size before; a street only the village has
+is still found there. Measured 2026-12-18 on Germany (index of 0.3.0, `scripts/measure.py towns`: the 1,000 sample
+addresses as "street number, place" and "street, place", and "Rathaus place", "Bahnhof place" for the 200 largest
+places, each with the two misspellings of the place, counted where the query typed right finds an answer in that
+place): the first answer in the place meant for 1,853 of 1,884 addresses and 1,850 of 1,886 streets (unchanged), and
+626 of 686 named places (0.3.0: 619). Most of the rest are again real names ("Esens", "Rhene") or answers already
+different with the place typed right ("Technisches Rathaus" against "Rathaus"); a smaller place within the size
+factor stays a rival ("Rathaus Moos" for "Moers" before, now a town hall of Bochum by prominence – both wrong). The
+typo measurement of places alone is unchanged (345, 301, 366 of 378).
+
 **Whole names before completions** (0.2.1). Within one quality, an answer found by a whole name – exactly or with
 typing errors – comes before one reached by completing an unfinished word (§ 5.5), whatever the score or size; and a
 place found by its own name (0.85) before one found through a district of that name (0.84). In 0.2.0, "Hamm" typed as

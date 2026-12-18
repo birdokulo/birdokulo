@@ -741,3 +741,36 @@ fn a_place_of_several_keys_has_the_state_of_most_of_its_addresses() {
     let place = index.search("Berlin", 5).into_iter().find(|h| h.quality == Quality::Place).unwrap();
     assert_eq!(place.state.as_deref(), Some("DE-BE"));
 }
+
+/// G-1 (0.3.1): a typing error in the place beside a named place or a street: the big place one letter away, not a
+/// village whose name is one letter away as well – "Kassl Rathaus" was "Rathaus Kastl" (0.2.4 to 0.3.0).
+#[test]
+fn a_place_typed_with_an_error_beside_a_name_is_the_big_place() {
+    let mut index = Index::new();
+    let mut add = |street: &str, number: &str, place: &str, lon: f64, name: &str, importance: u8| {
+        let mut r = record(street, number, place, "");
+        (r.lon, r.lat, r.name, r.importance) = (lon, 51.0, name.into(), importance);
+        r.category = if name.is_empty() { String::new() } else { "amenity=townhall".into() };
+        assert!(index.add(&r), "{r:?}");
+    };
+    // The village's town hall carries the village's name and has a Wikidata entry; the city's is just "Rathaus".
+    add("Marktplatz", "", "Kastl", 11.68, "Rathaus Kastl", 60);
+    add("Marktplatz", "1", "Kastl", 11.68, "", 0);
+    add("Obere Königsstraße", "", "Kassel", 9.49, "Rathaus", 0);
+    for n in 1..=40 {
+        add("Obere Königsstraße", &n.to_string(), "Kassel", 9.49, "", 0);
+    }
+    let frozen = crate::frozen::Frozen::open(index.to_bytes()).unwrap();
+    for store in [&index as &dyn Geocoder, &frozen] {
+        for query in ["Kassl Rathaus", "Rathaus Kassl", "Rathaus, Kassl", "Kasel Rathaus"] {
+            let hit = store.search(query, 5).into_iter().next().unwrap();
+            assert_eq!((hit.quality, hit.place.as_str()), (Quality::Name, "Kassel"), "{query}");
+        }
+        // Typed right, each is found where it is.
+        assert_eq!(store.search("Rathaus Kastl", 5)[0].place, "Kastl");
+        assert_eq!(store.search("Rathaus Kassel", 5)[0].place, "Kassel");
+        // A street that only the village has: the village, typing error or not.
+        assert_eq!(store.search("Marktplatz 1, Kassl", 5)[0].place, "Kastl");
+        assert_eq!(store.search("Obere Königsstraße 3, Kastel", 5)[0].place, "Kassel");
+    }
+}

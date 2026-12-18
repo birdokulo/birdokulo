@@ -293,10 +293,35 @@ pub(crate) fn find(store: &impl Store, reading: &Reading, unfinished: Option<&st
         // While its name is being typed, a named place ranks with the completions: an abbreviation like "Hamb." or a
         // shop called "Frankf" must not hide the place the typed letters start (§ 5.5, § 5.6).
         let completed = completed || place_completed || name_unfinished;
-        hit.matched = Matched { reading: 0, place_errors, street_errors: errors, completed };
+        // An error in the part of the name that is its place's name is an error in the place (G-1).
+        let place_typed =
+            if place_errors == 0 && errors > 0 && !completed && typed_in_place(&name, &wanted, errors, &named) {
+                errors
+            } else {
+                place_errors
+            };
+        hit.matched = Matched { reading: 0, place_errors, street_errors: errors, completed, place_typed };
         out.push((hit, id));
     }
     out
+}
+
+/// Whether the typing errors of a name lie in the part that is its place's name: "rathauskassl" for "Rathaus Kastl" in
+/// Kastl – the rest typed right, the place's name within `errors`.
+fn typed_in_place(name: &str, wanted: &str, errors: usize, named: &NamedView) -> bool {
+    [named.place_key, named.short_key].iter().filter(|k| k.chars().count() >= COMPLETE_MIN).any(|k| {
+        let suffix = name
+            .strip_suffix(*k)
+            .filter(|rest| !rest.is_empty())
+            .and_then(|rest| wanted.strip_prefix(rest))
+            .is_some_and(|typed| distance(typed, k, errors).is_some());
+        let prefix = name
+            .strip_prefix(*k)
+            .filter(|rest| !rest.is_empty())
+            .and_then(|rest| wanted.strip_suffix(rest))
+            .is_some_and(|typed| distance(typed, k, errors).is_some());
+        suffix || prefix
+    })
 }
 
 /// Whether a named place lies in the place or district asked for: with how many typing errors, and whether only by
