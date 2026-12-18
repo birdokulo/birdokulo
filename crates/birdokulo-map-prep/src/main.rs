@@ -211,6 +211,24 @@ fn main() -> Result<()> {
             }
             let buildings = (buildings || !buildings_bbox.is_empty()).then_some((buildings_bbox, building_bands));
             lod2.extend(lod2_by.into_iter().map(|p| (SOURCE_LOD2_BY, p)));
+            let args = BuildArgs {
+                input: &input,
+                max_zoom,
+                buildings: buildings.as_ref(),
+                lod2: &lod2,
+                terrain: terrain.as_deref(),
+                lang: lang.as_deref(),
+                sea: !no_sea,
+                sea_guess,
+                water: water.as_deref(),
+                utilities,
+                context: &context,
+                context_max_zoom,
+                overlay: &overlay,
+                addon_of: addon_of.as_deref(),
+                strips,
+            }
+            .to_json();
             let layers = Layers {
                 sea: !no_sea,
                 sea_guess,
@@ -222,7 +240,7 @@ fn main() -> Result<()> {
                 addon_of,
                 strips,
             };
-            build(input, out, max_zoom, buildings, &lod2, terrain.as_deref(), lang.as_deref(), &layers)
+            build(input, out, max_zoom, buildings, &lod2, terrain.as_deref(), lang.as_deref(), &layers, &args)
         }
         Command::TerrainCheck { terrain, at } => {
             let t = Instant::now();
@@ -280,6 +298,78 @@ fn source_json(s: &Source) -> String {
         q(s.url),
         q(s.text)
     )
+}
+
+/// The effective options of a build, for `meta.json`'s `"args"`: what was given and the defaults that applied,
+/// paths as their last component only (no local directories), so that a tile set says how it was built and the
+/// same command can be run again elsewhere.
+struct BuildArgs<'a> {
+    input: &'a std::path::Path,
+    max_zoom: u8,
+    buildings: Option<&'a (Vec<[f64; 4]>, usize)>,
+    lod2: &'a [(u32, PathBuf)],
+    terrain: Option<&'a std::path::Path>,
+    lang: Option<&'a str>,
+    sea: bool,
+    sea_guess: bool,
+    water: Option<&'a std::path::Path>,
+    utilities: bool,
+    context: &'a [PathBuf],
+    context_max_zoom: u8,
+    overlay: &'a [(PathBuf, u8)],
+    addon_of: Option<&'a std::path::Path>,
+    strips: u32,
+}
+
+impl BuildArgs<'_> {
+    fn to_json(&self) -> serde_json::Value {
+        use serde_json::json;
+        let lod2: Vec<_> = self
+            .lod2
+            .iter()
+            .map(|(bit, path)| {
+                let state = SOURCE_INFO.iter().find(|s| s.bit == *bit).map_or("", |s| s.id.trim_start_matches("lod2-"));
+                json!({"state": state, "path": file_name(path)})
+            })
+            .collect();
+        let overlay: Vec<_> = self
+            .overlay
+            .iter()
+            .map(|(path, class)| {
+                let class = birdokulo_map_format::ADDED_LINE_CLASSES.iter().find(|c| c.0 == *class).map_or("", |c| c.1);
+                json!({"path": file_name(path), "class": class})
+            })
+            .collect();
+        json!({
+            "input": file_name(self.input),
+            "max_zoom": self.max_zoom,
+            "buildings": self.buildings.is_some(),
+            "buildings_bbox": self.buildings.map_or(&[][..], |(boxes, _)| boxes.as_slice()),
+            "building_bands": self.buildings.map(|(_, bands)| *bands),
+            "lod2": lod2,
+            "terrain": self.terrain.map(file_name),
+            "lang": self.lang,
+            "sea": self.sea,
+            "sea_guess": self.sea_guess,
+            "water": self.water.map(file_name),
+            "utilities": self.utilities,
+            "context": self.context.iter().map(|p| file_name(p)).collect::<Vec<_>>(),
+            "context_max_zoom": self.context_max_zoom,
+            "overlay": overlay,
+            "addon_of": self.addon_of.map(file_name),
+            "strips": self.strips,
+        })
+    }
+}
+
+/// A path's last component – a base's `meta.json` as its directory's name – without the directories above it.
+fn file_name(path: &std::path::Path) -> String {
+    let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+    match name(path) {
+        Some(n) if n == "meta.json" => path.parent().and_then(name).unwrap_or(n),
+        Some(n) => n,
+        None => path.to_string_lossy().into_owned(),
+    }
 }
 
 fn parse_bbox(s: &str) -> Result<[f64; 4], String> {
@@ -350,6 +440,7 @@ fn build(
     terrain: Option<&std::path::Path>,
     lang: Option<&str>,
     layers: &Layers,
+    args: &serde_json::Value,
 ) -> Result<()> {
     if max_zoom > 16 {
         bail!("--max-zoom above 16 is not supported");
@@ -677,9 +768,16 @@ fn build(
         "full"
     };
     let name = input.file_name().and_then(|n| n.to_str()).unwrap_or("input").replace(['"', '\\'], "");
+    // The program and its effective options (0.3.1): how this set was built, machine-readable. They come after the
+    // top-level "version" (the tile format), which `pack` and `serve` find as the first "version" in the text.
+    let generator = format!("{{\"name\": \"birdokulo-map-prep\", \"version\": \"{}\"}}", env!("CARGO_PKG_VERSION"));
+    let built = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or("null".to_owned(), |d| format!("\"{}\"", osm::iso_date(d.as_secs() as i64)));
+    let args = serde_json::to_string(args)?;
     let meta = format!(
         "{{\n  \"format\": \"birdokulo-map-tiles\",\n  \"version\": {VERSION},\n  \"tiles\": \"{{z}}/{{x}}/{{y}}.bmt\",\n  \
-         \"layer\": \"{layer}\",\n  \"minzoom\": 0,\n  \"maxzoom\": {max_zoom},\n  \"bounds\": [{west:.5}, {south:.5}, {east:.5}, {north:.5}],\n  \
+         \"layer\": \"{layer}\",\n  \"generator\": {generator},\n  \"built\": {built},\n  \"args\": {args},\n  \"minzoom\": 0,\n  \"maxzoom\": {max_zoom},\n  \"bounds\": [{west:.5}, {south:.5}, {east:.5}, {north:.5}],\n  \
          \"attribution\": \"© OpenStreetMap contributors, ODbL 1.0\",\n  \"source\": \"{name}\",\n  \
          \"data_date\": {data_date},\n  \"lang\": {lang},\n  \"buildings\": {building_count},\n  \"sources\": [\n    {sources}\n  ],\n  \"tile_count\": {total_tiles},\n  \"bytes\": {total_bytes},\n  \"read_seconds\": {read_seconds:.1},\n  \
          \"total_seconds\": {seconds:.1},\n  \"zooms\": [\n    {}\n  ]\n}}\n",
@@ -691,4 +789,44 @@ fn build(
         total_bytes as f64 / 1e6
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_args_carry_no_directories() {
+        let lod2 = vec![(birdokulo_map_format::lod2_source("be").unwrap(), PathBuf::from("/data/lod2/be"))];
+        let buildings = (vec![[13.3, 52.48, 13.45, 52.55]], 16);
+        let context = vec![PathBuf::from("../osm/poland-band.osm.pbf")];
+        let args = BuildArgs {
+            input: std::path::Path::new("/srv/osm/germany-latest.osm.pbf"),
+            max_zoom: 14,
+            buildings: Some(&buildings),
+            lod2: &lod2,
+            terrain: Some(std::path::Path::new("dem/dgm200/dgm200_utm32s.tif")),
+            lang: Some("de"),
+            sea: true,
+            sea_guess: false,
+            water: Some(std::path::Path::new("/data/water/water-polygons-split-4326/")),
+            utilities: false,
+            context: &context,
+            context_max_zoom: 10,
+            overlay: &[],
+            addon_of: Some(std::path::Path::new("/tiles/de-base/meta.json")),
+            strips: 8,
+        }
+        .to_json();
+        let text = args.to_string();
+        assert!(!text.contains('/'), "{text}");
+        assert_eq!(args["input"], "germany-latest.osm.pbf");
+        assert_eq!(args["lod2"][0]["state"], "be");
+        assert_eq!(args["lod2"][0]["path"], "be");
+        assert_eq!(args["water"], "water-polygons-split-4326");
+        assert_eq!(args["addon_of"], "de-base");
+        assert_eq!(args["building_bands"], 16);
+        assert_eq!(args["lang"], "de");
+        assert_eq!(args["context"][0], "poland-band.osm.pbf");
+    }
 }
