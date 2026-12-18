@@ -774,3 +774,50 @@ fn a_place_typed_with_an_error_beside_a_name_is_the_big_place() {
         assert_eq!(store.search("Obere Königsstraße 3, Kastel", 5)[0].place, "Kassel");
     }
 }
+
+/// G-2 (0.3.1): a street by a former name – OpenStreetMap's `old_name`, kept as a named place of category
+/// `old_name` – is today's street, with the former name in the answer.
+#[test]
+fn a_former_street_name_finds_the_street_today() {
+    let mut index = Index::new();
+    let mut add = |street: &str, number: &str, place: &str, area: &str, lon: f64, name: &str, category: &str| {
+        let mut r = record(street, number, place, "");
+        (r.area, r.lon, r.lat, r.name, r.category) = (area.into(), lon, 52.37, name.into(), category.into());
+        r.postcode = if number.is_empty() { String::new() } else { "30159".into() };
+        assert!(index.add(&r), "{r:?}");
+    };
+    for n in ["1", "2", "3"] {
+        add("Platz der Menschenrechte", n, "Hannover", "03241001", 9.739, "", "");
+    }
+    add("Platz der Menschenrechte", "", "Hannover", "03241001", 9.7391, "Trammplatz", crate::names::FORMER_NAME);
+    // A namesake today's street in another town, far away: not what the former name names.
+    add("Platz der Menschenrechte", "1", "Musterstadt", "03241002", 13.4, "", "");
+    let frozen = crate::frozen::Frozen::open(index.to_bytes()).unwrap();
+    for store in [&index as &dyn Geocoder, &frozen] {
+        for query in ["Trammplatz 2, Hannover", "Trammplatz 2", "Trammplatz 2, 30159 Hannover"] {
+            let hits = store.search(query, 5);
+            let hit = &hits[0];
+            assert_eq!(hit.quality, Quality::Exact, "{query}: {hits:?}");
+            assert_eq!(hit.label, "Platz der Menschenrechte 2, 30159 Hannover", "{query}");
+            assert_eq!(hit.former_name.as_deref(), Some("Trammplatz"), "{query}");
+            assert!(hit.score < 1.0, "below today's name");
+            assert!(hits.iter().all(|h| h.place == "Hannover"), "{query}: {hits:?}");
+        }
+        let street = &store.search("Trammplatz, Hannover", 5)[0];
+        assert_eq!((street.quality, street.street.as_str()), (Quality::Street, "Platz der Menschenrechte"));
+        assert_eq!(street.former_name.as_deref(), Some("Trammplatz"));
+        // Not a named place of its own; today's name has no former name in the answer.
+        assert!(store.search("Trammplatz", 5).iter().all(|h| h.quality != Quality::Name));
+        let today = &store.search("Platz der Menschenrechte 2, Hannover", 5)[0];
+        assert_eq!((today.score, today.former_name.as_deref()), (1.0, None));
+        let fields = Structured {
+            street: "Trammplatz".into(),
+            housenumber: "2".into(),
+            place: "Hannover".into(),
+            ..Default::default()
+        };
+        let hits = store.find(&Query::Structured(&fields), &Options::limit(5));
+        assert_eq!(hits[0].former_name.as_deref(), Some("Trammplatz"));
+        assert!(store.search("Trammplatz 2, Musterstadt", 5).is_empty(), "only where the former name was");
+    }
+}

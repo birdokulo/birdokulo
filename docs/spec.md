@@ -118,6 +118,20 @@ For each reading:
 2. **street:** exact key first; otherwise tolerant to typing errors – edit distance 1 for keys up to 8 letters, 2 above;
 3. **house number:** exact, else block/list members, else interpolation, else the street alone (§ 5.4).
 
+**Former street names** (0.3.1, G-2). A street renamed is still looked for by its old name: "Trammplatz 2, Hannover"
+is Platz der Menschenrechte 2. OpenStreetMap keeps the former name of a street in `old_name` on its ways (several
+separated by semicolons); the source module gives each, once per street and municipality, as a named place of category
+`old_name` whose name is the former name and whose street is today's name, at the way's centre (§ 7.2). The search
+takes a street key typed that is the whole name of such an entry – typed exactly, in the natural readings, not while
+the word is unfinished – to the streets of today's name in the same municipality and within 5 km of it, narrowed by
+place and postcode as any street; the answer is today's address, with `former_name` set to the name typed, and scores
+0.05 less – as a typing error, so a street that has that name today comes first. Such an entry is no answer of its
+own. Not used: `old_name:*` with dates or languages, `old_addr:street` on houses, former names in official data (the
+HK-DE format has no field for them, § 7.1). Germany (extract of 2026-12-10, counted with osmium 2026-12-18): 25,970
+street ways with `old_name`, about 7,000 different pairs of today's and former name; a build of Hannover's centre
+gave 29 former names, "Trammplatz 2, Hannover" Platz der Menschenrechte 2 (exact, 0.95). The number a build of
+Germany gives, and its cost in the index: OPEN (needs a rebuild).
+
 ### 5.4 Quality
 
 Every result carries one of:
@@ -413,7 +427,8 @@ Building the index is separate from serving it and reproducible:
    format**: UTF-8 CSV with the header
    `source,street,housenumber,postcode,place,district,area,lon,lat,name,category,importance`, one address or named
    place per line (WGS 84); `name` and `category` (0.2.1) and `importance` (0.2.2, 0 to 100, empty for 0; § 5.6) are
-   empty for an address alone, a named place (§ 5.6) may have an address too. The headers of 0.2.0, without the last
+   empty for an address alone, a named place (§ 5.6) may have an address too. A former street name (0.3.1, § 5.3) is
+   a line with the former name in `name`, `old_name` in `category`, today's name in `street` and no house number. The headers of 0.2.0, without the last
    three, and of 0.2.1, without the last, are still read;
 2. the layers are **matched**, not merged: an OpenStreetMap address that is also official is linked to it; the
    official coordinate wins where both exist. An OpenStreetMap address joins the official street of the same name in
@@ -448,7 +463,10 @@ layout 2: 990.6 MB, 10 MB more than in layout 1; the same answers for 600 of 600
 layout 3: 1,000.4 MB with addresses only, 1,174.2 MB with the named places (2026-12-12; § 5.6, § 5.7). **0.2.2 keeps
 layout 3** and adds two conventions a reader of 0.2.1 does not know: the named places are written the most prominent
 first, and a category may end in U+001F and the importance of the named places that share it – 0.2.1 would show that
-in `category`, a file of 0.2.1 read by 0.2.2 ranks by the categories' weights alone. It is
+in `category`, a file of 0.2.1 read by 0.2.2 ranks by the categories' weights alone. **0.3.1 keeps layout 3** and
+adds the former street names (§ 5.3) as named places of category `old_name`; 0.3.0 reading such a file would answer
+them as named places ("Trammplatz, Platz der Menschenrechte, Hannover"), and 0.3.1 reading a file of 0.3.0 finds no
+former names. It is
 written beside its target and renamed. Typing errors are found by walking the key maps
 with one row of the edit-distance table per character, computed as the walk goes (since 0.2.3; before, a Levenshtein
 automaton built ahead): it visits only the keys that can match, and a word of more than 63 characters is compared only

@@ -744,6 +744,13 @@
             ],
             "description": "The district, if there is one."
           },
+          "former_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the query named the street by a former name (OpenStreetMap's `old_name`): that name, as written –\n`street` and `label` give today's. None otherwise. Since 0.3.1; needs an index built by 0.3.1 or later."
+          },
           "housenumbers": {
             "type": "array",
             "items": {

@@ -214,6 +214,11 @@ export interface components {
             distance?: number | null;
             /** @description The district, if there is one. */
             district?: string | null;
+            /**
+             * @description Where the query named the street by a former name (OpenStreetMap's `old_name`): that name, as written –
+             *     `street` and `label` give today's. None otherwise. Since 0.3.1; needs an index built by 0.3.1 or later.
+             */
+            former_name?: string | null;
             /** @description The house numbers found. */
             housenumbers: string[];
             /** @description The address in one line. */

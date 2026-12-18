@@ -70,6 +70,7 @@ async fn options_fields_health_and_data() {
         get(&router, "/api/v1/search/structured?street=Musterstra%C3%9Fe&housenumber=7-9&place=Musterstadt").await;
     assert_eq!((status, hits(&body)[0].quality), (StatusCode::OK, QualityView::Block));
     assert!(body.contains(r#""municipality_key":null"#), "the new fields are always there");
+    assert!(body.contains(r#""former_name":null"#));
     assert_eq!(get(&router, "/api/v1/search/structured?housenumber=7").await.0, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(get(&router, "/api/v1/search?q=x&lat=52").await.0, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(get(&router, "/api/v1/search?q=x&bbox=1,2").await.0, StatusCode::UNPROCESSABLE_ENTITY);

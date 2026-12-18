@@ -128,6 +128,9 @@ pub struct Hit {
     pub category: Option<String>,
     /// How far the address lies from the point of a reverse search, in metres (spec § 5.7).
     pub distance: Option<f64>,
+    /// The former name of the street that the query named, where it found today's street by it (spec § 5.3):
+    /// "Trammplatz" for Platz der Menschenrechte in Hannover.
+    pub former_name: Option<String>,
     /// How many addresses the place has: for ranking, not part of the answer.
     #[serde(skip)]
     pub place_size: usize,
@@ -1283,8 +1286,18 @@ fn resolve(store: &impl Store, reading: &Reading, unfinished: &Unfinished) -> Ve
             }
         }
     }
+    // Former names (spec § 5.3): a street known by a name it no longer has, answered with today's.
+    let former =
+        if reading.natural && !street_unfinished { former(store, &street_key, among.as_deref()) } else { vec![] };
     let mut out = Vec::new();
-    for (id, errors, completed) in found {
+    for (id, errors, completed, former) in found
+        .into_iter()
+        .map(|(id, e, c)| (id, e, c, None))
+        .chain(former.into_iter().map(|(id, name)| (id, 0, false, Some(name))))
+    {
+        if former.is_some() && out.iter().any(|(_, street)| *street == id) {
+            continue;
+        }
         let mut hit = answer(&store.street(id), reading.numbers.as_ref(), store);
         hit.place_size = store.place_size(id);
         hit.matched.place_errors = place_errors;
@@ -1301,8 +1314,47 @@ fn resolve(store: &impl Store, reading: &Reading, unfinished: &Unfinished) -> Ve
         };
         let natural = if reading.natural { 0.0 } else { 0.05 };
         let errors = (errors + place_errors) as f64 * 0.05;
-        hit.score = ((base - natural - errors) * 100.0_f64).round().max(0.0) / 100.0;
+        let by_former = if former.is_some() { FORMER_NAME_COST } else { 0.0 };
+        hit.score = ((base - natural - errors - by_former) * 100.0_f64).round().max(0.0) / 100.0;
+        hit.former_name = former;
         out.push((hit, id));
+    }
+    out
+}
+
+/// What finding a street by a former name costs: as much as a typing error – today's name of a street comes first.
+const FORMER_NAME_COST: f64 = 0.05;
+/// How far today's street may lie from where its former name was recorded, in metres: a former name of one street of
+/// a place, not of a namesake street in a neighbouring town.
+const FORMER_NEAR: f64 = 5_000.0;
+/// How many named places of a key are looked at for former names at most.
+const FORMER_CANDIDATES: usize = 2_000;
+
+/// The streets a former name names today (spec § 5.3), among `among` where the query narrows down by place or
+/// postcode: the named places of category [`crate::names::FORMER_NAME`] whose whole name is the key typed, each
+/// leading to the streets of its today's name in the same municipality and near it. With the former name as written.
+fn former(store: &impl Store, wanted: &str, among: Option<&[usize]>) -> Vec<(usize, String)> {
+    let mut out: Vec<(usize, String)> = Vec::new();
+    for id in store.names_by_key(wanted).into_iter().take(FORMER_CANDIDATES) {
+        let named = store.named(id);
+        if crate::names::split_category(named.category).0 != crate::names::FORMER_NAME
+            || key(named.name) != wanted
+            || named.street.is_empty()
+        {
+            continue;
+        }
+        let point = (named.lat, named.lon);
+        for street in store.streets_by_key(&key(named.street)) {
+            if among.is_some_and(|ids| ids.binary_search(&street).is_err()) || out.iter().any(|(s, _)| *s == street) {
+                continue;
+            }
+            let view = store.street(street);
+            let (lon, lat) = view.centre();
+            if !same_area(view.area, named.area) || metres((lat, lon), point) > FORMER_NEAR {
+                continue;
+            }
+            out.push((street, named.name.to_owned()));
+        }
     }
     out
 }
@@ -1507,6 +1559,7 @@ fn places(store: &impl Store, query: &str, unfinished: bool) -> Vec<Hit> {
                 name: None,
                 category: None,
                 distance: None,
+                former_name: None,
                 place_size: size,
                 prominence: 0,
                 matched: Matched {
@@ -1557,6 +1610,7 @@ pub(crate) fn answer(street: &StreetView, numbers: Option<&HouseNumbers>, store:
         name: None,
         category: None,
         distance: None,
+        former_name: None,
         place_size: 0,
         prominence: 0,
         matched: Matched::default(),

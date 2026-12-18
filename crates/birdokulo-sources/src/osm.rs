@@ -24,7 +24,7 @@
 
 use std::{collections::HashMap, path::Path};
 
-use birdokulo_core::Record;
+use birdokulo_core::{FORMER_NAME, Record};
 use osmpbf::{Element, ElementReader, RelMemberType};
 
 /// City states: their municipality is the state (admin_level 4); a level-8 boundary inside is not a place.
@@ -41,6 +41,8 @@ pub struct Counts {
     pub named: usize,
     /// Ways left out because a relation they belong to is the same named place (0.2.3).
     pub duplicates: usize,
+    /// Former street names read (0.3.1): each `old_name` of a street once per municipality.
+    pub former: usize,
 }
 
 /// The tags that make a named object a named place, in the order that names its category where it has several
@@ -94,6 +96,25 @@ const ONLY: [(&str, &[&str]); 4] = [
     ("landuse", &["recreation_ground"]),
 ];
 
+/// The values of `highway` that are streets with houses, whose `old_name` is a former street name (0.3.1) – not a bus
+/// stop or a motorway.
+const STREETS: [&str; 14] = [
+    "primary",
+    "secondary",
+    "tertiary",
+    "unclassified",
+    "residential",
+    "living_street",
+    "pedestrian",
+    "service",
+    "road",
+    "trunk",
+    "footway",
+    "path",
+    "cycleway",
+    "track",
+];
+
 /// What a station's category of Deutsche Bahn (`railway:station_category`, 1 the biggest to 7) adds to its
 /// importance (spec § 5.6, 0.2.3): the size of a station, so that "Hauptbahnhof" alone is a big one.
 fn station_importance(category: &str) -> u8 {
@@ -143,6 +164,7 @@ struct Address {
 fn address<'a>(tags: impl Iterator<Item = (&'a str, &'a str)> + Clone) -> Option<Result<Address, ()>> {
     let mut a = Address::default();
     let mut hamlet = String::new();
+    let (mut highway, mut old_name) = (false, String::new());
     for (k, v) in tags.clone() {
         match k {
             "addr:housenumber" => a.housenumber = v.to_owned(),
@@ -155,8 +177,20 @@ fn address<'a>(tags: impl Iterator<Item = (&'a str, &'a str)> + Clone) -> Option
             "wikidata" => a.importance += 40,
             "wikipedia" => a.importance += 20,
             "railway:station_category" => a.importance += station_importance(v),
+            "highway" => highway = STREETS.contains(&v),
+            "old_name" => old_name = v.trim().to_owned(),
             _ => {}
         }
+    }
+    // A street with a former name (0.3.1, spec § 5.3): the former name as a named place of its own category that
+    // leads to the street's name today. Several former names stay in one, separated by semicolons, as tagged.
+    if highway && !a.name.is_empty() && !old_name.is_empty() && a.housenumber.is_empty() {
+        return Some(Ok(Address {
+            street: std::mem::take(&mut a.name),
+            name: old_name,
+            category: FORMER_NAME.to_owned(),
+            ..Address::default()
+        }));
     }
     if a.district.is_empty() {
         a.district = hamlet;
@@ -213,6 +247,31 @@ fn record(a: Address, area: String, lat: f64, lon: f64) -> Record {
         category: a.category,
         importance: a.importance.min(100),
     }
+}
+
+/// The records of a street's former names (0.3.1): one per name of its `old_name` (separated by semicolons), each
+/// once per street and municipality – `seen` holds those given – and none that is the street's name today.
+fn former_names(
+    a: &Address,
+    area: &str,
+    lat: f64,
+    lon: f64,
+    seen: &mut std::collections::HashSet<(String, String, String)>,
+) -> Vec<Record> {
+    let mut out = Vec::new();
+    for name in a.name.split(';').map(str::trim).filter(|n| !n.is_empty() && *n != a.street) {
+        if seen.insert((name.to_owned(), a.street.clone(), area.to_owned())) {
+            let one = Address {
+                name: name.to_owned(),
+                street: a.street.clone(),
+                place: a.place.clone(),
+                category: FORMER_NAME.to_owned(),
+                ..Address::default()
+            };
+            out.push(record(one, area.to_owned(), lat, lon));
+        }
+    }
+    out
 }
 
 /// What an area adds to a named place's importance (spec § 5.6), by square metres.
@@ -500,6 +559,8 @@ pub fn read(path: &Path, mut emit: impl FnMut(Record)) -> Result<Counts, OsmErro
         })
         .collect();
     let grid = Grid::new(&boundaries);
+    // Former names already given: (former name, street, municipality key) – a street is mapped as many ways.
+    let mut former: std::collections::HashSet<(String, String, String)> = std::collections::HashSet::new();
     let mut place = |mut a: Address, lat: f64, lon: f64, emit: &mut dyn FnMut(Record)| {
         // A municipality first, then a kreisfreie Stadt, the city state last.
         let found = grid.near(lat, lon).map(|i| &boundaries[i]).filter(|b| b.contains(lat, lon)).min_by_key(|b| b.rank);
@@ -512,6 +573,13 @@ pub fn read(path: &Path, mut emit: impl FnMut(Record)) -> Result<Counts, OsmErro
                     return;
                 }
             }
+        }
+        if a.category == FORMER_NAME {
+            for r in former_names(&a, &area, lat, lon, &mut former) {
+                counts.former += 1;
+                emit(r);
+            }
+            return;
         }
         if !a.name.is_empty() {
             counts.named += 1;
@@ -592,6 +660,35 @@ pub fn read(path: &Path, mut emit: impl FnMut(Record)) -> Result<Counts, OsmErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn former_street_names() {
+        let tags = |list: &'static [(&'static str, &'static str)]| list.iter().copied();
+        let street: &[_] =
+            &[("highway", "residential"), ("name", "Platz der Menschenrechte"), ("old_name", "Trammplatz")];
+        let a = address(tags(street)).unwrap().unwrap();
+        assert_eq!((a.name.as_str(), a.street.as_str()), ("Trammplatz", "Platz der Menschenrechte"));
+        assert_eq!(a.category, FORMER_NAME);
+        // A bus stop's former name is no street's, and a street without one is nothing.
+        let stop: &[_] = &[("highway", "bus_stop"), ("name", "Markt"), ("old_name", "Altmarkt")];
+        assert!(address(tags(stop)).is_none());
+        assert!(address(tags(&[("highway", "residential"), ("name", "Weg")])).is_none());
+        // Several former names, each once per street and municipality; today's name is no former one.
+        let mut seen = std::collections::HashSet::new();
+        let several = Address {
+            name: "Adolf-Hitler-Platz; Kaiserplatz;Platz der Republik".into(),
+            street: "Platz der Republik".into(),
+            place: "Musterstadt".into(),
+            category: FORMER_NAME.into(),
+            ..Address::default()
+        };
+        let records = former_names(&several, "12345678", 52.0, 13.0, &mut seen);
+        let names: Vec<&str> = records.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Adolf-Hitler-Platz", "Kaiserplatz"]);
+        assert!(records.iter().all(|r| r.street == "Platz der Republik" && r.housenumber.is_empty()));
+        assert!(former_names(&several, "12345678", 52.001, 13.0, &mut seen).is_empty(), "another way of the street");
+        assert_eq!(former_names(&several, "87654321", 50.0, 9.0, &mut seen).len(), 2, "a namesake elsewhere");
+    }
 
     #[test]
     fn named_places_and_their_category() {

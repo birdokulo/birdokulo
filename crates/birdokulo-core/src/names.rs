@@ -62,6 +62,11 @@ pub(crate) struct NamedView<'a> {
     pub(crate) place_size: usize,
 }
 
+/// The category of a former street name (spec § 5.3, § 7.2): a named place whose name is the street's former name
+/// (OpenStreetMap's `old_name`) and whose street is its name today. Not an answer of its own: it leads a search to
+/// today's street.
+pub const FORMER_NAME: &str = "old_name";
+
 /// A part of a name – the rest from a word on, or one word – is a key of its own from this many characters:
 /// "Berliner Fernsehturm" is found by "Fernsehturm", "Apotheke am Markt" by "Apotheke" and by "Markt".
 const PART_MIN: usize = 4;
@@ -260,6 +265,9 @@ pub(crate) fn find(store: &impl Store, reading: &Reading, unfinished: Option<&st
     let mut out = Vec::new();
     for (id, errors, completed) in found {
         let named = store.named(id);
+        if split_category(named.category).0 == FORMER_NAME {
+            continue;
+        }
         if postcode.is_some_and(|p| !named.postcode.is_empty() && named.postcode != p) {
             continue;
         }
