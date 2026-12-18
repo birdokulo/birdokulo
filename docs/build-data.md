@@ -273,9 +273,9 @@ index is built apart and finds both spellings where OpenStreetMap has them (**OP
 
 Which to take: `--lang de` for a German-language app or a map for German readers; no `--lang` for a map that shows
 places as they are signposted, the bilingual ones included. One tile set has one language; for both, build two. The
-monthly tile sets of the project are built **without** `--lang` (local names) – nothing in the project decides that
-its map is German-only, and the bilingual names are those signposted in Lusatia; whether they should use `--lang de`
-is **OPEN** (maintainer).
+monthly tile sets of the project are built **without** `--lang` (local names, as signposted – the bilingual ones in
+Lusatia and North Frisia included; decided by the maintainer, 2026-12-18). For a German-only map build with
+`--lang de` yourself.
 
 | Option | What it does |
 |---|---|

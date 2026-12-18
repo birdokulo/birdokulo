@@ -115,8 +115,10 @@ Release:
 
 - **"For hosts"** in every release's notes, checked by `scripts/release-version.py`; until 1.0 new visible behaviour
   of the map engine comes as an option first and becomes the default in a later minor release
-  ([stability](stability.md#rules-before-10)). A proposal for how long tile format 8 and index layout 3 stay valid,
-  and a rough plan to 1.0 ([stability](stability.md#how-long-the-file-formats-stay-valid); both OPEN: maintainer).
+  ([stability](stability.md#rules-before-10)). How long tile format 8 and index layout 3 stay valid: not
+  changed before 2027-04-01, a change announced a minor release ahead, the previous tile format served and built
+  for 6 months after it ([stability](stability.md#how-long-the-file-formats-stay-valid)); a rough plan to 1.0
+  (OPEN: maintainer).
 
 ## [0.3.0] – 2026-12-17
 

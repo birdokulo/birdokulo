@@ -64,7 +64,7 @@ From 1.0 on: [semantic versioning](https://semver.org/) for everything listed ab
 
 ## How long the file formats stay valid
 
-**(proposal, OPEN: maintainer)** – not yet decided; until it is, only the rules above hold.
+Decided by the maintainer, 2026-12-18.
 
 The formats of 0.3 are **tile format 8** (`.bmt`, `.bmap`; since 0.2.0) and **index layout 3** (`.birdokulo`; since
 0.2.1). For them and their successors before 1.0:
