@@ -314,10 +314,10 @@ function (CI checks that it compiles as C99 and matches the library's symbols). 
 and byte buffers; strings the library returns stay valid until the next call of the same function on the same map;
 the library owns its buffers (tile bytes, points), so a host needs no allocator. One map is used from one thread.
 
-**ABI version:** `birdokulo_map_abi_version()` returns `major << 16 | minor` – today **1.5** (`BIRDOKULO_MAP_ABI_MAJOR`,
+**ABI version:** `birdokulo_map_abi_version()` returns `major << 16 | minor` – today **1.6** (`BIRDOKULO_MAP_ABI_MAJOR`,
 `_MINOR` in the header). A minor version only adds functions; a major version changes or removes one. Check it
 before the first call: the same major and at least the minor the host was written for. The ABI version is separate
-from the release version (0.2.0 ships ABI 1.1, 0.2.1 ABI 1.2, 0.2.2 ABI 1.3, 0.2.3 to 0.2.5 ABI 1.4, 0.2.6 ABI 1.5). The header declares its functions
+from the release version (0.2.0 ships ABI 1.1, 0.2.1 ABI 1.2, 0.2.2 ABI 1.3, 0.2.3 to 0.2.5 ABI 1.4, 0.2.6 to 0.3.0 ABI 1.5, 0.3.1 ABI 1.6). The header declares its functions
 `extern "C"` for C++ hosts (since 0.2.2; before, a C++ host had to wrap the `#include` itself).
 
 **Errors are values:** `birdokulo_map_new` returns NULL when the GPU cannot draw; `birdokulo_map_error(NULL)` then
@@ -452,6 +452,12 @@ size, tiles and settings, `present` returns 1 in between (see "Flutter without a
 New in ABI 1.5 (0.2.6): `birdokulo_map_set_label_fade` and `_label_fade` – labels that fade in and out (see
 "Labels"). The WASM module has them as `set_label_fade` and `label_fade`, and its `abi_version()` says 1.5; the
 TypeScript SDK as `labelFade` and `setLabelFade`, the Flutter package as `MapEngine.setLabelFade`.
+
+New in ABI 1.6 (0.3.1): `birdokulo_map_is_moving` – the camera moves by itself, not just labels fading (see
+"Animated flights"); WASM `is_moving`, TypeScript `isMoving()`, Flutter `MapEngine.isMoving`. And
+`birdokulo_map_android_window_from_surface` and `_android_release_window` – a `Surface`'s window from a host's own JNI
+code (see "Android without the Flutter package"; on other platforms they return NULL); the web has nothing like them.
+The WASM module's `abi_version()` says 1.6.
 
 ## Embedding
 
@@ -627,7 +633,7 @@ A host that uses only the C ABI draws into an `ANativeWindow` (kind 4). Where th
 – a `NativeActivity`, as `examples/hosts/android/` – it passes that window; nothing else is needed (proved in CI,
 above). Where the window comes from Java or Kotlin as an `android.view.Surface` – a `SurfaceView`'s holder, a
 `TextureView`'s `SurfaceTexture`, a `SurfaceProducer` – something must call the NDK's `ANativeWindow_fromSurface`,
-which takes a `JNIEnv`. Two ways, both without `birdokulo_sdk` (since 0.2.4):
+which takes a `JNIEnv`. Three ways, all without `birdokulo_sdk` (since 0.2.4; the third since 0.3.1):
 
 1. **The library's own JNI functions.** Every Android library of the release (`birdokulo_map_ffi-android-*.so`,
    put into `jniLibs/<abi>/libbirdokulo_map_ffi.so`) exports two JNI functions for a class
@@ -654,6 +660,14 @@ which takes a `JNIEnv`. Two ways, both without `birdokulo_sdk` (since 0.2.4):
    class twice: with `birdokulo_sdk` in the same app, use the package's.
 2. **A JNI function of the host's own** in C: `ANativeWindow *w = ANativeWindow_fromSurface(env, surface);` (header
    `<android/native_window_jni.h>`, link `-landroid`), later `ANativeWindow_release(w)`.
+3. **The library's plain C functions** (ABI 1.6, since 0.3.1) – the same as the JNI functions of way 1, but without a
+   fixed class name: `birdokulo_map_android_window_from_surface(env, surface)` takes the calling thread's `JNIEnv *`
+   and a JNI reference (`jobject`) to the `Surface` and returns the `ANativeWindow *` with a reference of its own
+   (NULL if there is none); `birdokulo_map_android_release_window(window)` gives it back. A host calls them from JNI
+   code of its own with any class name, or through FFI where it holds a `JNIEnv` (Dart's `package:jni`, for
+   instance), and needs neither the NDK's headers nor `-landroid`. On other platforms they exist (the header is the
+   same everywhere), return NULL and do nothing. Checked: they compile for `aarch64-linux-android` and refuse null
+   arguments (unit test); a host that calls them on a device: OPEN.
 
 Either way the window's lifetime is the host's: when the surface goes (`surfaceDestroyed`, `onSurfaceCleanup`) call
 `birdokulo_map_set_surface(map, 4, NULL, NULL)` first – the map lets the window go once the GPU is done with it –,

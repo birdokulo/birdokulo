@@ -24,6 +24,10 @@ For hosts:
   and halts alone. A station shows where bit 8 or bit 32 is set, so your masks without 32 show what they showed
   before; for stations without points of interest set 32 and leave out 8. The default mask is now 63 (all; before 31,
   the same labels) – `set_label_mask` returns 63 where it returned 31.
+- **Android zero-copy without the fixed Kotlin class:** `birdokulo_map_android_window_from_surface(env, surface)`
+  and `birdokulo_map_android_release_window(window)` do what the JNI functions of `org.birdokulo.sdk.BirdokuloNative`
+  do, as plain C functions: call them from your own JNI code with any class name (or through FFI with a `JNIEnv`)
+  and pass the window to `birdokulo_map_new_for_surface` / `_set_surface` as kind 4. The JNI functions stay.
 - **C ABI 1.6:** the functions above and below are new; a host written for 1.5 runs unchanged. The Flutter package
   now needs a library with 1.6.
 

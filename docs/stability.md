@@ -35,11 +35,12 @@ interface's keys – may change in any release.
 - **File formats – only the current one:** a release reads the files it writes and refuses others with a message
   that names the version it reads; data is built again for it. 0.2.0: index layout 2; 0.2.1: index layout 3 (reverse
   geocoding and named places); tile format 8 (0.2.2: unchanged; `meta.json` gains `"layer"`).
-- **C ABI:** `birdokulo_map_abi_version()` gives major and minor (0.2.0: 1.1, 0.2.1: 1.2, 0.2.2: 1.3, 0.2.3: 1.4, 0.2.6: 1.5). The major rises
+- **C ABI:** `birdokulo_map_abi_version()` gives major and minor (0.2.0: 1.1, 0.2.1: 1.2, 0.2.2: 1.3, 0.2.3: 1.4, 0.2.6: 1.5, 0.3.1: 1.6). The major rises
   with every change that breaks a host built against an older header; adding a function raises the minor. A host checks it once
   at start – the Flutter package refuses a library with another major or an older minor.
 - **JNI functions on Android** (since 0.2.4): part of the C ABI's version – a change to their class name or
-  signatures raises its major, a new one its minor.
+  signatures raises its major, a new one its minor. Since 0.3.1 (1.6) the same as plain C functions
+  (`birdokulo_map_android_window_from_surface`, `_release_window`), for hosts with a class name of their own.
 - **WASM module:** a public interface of its own since 0.2.1, for hosts that load it without the TypeScript SDK. Its
   `abi_version()` returns the same number as the C ABI's (`major << 16 | minor`), and the same rules hold: the major
   rises when an export changes or goes, the minor when one is added – the module and the C ABI expose the engine 1:1,

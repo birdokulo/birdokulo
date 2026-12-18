@@ -4,14 +4,15 @@
 //! it again (`packages/flutter/android/`, class `org.birdokulo.sdk.BirdokuloNative`). Public since 0.2.4 beside the C
 //! ABI and versioned with it (docs/stability.md): any Android host may declare that class and use them, without the
 //! Flutter package (docs/map.md, "Android without the Flutter package"). Their names and signatures do not change
-//! without the C ABI's major rising.
+//! without the C ABI's major rising. Since 0.3.1 (ABI 1.6) the same as plain C functions, for hosts whose own JNI
+//! code holds the `JNIEnv` (`birdokulo_map_android_window_from_surface`, `crate::v16`).
 
 use std::ffi::c_void;
 
 #[link(name = "android")]
 unsafe extern "C" {
-    fn ANativeWindow_fromSurface(env: *mut c_void, surface: *mut c_void) -> *mut c_void;
-    fn ANativeWindow_release(window: *mut c_void);
+    pub(crate) fn ANativeWindow_fromSurface(env: *mut c_void, surface: *mut c_void) -> *mut c_void;
+    pub(crate) fn ANativeWindow_release(window: *mut c_void);
 }
 
 /// `BirdokuloNative.windowFromSurface(surface: Surface): Long` – the window with a reference of its own (0 if there

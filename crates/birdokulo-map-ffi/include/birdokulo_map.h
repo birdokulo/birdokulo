@@ -233,11 +233,19 @@ int32_t birdokulo_map_set_surface(BirdokuloMap *map, uint32_t kind, void *handle
 double birdokulo_map_set_label_fade(BirdokuloMap *map, double ms);
 double birdokulo_map_label_fade(BirdokuloMap *map);
 
-// 1.6 (birdokulo 0.3.1) – docs/map.md, "Gestures and animations".
+// 1.6 (birdokulo 0.3.1) – docs/map.md, "Animated flights".
 // 1 while the camera moves by itself (a flight: ease_to, fit_bounds_animated; a fling), else 0. Unlike is_animating
 // it stays 0 while only labels fade: the camera stands still. Direct moves (a host's gestures) are the host's to
 // know; view_revision counts them.
 int32_t birdokulo_map_is_moving(BirdokuloMap *map);
+
+// 1.6 (birdokulo 0.3.1) – Android (docs/map.md, "Android without the Flutter package"): what the JNI functions of
+// org.birdokulo.sdk.BirdokuloNative do, as plain C functions for a host's own JNI code (any class name). env: the
+// calling thread's JNIEnv *, surface: a JNI reference to an android.view.Surface (jobject). Returns its
+// ANativeWindow * with a reference of its own – kind 4 of new_for_surface and set_surface –, NULL if there is none;
+// release it once no map draws into it. Elsewhere they exist, return NULL and do nothing.
+void *birdokulo_map_android_window_from_surface(void *env, void *surface);
+void birdokulo_map_android_release_window(void *window);
 
 #ifdef __cplusplus
 }
