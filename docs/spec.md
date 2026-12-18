@@ -118,6 +118,20 @@ For each reading:
 2. **street:** exact key first; otherwise tolerant to typing errors – edit distance 1 for keys up to 8 letters, 2 above;
 3. **house number:** exact, else block/list members, else interpolation, else the street alone (§ 5.4).
 
+**Former street names** (0.3.1, G-2). A street renamed is still looked for by its old name: "Trammplatz 2, Hannover"
+is Platz der Menschenrechte 2. OpenStreetMap keeps the former name of a street in `old_name` on its ways (several
+separated by semicolons); the source module gives each, once per street and municipality, as a named place of category
+`old_name` whose name is the former name and whose street is today's name, at the way's centre (§ 7.2). The search
+takes a street key typed that is the whole name of such an entry – typed exactly, in the natural readings, not while
+the word is unfinished – to the streets of today's name in the same municipality and within 5 km of it, narrowed by
+place and postcode as any street; the answer is today's address, with `former_name` set to the name typed, and scores
+0.05 less – as a typing error, so a street that has that name today comes first. Such an entry is no answer of its
+own. Not used: `old_name:*` with dates or languages, `old_addr:street` on houses, former names in official data (the
+HK-DE format has no field for them, § 7.1). Germany (extract of 2026-12-10, counted with osmium 2026-12-18): 25,970
+street ways with `old_name`, about 7,000 different pairs of today's and former name; a build of Hannover's centre
+gave 29 former names, "Trammplatz 2, Hannover" Platz der Menschenrechte 2 (exact, 0.95). The number a build of
+Germany gives, and its cost in the index: OPEN (needs a rebuild).
+
 ### 5.4 Quality
 
 Every result carries one of:
@@ -157,6 +171,21 @@ come first (OPEN). Against 0.2.3, 7 of 4,098 queries (the 200 places in full and
 without a typing error, starts of 60 addresses typed) gave a different first answer: "Brehmsweg" now gives the
 street rather than a school in Brehmweg, and two-letter starts such as "Am " a place one letter away instead of a
 motorway.
+
+**A place typed with an error beside a street or a name** (0.3.1, G-1). A place typed with an error is more likely the
+big place than a village one letter away. Among the answers whose place was typed with errors – in the place words,
+or in the part of a named place's name that is its place's name ("Rathaus Kassl" for "Rathaus Kastl") – those in a
+place less than a tenth the size (in addresses) of the biggest one found with as many errors count the error twice
+(another 0.05). "Kassl Rathaus" is the town hall of Kassel, no longer "Rathaus Kastl" – the village's town hall
+carries the village's name and has a Wikidata entry, which outweighed the size before; a street only the village has
+is still found there. Measured 2026-12-18 on Germany (index of 0.3.0, `scripts/measure.py towns`: the 1,000 sample
+addresses as "street number, place" and "street, place", and "Rathaus place", "Bahnhof place" for the 200 largest
+places, each with the two misspellings of the place, counted where the query typed right finds an answer in that
+place): the first answer in the place meant for 1,853 of 1,884 addresses and 1,850 of 1,886 streets (unchanged), and
+626 of 686 named places (0.3.0: 619). Most of the rest are again real names ("Esens", "Rhene") or answers already
+different with the place typed right ("Technisches Rathaus" against "Rathaus"); a smaller place within the size
+factor stays a rival ("Rathaus Moos" for "Moers" before, now a town hall of Bochum by prominence – both wrong). The
+typo measurement of places alone is unchanged (345, 301, 366 of 378).
 
 **Whole names before completions** (0.2.1). Within one quality, an answer found by a whole name – exactly or with
 typing errors – comes before one reached by completing an unfinished word (§ 5.5), whatever the score or size; and a
@@ -359,7 +388,10 @@ A result:
 where the found addresses share one; `state` (ISO 3166-2) and `country` (ISO 3166-1) follow from it: the first two
 digits are the state's key (*Länderschlüssel*, 01 Schleswig-Holstein to 16 Thüringen). Where the data has no key
 (0.2 % of the addresses of Germany, 2026-12-12 – OpenStreetMap addresses, mostly across the border, § 9), all three are `null` – nothing is
-guessed. Every field is always there, `null` where empty.
+guessed. A place answer (`place`) whose addresses lie in several municipalities – OpenStreetMap gives addresses of
+neighbouring municipalities the postal place (`addr:city=Kassel`), official and OpenStreetMap addresses of one city
+merge – has no `municipality_key`, but the `state` and `country` of the key with the most addresses (since 0.3.1; before,
+all three were `null`, F-2). Every field is always there, `null` where empty.
 
 ## 7. Data
 
@@ -395,7 +427,8 @@ Building the index is separate from serving it and reproducible:
    format**: UTF-8 CSV with the header
    `source,street,housenumber,postcode,place,district,area,lon,lat,name,category,importance`, one address or named
    place per line (WGS 84); `name` and `category` (0.2.1) and `importance` (0.2.2, 0 to 100, empty for 0; § 5.6) are
-   empty for an address alone, a named place (§ 5.6) may have an address too. The headers of 0.2.0, without the last
+   empty for an address alone, a named place (§ 5.6) may have an address too. A former street name (0.3.1, § 5.3) is
+   a line with the former name in `name`, `old_name` in `category`, today's name in `street` and no house number. The headers of 0.2.0, without the last
    three, and of 0.2.1, without the last, are still read;
 2. the layers are **matched**, not merged: an OpenStreetMap address that is also official is linked to it; the
    official coordinate wins where both exist. An OpenStreetMap address joins the official street of the same name in
@@ -430,7 +463,10 @@ layout 2: 990.6 MB, 10 MB more than in layout 1; the same answers for 600 of 600
 layout 3: 1,000.4 MB with addresses only, 1,174.2 MB with the named places (2026-12-12; § 5.6, § 5.7). **0.2.2 keeps
 layout 3** and adds two conventions a reader of 0.2.1 does not know: the named places are written the most prominent
 first, and a category may end in U+001F and the importance of the named places that share it – 0.2.1 would show that
-in `category`, a file of 0.2.1 read by 0.2.2 ranks by the categories' weights alone. It is
+in `category`, a file of 0.2.1 read by 0.2.2 ranks by the categories' weights alone. **0.3.1 keeps layout 3** and
+adds the former street names (§ 5.3) as named places of category `old_name`; 0.3.0 reading such a file would answer
+them as named places ("Trammplatz, Platz der Menschenrechte, Hannover"), and 0.3.1 reading a file of 0.3.0 finds no
+former names. It is
 written beside its target and renamed. Typing errors are found by walking the key maps
 with one row of the edit-distance table per character, computed as the walk goes (since 0.2.3; before, a Levenshtein
 automaton built ahead): it visits only the keys that can match, and a word of more than 63 characters is compared only

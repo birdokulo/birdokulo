@@ -62,6 +62,11 @@ pub(crate) struct NamedView<'a> {
     pub(crate) place_size: usize,
 }
 
+/// The category of a former street name (spec § 5.3, § 7.2): a named place whose name is the street's former name
+/// (OpenStreetMap's `old_name`) and whose street is its name today. Not an answer of its own: it leads a search to
+/// today's street.
+pub const FORMER_NAME: &str = "old_name";
+
 /// A part of a name – the rest from a word on, or one word – is a key of its own from this many characters:
 /// "Berliner Fernsehturm" is found by "Fernsehturm", "Apotheke am Markt" by "Apotheke" and by "Markt".
 const PART_MIN: usize = 4;
@@ -260,6 +265,9 @@ pub(crate) fn find(store: &impl Store, reading: &Reading, unfinished: Option<&st
     let mut out = Vec::new();
     for (id, errors, completed) in found {
         let named = store.named(id);
+        if split_category(named.category).0 == FORMER_NAME {
+            continue;
+        }
         if postcode.is_some_and(|p| !named.postcode.is_empty() && named.postcode != p) {
             continue;
         }
@@ -293,10 +301,35 @@ pub(crate) fn find(store: &impl Store, reading: &Reading, unfinished: Option<&st
         // While its name is being typed, a named place ranks with the completions: an abbreviation like "Hamb." or a
         // shop called "Frankf" must not hide the place the typed letters start (§ 5.5, § 5.6).
         let completed = completed || place_completed || name_unfinished;
-        hit.matched = Matched { reading: 0, place_errors, street_errors: errors, completed };
+        // An error in the part of the name that is its place's name is an error in the place (G-1).
+        let place_typed =
+            if place_errors == 0 && errors > 0 && !completed && typed_in_place(&name, &wanted, errors, &named) {
+                errors
+            } else {
+                place_errors
+            };
+        hit.matched = Matched { reading: 0, place_errors, street_errors: errors, completed, place_typed };
         out.push((hit, id));
     }
     out
+}
+
+/// Whether the typing errors of a name lie in the part that is its place's name: "rathauskassl" for "Rathaus Kastl" in
+/// Kastl – the rest typed right, the place's name within `errors`.
+fn typed_in_place(name: &str, wanted: &str, errors: usize, named: &NamedView) -> bool {
+    [named.place_key, named.short_key].iter().filter(|k| k.chars().count() >= COMPLETE_MIN).any(|k| {
+        let suffix = name
+            .strip_suffix(*k)
+            .filter(|rest| !rest.is_empty())
+            .and_then(|rest| wanted.strip_prefix(rest))
+            .is_some_and(|typed| distance(typed, k, errors).is_some());
+        let prefix = name
+            .strip_prefix(*k)
+            .filter(|rest| !rest.is_empty())
+            .and_then(|rest| wanted.strip_suffix(rest))
+            .is_some_and(|typed| distance(typed, k, errors).is_some());
+        suffix || prefix
+    })
 }
 
 /// Whether a named place lies in the place or district asked for: with how many typing errors, and whether only by

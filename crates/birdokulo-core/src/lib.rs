@@ -22,3 +22,4 @@ pub use index::{
     Structured,
 };
 pub use layers::{Layer, Layers};
+pub use names::FORMER_NAME;

@@ -702,3 +702,122 @@ fn sights_before_stations_and_the_biggest_main_station() {
         assert_eq!(names("Tempelhofer Feld")[0], "Tempelhofer Feld");
     }
 }
+
+/// F-2 (0.3.1): a place whose addresses come with several municipality keys – official ones and OpenStreetMap's
+/// `addr:city` in a neighbouring municipality, or without a key – still has a state: that of the key with the most
+/// addresses. Before 0.3.1 it had none ("Kassel", `state: null`).
+#[test]
+fn a_place_of_several_keys_has_the_state_of_most_of_its_addresses() {
+    let mut index = Index::new();
+    let mut add = |source: &str, street: &str, number: usize, area: &str, lon: f64| {
+        let mut r = record(street, &number.to_string(), "Kassel", "");
+        (r.source, r.area, r.lon, r.lat) = (source.into(), area.into(), lon, 51.31);
+        assert!(index.add(&r));
+    };
+    for n in 1..=30 {
+        add("he", "Königsstraße", n, "06611000", 9.49);
+    }
+    // OpenStreetMap: a street of Kassel without a key, and one of a neighbouring municipality with the postal place.
+    add("osm", "Friedrich-Ebert-Straße", 1, "", 9.48);
+    add("osm", "Kasseler Straße", 1, "06633017", 9.52);
+    let frozen = crate::frozen::Frozen::open(index.to_bytes()).unwrap();
+    for store in [&index as &dyn Geocoder, &frozen] {
+        let hits = store.search("Kassel", 5);
+        let place = hits.iter().find(|h| h.quality == Quality::Place).unwrap();
+        assert_eq!((place.state.as_deref(), place.country.as_deref()), (Some("DE-HE"), Some("DE")), "{hits:?}");
+        assert_eq!(place.municipality_key, None, "two municipalities: no key is claimed");
+        assert_eq!(store.search("Kassl", 5)[0].state.as_deref(), Some("DE-HE"));
+    }
+    // Across a state border: Berlin's state, not that of a few addresses in Brandenburg called Berlin.
+    let mut index = Index::new();
+    for n in 1..=20 {
+        let mut r = record("Unter den Linden", &n.to_string(), "Berlin", "");
+        (r.source, r.area, r.lat, r.lon) = ("be".into(), "11000000".into(), 52.52, 13.39);
+        assert!(index.add(&r));
+    }
+    let mut r = record("Berliner Straße", "1", "Berlin", "");
+    (r.area, r.lat, r.lon) = ("12061433".into(), 52.4, 13.5);
+    assert!(index.add(&r));
+    let place = index.search("Berlin", 5).into_iter().find(|h| h.quality == Quality::Place).unwrap();
+    assert_eq!(place.state.as_deref(), Some("DE-BE"));
+}
+
+/// G-1 (0.3.1): a typing error in the place beside a named place or a street: the big place one letter away, not a
+/// village whose name is one letter away as well – "Kassl Rathaus" was "Rathaus Kastl" (0.2.4 to 0.3.0).
+#[test]
+fn a_place_typed_with_an_error_beside_a_name_is_the_big_place() {
+    let mut index = Index::new();
+    let mut add = |street: &str, number: &str, place: &str, lon: f64, name: &str, importance: u8| {
+        let mut r = record(street, number, place, "");
+        (r.lon, r.lat, r.name, r.importance) = (lon, 51.0, name.into(), importance);
+        r.category = if name.is_empty() { String::new() } else { "amenity=townhall".into() };
+        assert!(index.add(&r), "{r:?}");
+    };
+    // The village's town hall carries the village's name and has a Wikidata entry; the city's is just "Rathaus".
+    add("Marktplatz", "", "Kastl", 11.68, "Rathaus Kastl", 60);
+    add("Marktplatz", "1", "Kastl", 11.68, "", 0);
+    add("Obere Königsstraße", "", "Kassel", 9.49, "Rathaus", 0);
+    for n in 1..=40 {
+        add("Obere Königsstraße", &n.to_string(), "Kassel", 9.49, "", 0);
+    }
+    let frozen = crate::frozen::Frozen::open(index.to_bytes()).unwrap();
+    for store in [&index as &dyn Geocoder, &frozen] {
+        for query in ["Kassl Rathaus", "Rathaus Kassl", "Rathaus, Kassl", "Kasel Rathaus"] {
+            let hit = store.search(query, 5).into_iter().next().unwrap();
+            assert_eq!((hit.quality, hit.place.as_str()), (Quality::Name, "Kassel"), "{query}");
+        }
+        // Typed right, each is found where it is.
+        assert_eq!(store.search("Rathaus Kastl", 5)[0].place, "Kastl");
+        assert_eq!(store.search("Rathaus Kassel", 5)[0].place, "Kassel");
+        // A street that only the village has: the village, typing error or not.
+        assert_eq!(store.search("Marktplatz 1, Kassl", 5)[0].place, "Kastl");
+        assert_eq!(store.search("Obere Königsstraße 3, Kastel", 5)[0].place, "Kassel");
+    }
+}
+
+/// G-2 (0.3.1): a street by a former name – OpenStreetMap's `old_name`, kept as a named place of category
+/// `old_name` – is today's street, with the former name in the answer.
+#[test]
+fn a_former_street_name_finds_the_street_today() {
+    let mut index = Index::new();
+    let mut add = |street: &str, number: &str, place: &str, area: &str, lon: f64, name: &str, category: &str| {
+        let mut r = record(street, number, place, "");
+        (r.area, r.lon, r.lat, r.name, r.category) = (area.into(), lon, 52.37, name.into(), category.into());
+        r.postcode = if number.is_empty() { String::new() } else { "30159".into() };
+        assert!(index.add(&r), "{r:?}");
+    };
+    for n in ["1", "2", "3"] {
+        add("Platz der Menschenrechte", n, "Hannover", "03241001", 9.739, "", "");
+    }
+    add("Platz der Menschenrechte", "", "Hannover", "03241001", 9.7391, "Trammplatz", crate::names::FORMER_NAME);
+    // A namesake today's street in another town, far away: not what the former name names.
+    add("Platz der Menschenrechte", "1", "Musterstadt", "03241002", 13.4, "", "");
+    let frozen = crate::frozen::Frozen::open(index.to_bytes()).unwrap();
+    for store in [&index as &dyn Geocoder, &frozen] {
+        for query in ["Trammplatz 2, Hannover", "Trammplatz 2", "Trammplatz 2, 30159 Hannover"] {
+            let hits = store.search(query, 5);
+            let hit = &hits[0];
+            assert_eq!(hit.quality, Quality::Exact, "{query}: {hits:?}");
+            assert_eq!(hit.label, "Platz der Menschenrechte 2, 30159 Hannover", "{query}");
+            assert_eq!(hit.former_name.as_deref(), Some("Trammplatz"), "{query}");
+            assert!(hit.score < 1.0, "below today's name");
+            assert!(hits.iter().all(|h| h.place == "Hannover"), "{query}: {hits:?}");
+        }
+        let street = &store.search("Trammplatz, Hannover", 5)[0];
+        assert_eq!((street.quality, street.street.as_str()), (Quality::Street, "Platz der Menschenrechte"));
+        assert_eq!(street.former_name.as_deref(), Some("Trammplatz"));
+        // Not a named place of its own; today's name has no former name in the answer.
+        assert!(store.search("Trammplatz", 5).iter().all(|h| h.quality != Quality::Name));
+        let today = &store.search("Platz der Menschenrechte 2, Hannover", 5)[0];
+        assert_eq!((today.score, today.former_name.as_deref()), (1.0, None));
+        let fields = Structured {
+            street: "Trammplatz".into(),
+            housenumber: "2".into(),
+            place: "Hannover".into(),
+            ..Default::default()
+        };
+        let hits = store.find(&Query::Structured(&fields), &Options::limit(5));
+        assert_eq!(hits[0].former_name.as_deref(), Some("Trammplatz"));
+        assert!(store.search("Trammplatz 2, Musterstadt", 5).is_empty(), "only where the former name was");
+    }
+}

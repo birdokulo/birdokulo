@@ -38,8 +38,13 @@ they have one; among those of the same name the prominent first – a station be
 
 A result names the address, its coordinate (WGS 84), its `quality` – what a client should check –, a `score`, its
 `sources`, and where known the `municipality_key` (in Germany the *Amtlicher Gemeindeschlüssel*), the `state`
-(ISO 3166-2, `DE-BE`) and the `country` (`DE`). A block of house numbers asked for (`7-9`) is in `range` as `from`,
-`to` and `step` (2: every second number, the same side; 1: every number or letter) – `housenumbers` names those
+(ISO 3166-2, `DE-BE`) and the `country` (`DE`). A place answer in Germany has a `state` wherever any of its
+addresses has a municipality key – where they lie in several municipalities, the state of most of them, and no
+`municipality_key` ([spec § 6](spec.md#6-api)); `null` only for places that OpenStreetMap alone knows outside the
+municipal boundaries in the data (in a sample of 842 place names of Germany, 2026-12-18: two, both across the border). A block of house numbers asked for (`7-9`) is in `range` as `from`,
+`to` and `step` (2: every second number, the same side; 1: every number or letter); a street asked for by a
+former name ("Trammplatz 2, Hannover", OpenStreetMap's `old_name`) is answered with today's address and the name
+asked for in `former_name` ([spec § 5.3](spec.md#53-matching); since 0.3.1, with an index built by 0.3.1) – `housenumbers` names those
 found, `missing` those asked for and not found ([spec § 4](spec.md#4-house-numbers)). Every field is always there, `null` where empty; new fields may come,
 none goes ([stability](stability.md)).
 

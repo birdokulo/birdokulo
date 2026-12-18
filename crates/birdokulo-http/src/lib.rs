@@ -122,9 +122,12 @@ pub struct HitView {
     /// The municipality's official key – in Germany the *Amtlicher Gemeindeschlüssel*, 8 digits – where the found
     /// addresses share one; none where the data has none.
     pub municipality_key: Option<String>,
-    /// The state as an ISO 3166-2 code (`DE-BE`), from the municipality key.
+    /// The state as an ISO 3166-2 code (`DE-BE`), from the municipality key. For a place (quality `place`) whose
+    /// addresses lie in several municipalities – OpenStreetMap gives addresses around Kassel the postal place
+    /// Kassel – from the key with the most addresses, `municipality_key` then none. None only where no address has a
+    /// key: in Germany, a place with OpenStreetMap addresses alone and outside the municipal boundaries the data has.
     pub state: Option<String>,
-    /// The country as an ISO 3166-1 code (`DE`), from the municipality key.
+    /// The country as an ISO 3166-1 code (`DE`), from the municipality key, as `state`.
     pub country: Option<String>,
     /// The name of a named place (quality `name`), as OpenStreetMap writes it.
     pub name: Option<String>,
@@ -132,6 +135,9 @@ pub struct HitView {
     pub category: Option<String>,
     /// How far the address lies from the point of a reverse search, in metres; none for a search.
     pub distance: Option<f64>,
+    /// Where the query named the street by a former name (OpenStreetMap's `old_name`): that name, as written –
+    /// `street` and `label` give today's. None otherwise. Since 0.3.1; needs an index built by 0.3.1 or later.
+    pub former_name: Option<String>,
 }
 
 impl From<birdokulo_core::Hit> for HitView {
@@ -157,6 +163,7 @@ impl From<birdokulo_core::Hit> for HitView {
             name: hit.name,
             category: hit.category,
             distance: hit.distance,
+            former_name: hit.former_name,
         }
     }
 }
