@@ -83,7 +83,8 @@ pub struct Built {
 }
 
 /// Writes the intermediate format (spec § 7.2) from official house coordinates and OpenStreetMap extracts. Official
-/// files are told apart by their ending: `.shp`/`.dbf` (Bremen), `.gml` (Hamburg), else HK-DE text.
+/// files are told apart by their ending: `.shp`/`.dbf` (Bremen), `.gml` (Hamburg), else HK-DE text. Beside it,
+/// [`meta_path`]: the program, the options (file names only) and what each source file gave.
 pub fn build(hk: &[PathBuf], osm: &[PathBuf], out: &Path) -> Result<Built, AppError> {
     let fail = |what: &Path, e: &dyn std::fmt::Display| AppError::Build(format!("{}: {e}", what.display()));
     let file = std::fs::File::create(out).map_err(|e| fail(out, &e))?;
@@ -114,7 +115,66 @@ pub fn build(hk: &[PathBuf], osm: &[PathBuf], out: &Path) -> Result<Built, AppEr
     }
     drop(write);
     result.and_then(|()| writer.flush()).map_err(|e| fail(out, &e))?;
+    let files: Vec<_> = built
+        .files
+        .iter()
+        .map(|(path, read, skipped, named)| {
+            serde_json::json!({"file": file_name(path), "read": read, "skipped": skipped, "named": named})
+        })
+        .collect();
+    let names = |paths: &[PathBuf]| paths.iter().map(|p| file_name(p)).collect::<Vec<_>>();
+    write_meta(
+        out,
+        serde_json::json!({
+            "format": "birdokulo-build-meta",
+            "generator": generator(),
+            "built": now(),
+            "file": file_name(out),
+            "args": {"command": "build", "hk": names(hk), "osm": names(osm)},
+            "files": files,
+        }),
+    )?;
     Ok(built)
+}
+
+/// Where a build step writes what it did beside its output: `<out>.meta.json` (`bb-be.birdokulo.meta.json`).
+pub fn meta_path(out: &Path) -> PathBuf {
+    let mut name = out.as_os_str().to_owned();
+    name.push(".meta.json");
+    PathBuf::from(name)
+}
+
+/// The program, as the metadata beside an output names it.
+fn generator() -> serde_json::Value {
+    serde_json::json!({"name": "birdokulo", "version": env!("CARGO_PKG_VERSION")})
+}
+
+/// A path's last component, without the directories above it: metadata names no local paths.
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Now as `YYYY-MM-DDThh:mm:ssZ` (days to a civil date: Howard Hinnant's `civil_from_days`).
+fn now() -> String {
+    let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let (days, secs) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", secs / 3600, secs / 60 % 60, secs % 60)
+}
+
+/// Writes `meta` to [`meta_path`]`(out)`, pretty-printed.
+fn write_meta(out: &Path, meta: serde_json::Value) -> Result<(), AppError> {
+    let path = meta_path(out);
+    let text = serde_json::to_string_pretty(&meta).map_err(|e| AppError::Build(e.to_string()))? + "\n";
+    std::fs::write(&path, text).map_err(|e| AppError::Build(format!("{}: {e}", path.display())))
 }
 
 /// Reads `source=YYYY-MM-DD`.
@@ -133,19 +193,53 @@ pub fn date(text: &str) -> Result<(String, String), AppError> {
 }
 
 /// Writes an index file (spec § 7.2) from files in the intermediate format, with the date of each source's data as
-/// given (`source=YYYY-MM-DD`): streets, addresses, bytes, and what was skipped.
+/// given (`source=YYYY-MM-DD`): streets, addresses, bytes, and what was skipped. Beside it, [`meta_path`]: the
+/// program, the options, the dates, and the metadata [`build`] wrote beside each input.
 pub fn index(
     paths: &[impl AsRef<Path>],
     out: &Path,
     dates: &[String],
 ) -> Result<(usize, usize, u64, Loaded), AppError> {
     let dates = dates.iter().map(|d| date(d)).collect::<Result<Vec<_>, _>>()?;
+    let dates_given: Vec<String> = dates.iter().map(|(s, d)| format!("{s}={d}")).collect();
     let (mut index, loaded) = birdokulo_store::read(paths)?;
     for (source, date) in dates {
         index.set_date(&source, &date);
     }
     let bytes = birdokulo_store::write(&index, out)?;
     let (streets, addresses) = index.size();
+    // Beside the index (0.3.1): the program, its options and what each input's own metadata says – the index file's
+    // layout is unchanged.
+    let inputs: Vec<_> = paths
+        .iter()
+        .map(|p| {
+            std::fs::read_to_string(meta_path(p.as_ref()))
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .unwrap_or_else(|| serde_json::json!({"file": file_name(p.as_ref())}))
+        })
+        .collect();
+    write_meta(
+        out,
+        serde_json::json!({
+            "format": "birdokulo-index-meta",
+            "generator": generator(),
+            "built": now(),
+            "file": file_name(out),
+            "layout": birdokulo_core::frozen::LAYOUT,
+            "bytes": bytes,
+            "streets": streets,
+            "addresses": addresses,
+            "skipped": loaded.skipped,
+            "dates": birdokulo_core::Geocoder::meta(&index).dates,
+            "args": {
+                "command": "index",
+                "data": paths.iter().map(|p| file_name(p.as_ref())).collect::<Vec<_>>(),
+                "date": dates_given,
+            },
+            "inputs": inputs,
+        }),
+    )?;
     Ok((streets, addresses, bytes, loaded))
 }
 
@@ -343,6 +437,33 @@ pub fn bbox(text: &str) -> Result<Bbox, AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_and_index_write_their_metadata() {
+        let dir = std::env::temp_dir().join(format!("birdokulo-meta-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv = dir.join("musterstadt.csv");
+        std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/musterstadt.csv"), &csv).unwrap();
+        std::fs::write(
+            meta_path(&csv),
+            r#"{"format": "birdokulo-build-meta", "args": {"command": "build", "osm": ["x.osm.pbf"]}}"#,
+        )
+        .unwrap();
+        let out = dir.join("m.birdokulo");
+        index(&[&csv], &out, &["osm=2026-12-01".to_owned()]).unwrap();
+        let meta: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("m.birdokulo.meta.json")).unwrap()).unwrap();
+        assert_eq!(meta["generator"]["name"], "birdokulo");
+        assert_eq!(meta["generator"]["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(meta["layout"], birdokulo_core::frozen::LAYOUT);
+        assert_eq!(meta["args"]["data"][0], "musterstadt.csv");
+        assert_eq!(meta["args"]["date"][0], "osm=2026-12-01");
+        assert_eq!(meta["dates"]["osm"], "2026-12-01");
+        assert_eq!(meta["inputs"][0]["args"]["osm"][0], "x.osm.pbf");
+        assert!(meta["built"].as_str().is_some_and(|b| b.len() == 20 && b.ends_with('Z')));
+        assert!(!meta.to_string().contains(dir.to_str().unwrap()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn searches_are_checked() {
