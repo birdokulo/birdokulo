@@ -21,7 +21,7 @@ Ready-to-run programs for macOS (Apple Silicon), Windows (x64) and Linux (x64, a
 fetches them for you. For apps: `flutter pub add birdokulo_sdk` and `npm install @birdokulo/sdk` – the geocoder's
 client and the map.
 
-Rust 1.99 or later. Then load data and serve it. **The project publishes no data for now:** you download the
+Rust 1.99 or later. Then load data and serve it. **The project publishes no index files for now:** you download the
 sources and build the index file (and the map) yourself – [building the data](docs/build-data.md) takes you from
 nothing to Germany or a single state, with the exact sources, commands, time and memory:
 
@@ -67,8 +67,8 @@ scripts/compare.py tests/corpus/bb-be.txt           # against Photon and Nominat
 birdokulo draws its own map: vector tiles prepared from OpenStreetMap, the states' 3D buildings (LoD2) and an
 elevation model, drawn on the client's GPU – natively through Flutter and in the browser through WebAssembly, with no
 third-party tile server. A prototype; how to prepare the tiles and run the examples, the tile format, the themes and
-the measurements: [docs/map.md](docs/map.md); building a map of Germany step by step (no tile sets are published):
-[docs/build-data.md](docs/build-data.md).
+the measurements: [docs/map.md](docs/map.md); building a map of Germany step by step (ready-made tile sets: monthly
+drafts since 0.3.1, first run OPEN): [docs/build-data.md](docs/build-data.md).
 
 ```sh
 cargo run --release -p birdokulo-map-prep -- build --input germany-latest.osm.pbf --out de && \

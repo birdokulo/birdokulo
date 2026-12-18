@@ -13,9 +13,12 @@ coordinates (*Hauskoordinaten*) of each state. `birdokulo serve` takes any numbe
 birdokulo serve --data osm-de.birdokulo --data nw.birdokulo --data bb.birdokulo
 ```
 
-**For now you build every index file yourself:** the project publishes no index files (and no map tiles) until the
-licence question is settled (decided 2026-12-13); later it will publish index files of its own. The step-by-step
-guide – sources, commands, time, memory, monthly updates – is [building the data](build-data.md).
+**For now you build every index file yourself:** the project publishes no index files until the licence question is
+settled (decided 2026-12-13); later it will publish index files of its own. The step-by-step guide – sources,
+commands, time, memory, monthly updates, and [a fixed build](build-data.md#a-fixed-build-of-the-index-reproducible)
+of the files the project uses – is [building the data](build-data.md). For tests there is a small Berlin index with
+its map ([test data](build-data.md#test-data-berlin)); map tiles of Germany come monthly
+([published tile sets](build-data.md#published-tile-sets)).
 
 There are two kinds of source:
 

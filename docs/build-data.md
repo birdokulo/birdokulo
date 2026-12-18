@@ -5,8 +5,10 @@ nav_order: 7
 
 # Building the data yourself
 
-**The project publishes no data for now** – no index files for the geocoder and no tile sets for the map. You
-download the sources and build both yourself; this page takes you from nothing to
+**The project publishes no index files for now**; map tiles of Germany come monthly as a draft release that a
+maintainer publishes ([below](#published-tile-sets)), and a small Berlin set for tests
+([below](#test-data-berlin)). You can always download the sources and build both yourself; this page takes you from
+nothing to
 
 - **(a)** an index file for the geocoder – Germany, one state, or Berlin and Brandenburg – and
 - **(b)** a map of Germany – the 2D base with the sea, and the optional 3D add-on with terrain and 3D buildings – or of
@@ -14,9 +16,10 @@ download the sources and build both yourself; this page takes you from nothing t
 
 Later the project will publish index files of its own, once the licence question (combining OpenStreetMap's ODbL with
 the states' licences in one file, [spec § 11](spec.md); the assessment so far:
-[sources](sources.md#publishing-index-files-the-licences-and-the-odbl)) is settled. The workflows *Data* and *Map
-data* (`.github/workflows/data.yml`, `map-data.yml`) can build the same files, but they run only by hand and only into
-a draft release that nobody publishes until then.
+[sources](sources.md#publishing-index-files-the-licences-and-the-odbl)) is settled (**OPEN**: maintainer, legal
+review). The workflow *Data* (`.github/workflows/data.yml`) builds them by hand only, into a draft release; *Map data*
+(`map-data.yml`) builds the map of Germany every month (since 0.3.1), also into a draft. Until index files are
+published, [a fixed build](#a-fixed-build-of-the-index-reproducible) says exactly how to make the ones the project uses.
 
 Every number on this page was measured on one machine – an Apple M1 Max laptop (10 cores, 64 GB, SSD), macOS,
 `/usr/bin/time -l` (*peak footprint* is the memory the system charges the process at its worst, *peak RSS* what was
@@ -25,9 +28,10 @@ measured, **OPEN** what is not known. This page is no legal advice: read each so
 what you build from it.
 
 Contents: [What you need](#what-you-need) · [The sources](#the-sources) · [(a) The geocoder's index
-file](#a-the-geocoders-index-file) · [(b) The map](#b-the-map) · [House coordinates by
-state](#official-house-coordinates-by-state) · [Updating every month](#updating-every-month) ·
-[Troubleshooting](#troubleshooting)
+file](#a-the-geocoders-index-file) · [A fixed build of the index](#a-fixed-build-of-the-index-reproducible) · [(b)
+The map](#b-the-map) · [What a build records](#what-a-build-records) · [Published tile sets](#published-tile-sets) ·
+[Test data: Berlin](#test-data-berlin) · [House coordinates by state](#official-house-coordinates-by-state) ·
+[Updating every month](#updating-every-month) · [Troubleshooting](#troubleshooting)
 
 ## What you need
 
@@ -40,7 +44,8 @@ cargo install birdokulo-map-prep   # the map: build, pack, serve
 
 Besides: `curl`, `unzip`, `md5sum` (macOS: `md5 -r`) and `sha256sum` (macOS: `shasum -a 256`). For a smaller area
 than a Geofabrik extract you also need [osmium](https://osmcode.org/osmium-tool/) (`osmium extract`; packaged by most
-distributions, `brew install osmium-tool`, or `nix shell nixpkgs#osmium-tool`).
+distributions, `brew install osmium-tool`, or `nix shell nixpkgs#osmium-tool`) – it also reads an extract's date
+(`osmium fileinfo`).
 
 **Machine, per step (measured, Germany):**
 
@@ -164,6 +169,80 @@ prints the file to give `--hk`; `--zip <file>` unpacks a download you already ha
 Holstein and Bayern need a person ([below](#official-house-coordinates-by-state)). Where a state's own file
 is missing, OpenStreetMap answers alone ([what that means](data.md#what-is-delivered-per-state)).
 
+### A fixed build of the index (reproducible)
+
+What the workflow *Data* builds – one index file for OpenStreetMap Germany and one per open state – step by step, so
+that anyone can build the same files with the same release. This is a build guide, not a licence: whether and how you
+may pass the files on is yours to check (**OPEN** for the project: [sources](sources.md#publishing-index-files-the-licences-and-the-odbl)).
+
+**1. One release, verified.** Take the programs of one release and keep its number with the files (the release
+archives are `birdokulo-<version>-<target>.tar.gz`, `.zip` on Windows; targets: `x86_64-unknown-linux-musl`,
+`aarch64-unknown-linux-musl`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`):
+
+```sh
+V=0.3.1                                  # the release whose index you want; 0.3.1 is the first that writes .meta.json
+T=x86_64-unknown-linux-musl
+base=https://github.com/birdokulo/birdokulo/releases/download/v$V
+curl -fLO "$base/birdokulo-$V-$T.tar.gz" && curl -fLO "$base/SHA256SUMS"
+sha256sum -c SHA256SUMS --ignore-missing
+gh attestation verify "birdokulo-$V-$T.tar.gz" --repo birdokulo/birdokulo   # optional: built by the release run
+tar -xzf "birdokulo-$V-$T.tar.gz" && B="$PWD/birdokulo-$V-$T/birdokulo"
+"$B" --version                           # birdokulo 0.3.1
+```
+
+Or `cargo install birdokulo --version "$V" --locked` – the same code, built on your machine (the bytes of the program
+differ; the index does not, see 5.).
+
+**2. The sources, with what they publish to check them.**
+
+| Source | Address | Checksum published | Its date |
+|---|---|---|---|
+| OpenStreetMap Germany | `https://download.geofabrik.de/europe/germany/germany-latest.osm.pbf` | `.md5` beside the file | the header's `osmosis_replication_timestamp` (`osmium fileinfo -g header.option.osmosis_replication_timestamp`), or Geofabrik's `Last-Modified` |
+| House coordinates of the open states (`be bw hb he hh mv ni nw rp sl sn st th`) | as `scripts/fetch-official.py` of the same release fetches them ([table](#official-house-coordinates-by-state)) | none (checked 2026-12-13) | the state's delivery date where it gives one (Berlin: `Auslesedatum` in `info-be.txt`), else the day of the download |
+
+`germany-latest` changes every day: for the same index you need the same extract. Keep it (or its MD5 and date);
+Geofabrik's raw directory lists dated files (`germany-<yymmdd>.osm.pbf`) for a while – how long is **OPEN**. For the
+states, record your own checksums: `sha256sum <files> > SOURCES.sha256`.
+
+```sh
+curl -fLO https://download.geofabrik.de/europe/germany/germany-latest.osm.pbf
+curl -fLO https://download.geofabrik.de/europe/germany/germany-latest.osm.pbf.md5
+md5sum -c germany-latest.osm.pbf.md5
+OSM_DATE=$(osmium fileinfo -g header.option.osmosis_replication_timestamp germany-latest.osm.pbf | cut -c1-10)
+for s in be bw hb he hh mv ni nw rp sl sn st th; do
+  python3 -I scripts/fetch-official.py "$s" "data/$s" > "$s.path" || echo "$s failed" >&2
+done
+sha256sum germany-latest.osm.pbf $(cat ./*.path) > SOURCES.sha256
+```
+
+(`scripts/` from the release's source: `git clone --branch v$V https://github.com/birdokulo/birdokulo`.)
+
+**3. Build exactly so.** One intermediate file and one index per source, the date of each source given:
+
+```sh
+"$B" build --osm germany-latest.osm.pbf --out osm-de.csv
+"$B" index --data osm-de.csv --out osm-de.birdokulo --date "osm=$OSM_DATE"
+for s in be bw hb he hh mv ni nw rp sl sn st th; do
+  [ -s "$s.path" ] || continue
+  "$B" build --hk "$(cat "$s.path")" --out "$s.csv"
+  "$B" index --data "$s.csv" --out "$s.birdokulo" --date "$s=<date of the state's data>"
+done
+sha256sum ./*.birdokulo > SHA256SUMS
+```
+
+**4. What comes out, and what it takes.** OpenStreetMap Germany (extract of 2026-12-09, 0.2.x; see
+[Germany](#germany)): `build` about 8.5 min and 6.8 GB, `index` 2.5 min and 5.7 GB, a 1.7 GB intermediate file and a
+1.1 GB index with about 20.1 M addresses in 1.14 M streets. A state: under 1.3 GB of memory and a few minutes each;
+Berlin's file of 2026-10-01 holds 395,153 addresses. The sizes per state for a given release: **OPEN** (they are in
+each file's `.meta.json` after a build). `birdokulo serve --data osm-de.birdokulo --data be.birdokulo …` serves them
+together.
+
+**5. Check that you got the same.** For the same release, the same input files and the same options, `index` writes
+the same bytes (checked 2026-12-18: Berlin's test index built twice, from the ZIP and from the unpacked folder – the
+same SHA-256). So comparing `SHA256SUMS` with the project's tells whether two builds match; the `.meta.json` beside
+each file says which program, options and dates made it ([What a build records](#what-a-build-records)) – it carries
+the time of the build, so it differs between builds itself.
+
 ## (b) The map
 
 A map comes as a **2D base** – roads, areas, the sea, labels, house numbers and OpenStreetMap buildings, no terrain –
@@ -180,9 +259,23 @@ birdokulo-map-prep pack --dir de-base --out de-base.bmap
 birdokulo-map-prep serve --archive de-base.bmap            # http://127.0.0.1:18098/meta.json
 ```
 
-Labels take the name on the spot: in Lusatia "Cottbus - Chóśebuz", in North Frisia two names, near the borders the
-neighbour's spelling. For German names wherever OpenStreetMap has them add `--lang de` (`name:de`, else `name`); any
-other language works the same (`--lang en`). It changes only the labels – the geocoder's index is built apart.
+**Label language.** Without `--lang` labels take OpenStreetMap's `name` – the name on the spot. In Germany that
+means: in Lusatia both names, German and Sorbian, in one label (`Cottbus - Chóśebuz`, `Bautzen - Budyšin`), in
+North Frisia two names, near the borders the neighbour's own spelling (`Szczecin`, `Strasbourg`) – and the labels of a
+map with `--context` are in the neighbours' languages. These are the names as signposted there – longer, and not what
+a German-only map shows.
+
+With `--lang de` labels take `name:de` where a feature has it, else `name`: `Cottbus`, `Bautzen`, `Stettin`,
+`Straßburg` – German wherever OpenStreetMap has a German name, the local name elsewhere (the examples' `name` and
+`name:de` checked 2026-12-18 in the extracts of 2026-12-09 and 2026-12-14). Any other language works the
+same (`--lang en`). `meta.json` says which (`"lang"`, `null` without). It changes only the labels – the geocoder's
+index is built apart and finds both spellings where OpenStreetMap has them (**OPEN**: not checked for Sorbian names).
+
+Which to take: `--lang de` for a German-language app or a map for German readers; no `--lang` for a map that shows
+places as they are signposted, the bilingual ones included. One tile set has one language; for both, build two. The
+monthly tile sets of the project are built **without** `--lang` (local names) – nothing in the project decides that
+its map is German-only, and the bilingual names are those signposted in Lusatia; whether they should use `--lang de`
+is **OPEN** (maintainer).
 
 | Option | What it does |
 |---|---|
@@ -190,7 +283,7 @@ other language works the same (`--lang en`). It changes only the labels – the 
 | `--building-bands 16` | buildings are read in 16 strips of longitude: less memory, two more passes over the extract each (default 8) |
 | `--water <dir>` | the sea from the water polygons (a country's extract alone cannot close its coast, [map: sea](map.md#sea-from-water-polygons---water-022)) |
 | `--strips 8` | each zoom level is written in 8 strips of columns (default): more, less memory |
-| `--lang de` | labels in one language (`name:de`, else `name`) |
+| `--lang de` | labels in one language (`name:de`, else `name`); without it the local names, see above |
 | `--max-zoom 14` | the highest level with its own tiles (default) |
 
 Measured, Germany (extract of 2026-12-09; map-prep 0.3.0 and 0.2.6 on 2026-12-16, 0.2.3 on 2026-12-13; Linux: the
@@ -351,6 +444,121 @@ These are hundreds of thousands of files: fetch them with a script that resumes 
 other, gently. The states' attribution texts in birdokulo (`birdokulo_map_format::SOURCES`) are still to be checked
 against each state's terms, years included (OPEN).
 
+## What a build records
+
+Every build step writes beside its output what made it – the program, its version and the effective options, file
+names without their directories – so that a file says how it was built and the same commands can be run again
+(since 0.3.1).
+
+**Map: `meta.json`** of a tile directory (and, packed, of the archive; the workflow *Map data* also puts it beside the
+archive as `<name>.meta.json`). Besides format, bounds, `data_date` (the extract's own timestamp), `lang` and
+`sources` ([map](map.md#attribution-and-metajson)):
+
+```json
+"generator": {"name": "birdokulo-map-prep", "version": "0.3.1"},
+"built": "2026-12-18T13:48:04Z",
+"args": {"input": "germany-latest.osm.pbf", "max_zoom": 14, "buildings": true, "buildings_bbox": [],
+         "building_bands": 16, "lod2": [], "terrain": null, "lang": null, "sea": true, "sea_guess": false,
+         "water": "water-polygons-split-4326", "utilities": false, "context": [], "context_max_zoom": 10,
+         "overlay": [], "addon_of": null, "strips": 8}
+```
+
+`args` has every option of `build`, the defaults included (`building_bands` is `null` without buildings); paths are
+their last component (`--addon-of de-base/meta.json` → `"de-base"`, `--lod2 be=lod2/be` → `{"state": "be", "path":
+"be"}`).
+
+**Geocoder: `<file>.meta.json`** beside each file `birdokulo build` and `birdokulo index` write (`osm-de.csv.meta.json`,
+`osm-de.birdokulo.meta.json`); the index file itself is unchanged (layout 3), and the server does not read them. The
+Berlin test index's, shortened (`…`):
+
+```json
+{
+  "format": "birdokulo-index-meta",
+  "generator": {"name": "birdokulo", "version": "0.3.1"},
+  "built": "2026-12-18T13:49:10Z",
+  "file": "berlin-2026-12.birdokulo",
+  "layout": 3,
+  "bytes": 32866600, "streets": 17573, "addresses": 562743, "skipped": 160,
+  "dates": {"be": "2026-10-01", "osm": "2026-12-09"},
+  "args": {"command": "index", "data": ["berlin-2026-12.csv"], "date": ["osm=2026-12-09", "be=2026-10-01"]},
+  "inputs": [{"format": "birdokulo-build-meta", "file": "berlin-2026-12.csv",
+              "args": {"command": "build", "hk": ["adressen-be.txt"], "osm": ["berlin-2026-12.osm.pbf"]},
+              "files": [{"file": "adressen-be.txt", "read": 395153, "skipped": 0, "named": 0}, "…"], "…": "…"}]
+}
+```
+
+`inputs` holds what `build` wrote beside each intermediate file given to `index`, when it is there (else only its
+name). Keep a `.meta.json` with its file: rename both together.
+
+## Published tile sets
+
+The workflow *Map data* (`.github/workflows/map-data.yml`) builds the map of Germany on the 4th of every month (since
+0.3.1) – the 2D base and its 3D add-on, as above with `--buildings --building-bands 16 --water` and without `--lang`,
+the add-on with DGM200 and no LoD2 – into a **draft** release `map-YYYY-MM` with both `meta.json` files, `SHA256SUMS`
+and an attestation; a maintainer reads it and publishes it ([map](map.md#ready-made-tile-sets)). One release a month:
+a run that finds the month's release, draft or published, builds nothing. First run: **OPEN**.
+
+**Licence.** The base holds only OpenStreetMap data (the water polygons are OpenStreetMap's too), the add-on also the
+BKG's terrain:
+
+- the tile sets are made available under the **Open Database License 1.0** (ODbL,
+  `https://opendatacommons.org/licenses/odbl/1-0/`), the individual contents under the Database Contents License
+  1.0; attribution `© OpenStreetMap contributors`;
+- the terrain in the add-on: `© GeoBasis-DE / BKG (<year>) dl-de/by-2-0`;
+- whoever passes on the tiles, or a database made from them, does so under the ODbL and keeps the attribution
+  visible (`meta.json` names every source; clients show it, [map](map.md#attribution-and-metajson)). How the tiles were
+  made is this page and the workflow (ODbL § 4.6).
+
+Whether tiles drawn into pictures (raster images) are a *produced work* in the ODbL's sense and what that asks of a
+host: **OPEN** (no legal advice here).
+
+## Test data: Berlin
+
+A small set for tests – of the geocoder, the map, an app – that needs no build: `testdata-berlin-YYYY-MM`, a release
+that a maintainer publishes now and then. **For tests only:** a fixed snapshot with the date in its name, not updated
+on a schedule, and read only by the release that built it (each release reads only its own index layout and tile
+format, [stability](stability.md)) – for anything else build your own.
+
+| File | What |
+|---|---|
+| `berlin-YYYY-MM.birdokulo` | geocoder index: Berlin's official house coordinates and OpenStreetMap in the box |
+| `berlin-YYYY-MM.birdokulo.meta.json` | its metadata ([above](#what-a-build-records)) |
+| `berlin-YYYY-MM-base.bmap` | the 2D base map of the box, with OpenStreetMap buildings, local names (no `--lang`) |
+| `berlin-YYYY-MM-base.meta.json` | its `meta.json` |
+| `LICENSE.txt` | the licence notice below |
+| `README.md` | what it is, the sources' dates, the exact commands |
+| `SHA256SUMS` | `sha256sum -c SHA256SUMS` |
+
+The box is `13.08,52.33,13.77,52.68` (west, south, east, north) – all of Berlin and a margin of Brandenburg
+(Potsdam, the towns around), whose OpenStreetMap addresses are in the index too.
+
+**Licence.** The whole set is made available under the **ODbL 1.0**, the individual contents under the **DbCL 1.0**;
+attribution `© OpenStreetMap contributors`. Berlin's house coordinates (Geoportal Berlin, *Hauskoordinaten*) are under
+dl-de/zero-2.0, which asks for nothing and allows them in an ODbL database; they are credited voluntarily as
+`Geoportal Berlin / Hauskoordinaten`. The assessment behind it: [sources](sources.md#publishing-index-files-the-licences-and-the-odbl)
+(legal review **OPEN**). `LICENSE.txt` holds the ODbL's notice with links to the licence texts on opendatacommons.org.
+
+**How it is built** – `scripts/build-testdata.sh` of the release, with that release's programs:
+
+```sh
+scripts/build-testdata.sh germany-latest.osm.pbf HKO_EPSG25833.zip out/
+# environment: BIRDOKULO=…/birdokulo MAP_PREP=…/birdokulo-map-prep (default: on PATH), MONTH=YYYY-MM,
+#              BBOX=west,south,east,north, BE_DATE=YYYY-MM-DD (default: "Auslesedatum" in info-be.txt)
+```
+
+It cuts the box with osmium (`osmium extract --bbox …`, keeping the extract's timestamp in the header, which
+`osmium extract` otherwise drops), builds one index from Berlin's `adressen-be.txt` and the box (`birdokulo build --hk
+… --osm …`, `index --date osm=… --date be=…`), the base map (`birdokulo-map-prep build --buildings`, `pack`; no
+`--water`: Berlin has no coast), and writes the files above. Only `adressen-be.txt` and the date line of `info-be.txt`
+are read from Berlin's download – `info-be.txt` names a contact person and stays out. The README in the output lists
+the exact commands with the dates filled in.
+
+Measured 2026-12-18 (Apple M1 Max, the programs of this commit, `germany-latest.osm.pbf` of 2026-12-09, Berlin's data of
+2026-10-01): 68 s in all, peak RSS 4.1 GB (cutting the box from Germany's extract), peak footprint 2.9 GB; an index of
+32.9 MB with 562,743 addresses in 17,573 streets (395,153 official of Berlin, 590,595 read from OpenStreetMap), a base
+map of 143.6 MB (1,510 tiles, 756,930 buildings). For a release: date `<YYYY-MM-DD>`, sizes `<index MB>`, `<map MB>`
+– **to be filled in by the maintainer** from the run that is published.
+
 ## Official house coordinates by state
 
 Checked 2026-12-13 on the pages named (no dataset was downloaded for this check). *Read* says what `birdokulo build
@@ -411,7 +619,8 @@ OpenStreetMap changes daily, the states every few months. A monthly round:
 3. **Check** the new files: `birdokulo search --data osm-de.birdokulo.new "Unter den Linden 1, Berlin"`; for a map,
    `birdokulo-map-prep serve --archive de-2027-01-base.bmap --port 18100` and look at it.
 4. **Swap without downtime:**
-   - Geocoder: `mv osm-de.birdokulo.new osm-de.birdokulo` and send the server `SIGHUP` (`systemctl reload birdokulo`):
+   - Geocoder: `mv osm-de.birdokulo.new osm-de.birdokulo` (and `mv osm-de.birdokulo.new.meta.json
+     osm-de.birdokulo.meta.json`) and send the server `SIGHUP` (`systemctl reload birdokulo`):
      it loads the new file while the old one answers, then swaps
      ([operation](operation.md#changing-the-data)). Never copy over the file in place.
    - Map: `mv de-2027-01-base.bmap de-base.bmap` (atomic on one file system). `birdokulo-map-prep serve` notices the

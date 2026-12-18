@@ -387,10 +387,12 @@ written against the 0.2.1 `.d.ts`, not run as it stands (OPEN); the Solid exampl
 
 ## Ready-made tile sets
 
-**The project publishes no tile sets for now** (decided 2026-12-13): you build the map yourself –
-[building the data](build-data.md) takes you through it. Later, once the licence question is settled, ready-made sets
-may follow. The workflow *Map data* (`.github/workflows/map-data.yml`, **by hand only**, no schedule) builds a split map of Germany (see "Split maps: base and 3D
-add-on") from Geofabrik's extract:
+**Monthly, as a draft** (since 0.3.1; until then the project published no tile sets, decided 2026-12-13): the workflow
+*Map data* (`.github/workflows/map-data.yml`) runs on the 4th of each month (and by hand) and builds a split map of
+Germany (see "Split maps: base and 3D add-on") from Geofabrik's extract into a draft release that a maintainer
+publishes – one a month; a run that finds the month's release builds nothing. The tiles are under the ODbL 1.0
+([building the data](build-data.md#published-tile-sets)); labels carry the local names (no `--lang`). You can always
+build the map yourself – [building the data](build-data.md) takes you through it.
 
 - `de-YYYY-MM-base.bmap` – the 2D base: `build --buildings --water` with OpenStreetMap's water polygons (fetched in
   the job from osmdata.openstreetmap.de; no checksum published there, the job logs the file's date and size);
@@ -409,7 +411,7 @@ sha256sum -c SHA256SUMS --ignore-missing                  # the archives and the
 birdokulo-map-prep serve --archive de-2027-01-base.bmap   # or any static host with range requests
 ```
 
-**OPEN:** the first run (it publishes data – the maintainer's go), its time, memory and disk on a hosted runner
+**OPEN:** the first run (publishing its draft is the maintainer's go), its time, memory and disk on a hosted runner
 (16 GB of memory; disk after "Make room" OPEN; measured locally: see "Split maps for Germany"), and whether
 GitHub releases are the right host for the archives every month or another host is needed.
 
@@ -871,6 +873,11 @@ header, ISO 8601 in UTC, `null` if the extract has none – and `"sources"` as o
 (before 0.2: texts, no longer read – prepare such a tile set again). The engine reads them with `set_meta`: `TileSetMeta::data_date`,
 C ABI `birdokulo_map_meta_text(map, 0|1)` (date; source lines), wasm `data_date()`, `meta_sources()`, TypeScript
 `dataDate()`, `metaSources()`, Flutter `dataDate`, `metaSources`.
+
+Since 0.3.1 it also writes how the set was built: `"generator"` (`{"name": "birdokulo-map-prep", "version": …}`),
+`"built"` (UTC) and `"args"` – every option of `build` as it applied, defaults included, paths as their last component
+only ([building the data](build-data.md#what-a-build-records)). They come after the top-level `"version"` (the tile
+format); the engine does not read them.
 
 ## Content Security Policy (web)
 
