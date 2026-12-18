@@ -22,8 +22,12 @@
 #   – the Flutter package on pub.dev (automated publishing, environment `pub-dev`).
 # No test or lint runs here; only what a package ships built is built again: the web app (birdokulo-http packs it) and
 # the SDK with its WASM core. The container's attestation failed in 0.2.1 (Docker's credentials were missing; fixed
-# since, OPEN until the next release). Environments `crates-io` and `npm`: the trusted publisher on crates.io (each crate) and on
-# npm names this repository, this workflow (release.yml) and the environment; an approval there is the maintainer's.
+# since, OPEN until the next release).
+# One approval for everything that publishes (since 0.3.1): the job `approve` waits in the environment `release`, whose
+# required reviewers are the maintainers, once every build is done; crates.io, npm, the draft, the images and pub.dev
+# come after it. The environments `crates-io`, `npm` and `pub-dev` stay – the trusted publishers on crates.io (each
+# crate), npm and pub.dev name this repository, this workflow (release.yml) and the environment – but have no reviewers
+# of their own; all four admit only tags `v*`. npm's staged version still goes public by a maintainer's 2FA on npmjs.com.
 # By hand (workflow_dispatch) only from a tag: repeats what is not done yet.
 #
 # birdokulo-map-ffi and -map-wasm stay off crates.io (`publish = false`) – the SDKs ship them built.
@@ -107,9 +111,20 @@ jobs:
 
   # Every crate on crates.io, in the order they depend on each other; a version already there is skipped, so the job
   # can be repeated. Not built again (--no-verify): CI built and tested exactly these sources.
+  # The one approval of a release: after every build, before anything is published (environment `release`, required
+  # reviewers). A build cancelled for want of a runner can be run again before it.
+  approve:
+    name: Approval – publish crates.io, npm, the release, the images and pub.dev
+    needs: [gate, native, programs, wasm, licences]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
+    steps:
+      - run: echo "Approved – publishing ${{ needs.gate.outputs.version }}"
+
   crates:
     name: Crates on crates.io
-    needs: gate
+    needs: [gate, approve]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: crates-io
@@ -156,7 +171,7 @@ jobs:
   # approves it (npmjs.com → the package → Staged Packages, or `npm stage approve`). A version already public is skipped.
   npm:
     name: The SDK on npm
-    needs: [gate, wasm, licences]
+    needs: [gate, wasm, licences, approve]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: npm
@@ -282,7 +297,7 @@ jobs:
 
   draft:
     name: A draft release
-    needs: [gate, crates, npm, native, programs, wasm, licences]
+    needs: [gate, approve, crates, npm, native, programs, wasm, licences]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -562,7 +577,7 @@ jobs:
   # (OPEN until the first automated run: that flutter's pub uses the token setup-dart stored).
   pub:
     name: The Flutter package on pub.dev
-    needs: [gate, draft, licences]
+    needs: [gate, approve, draft, licences]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: pub-dev

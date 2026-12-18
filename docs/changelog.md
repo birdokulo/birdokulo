@@ -16,6 +16,18 @@ where no interface breaks: a new option and its default, a default that changes 
 [stability](stability.md#rules-before-10)), behaviour that differs, data to rebuild. `Nothing changes for hosts.`
 where nothing does. `scripts/release-version.py` refuses a release whose section lacks it.
 
+## [Unreleased]
+
+For hosts:
+
+Nothing changes for hosts.
+
+Release:
+
+- **One approval per release:** the job `approve` (environment `release`) waits once every build is done; crates.io,
+  npm, the draft release, the container images and pub.dev follow it without approvals of their own. npm's staged
+  version still goes public with a maintainer's 2FA on npmjs.com.
+
 ## [0.3.1] – 2026-12-18
 
 Pins in 2D drawn again over buildings, a signal that the camera stands still, stations without the other points of
