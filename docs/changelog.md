@@ -18,35 +18,9 @@ where nothing does. `scripts/release-version.py` refuses a release whose section
 
 ## [Unreleased]
 
-For hosts:
-
-- **`meta.json` of a tile set** names the program and options it was built with: `"generator"` (`name`,
-  `version`), `"built"` (UTC) and `"args"` (the effective options, file names without directories). Hosts that read
-  `meta.json` need do nothing; the fields are for operators.
-- **Beside each index file** `birdokulo index` writes `<index>.meta.json` (program, layout, options, the sources'
-  dates, sizes, and what `birdokulo build` recorded in `<intermediate>.meta.json`). Move it with the index when you
-  swap files; the server does not read it.
-
-Data:
-
-- **Map tiles every month:** the workflow *Map data* runs on the 4th of each month into a draft release
-  `map-YYYY-MM` that a maintainer publishes; a run finding the month's release stops before building. The notes and
-  [building the data](build-data.md#published-tile-sets) state that published tile sets are under the ODbL 1.0.
-- **Build metadata** (above) in both preparation programs; the workflow *Data* attaches each index file's
-  `.meta.json`.
-- **Building the data** has a fixed, reproducible guide for the index (pinned release, exact commands, sources and
-  their checksums, expected outputs), what a build records, the label language of Germany (local names such as
-  "Cottbus - Chóśebuz" without `--lang`, German with `--lang de`), and the Berlin test data with
-  `scripts/build-testdata.sh` (a box cut with osmium, the 2D base and one index, ODbL notice, `SHA256SUMS`).
-
-Release:
-
-- **"For hosts"** in every release's notes, checked by `scripts/release-version.py`; until 1.0 new visible behaviour
-  of the map engine comes as an option first and becomes the default in a later minor release
-  ([stability](stability.md#rules-before-10)). A proposal for how long tile format 8 and index layout 3 stay valid,
-  and a rough plan to 1.0 ([stability](stability.md#how-long-the-file-formats-stay-valid); both OPEN: maintainer).
-
-## [Unreleased]
+Pins in 2D drawn again over buildings, a signal that the camera stands still, stations without the other points of
+interest, a WASM module half the size, raster images in one's own themes, every German place answer with its state,
+town typos beside a name, former street names – and monthly drafts of the map tiles.
 
 For hosts:
 
@@ -71,13 +45,32 @@ For hosts:
   native libraries lose the 1.27 MB of the font too. Measurements in docs/map.md, "Size of the WASM module".
 - **C ABI 1.6:** the functions above are new; a host written for 1.5 runs unchanged. The Flutter package
   now needs a library with 1.6.
+- **Render time on a CPU, measured:** on lavapipe restricted to two CPUs (a Linux VM on Apple cores, Berlin from the
+  base map of Germany) a metatile of four tiles took about 0.2–0.5 s at 256 px, 0.35–0.7 s at `@2x` – 50–120 ms per
+  tile; the server peaked at 0.92 GB. `scripts/raster-bench.sh` measures a host of one's own; CI runs it on two CPUs
+  of a GitHub runner (numbers OPEN until it runs). Details: Operation, "Raster images without a GPU".
+- Styles given with `--style` are read once – restart the server to change one.
+- **`meta.json` of a tile set** names the program and options it was built with: `"generator"` (`name`,
+  `version`), `"built"` (UTC) and `"args"` (the effective options, file names without directories). Hosts that read
+  `meta.json` need do nothing; the fields are for operators.
+- **Beside each index file** `birdokulo index` writes `<index>.meta.json` (program, layout, options, the sources'
+  dates, sizes, and what `birdokulo build` recorded in `<intermediate>.meta.json`). Move it with the index when you
+  swap files; the server does not read it.
+- **Index files:** the state of place answers and town typos work with existing index files of 0.3.0 – no rebuild.
+  Former street names need the OpenStreetMap
+  data built again (`birdokulo build` and `birdokulo index`); the index layout stays 3. A server of 0.3.0 reading
+  such a file answers the former names as named places of category `old_name`.
+
+For API users:
+
+- New field `former_name` in every result of `/api/v1/search`, `/search/structured` and `/reverse`: the former
+  street name the query used, else `null` (always `null` for `/reverse`). `state` and `country` are now set for place answers that had `null`
+  before; ranking changes only for queries with a typing error in the place.
 
 Map engine:
 
 - **Depth test only in 3D** (see "For hosts"): one rule for points, clusters, lines, polygons, rasters and host
   labels; a headless test draws a point over a footprint in 2D.
-
-## [Unreleased]
 
 Map preparation:
 
@@ -86,47 +79,44 @@ Map preparation:
   `add_style` – as `theme=<name>` next to cigno, korvo and amtlich. Each file is checked at start by the engine's
   style library (an `id`, `extends` a built-in theme or a style given before); an error stops the server.
 
-For hosts:
-
-- **Render time on a CPU, measured:** on lavapipe restricted to two CPUs (a Linux VM on Apple cores, Berlin from the
-  base map of Germany) a metatile of four tiles took about 0.2–0.5 s at 256 px, 0.35–0.7 s at `@2x` – 50–120 ms per
-  tile; the server peaked at 0.92 GB. `scripts/raster-bench.sh` measures a host of one's own; CI runs it on two CPUs
-  of a GitHub runner (numbers OPEN until it runs). Details: Operation, "Raster images without a GPU".
-- Styles given with `--style` are read once – restart the server to change one.
-
-## [Unreleased]
-
 Geocoder:
 
-- **Every place answer in Germany has a state** (F-2): a place whose addresses lie in several municipalities –
+- **Every place answer in Germany has a state** a place whose addresses lie in several municipalities –
   OpenStreetMap gives addresses of neighbouring municipalities the postal place (`addr:city=Kassel`), or has streets
   of the city without a municipality key – lost its municipality key and with it `state` and `country` ("Kassel":
   `state: null`). It now has the `state` and `country` of the key with the most addresses, and `municipality_key`
   stays `null` where the keys differ. Germany (index of 0.3.0): place answers without a state for 842 place names,
   244 of 1,163 before, 2 now (Hallein and Riehen, across the border). `null` remains only where no address of a place
   has a key (docs: [API](api.md)).
-- **A typing error in the place beside a street or a name** (G-1): "Kassl Rathaus" is the town hall of Kassel, no
+- **A typing error in the place beside a street or a name** "Kassl Rathaus" is the town hall of Kassel, no
   longer "Rathaus Kastl". Among answers whose place was typed with an error, those in a place less than a tenth the
   size of the biggest one at the same distance count the error twice (spec § 5.4). Germany (index of 0.3.0, new
   `scripts/measure.py towns`): the first answer in the place meant for 626 of 686 named places (0.3.0: 619);
   addresses (1,853 of 1,884) and streets (1,850 of 1,886) unchanged; the typo measurement of places alone unchanged
   (345, 301, 366 of 378); 4,584 queries without an error in the place give the same first answer as 0.3.0.
-- **Former street names** (G-2): "Trammplatz 2, Hannover" finds Platz der Menschenrechte 2 – OpenStreetMap's
+- **Former street names** "Trammplatz 2, Hannover" finds Platz der Menschenrechte 2 – OpenStreetMap's
   `old_name` on a street's ways, kept as a named place of category `old_name` in the intermediate format and the
   index (layout 3, unchanged). The answer is today's address with the new field `former_name`, 0.05 below the same
   address asked for by today's name (spec § 5.3).
 
-For API users:
+Data:
 
-- New field `former_name` in every result of `/api/v1/search`, `/search/structured` and `/reverse`: the former
-  street name the query used, else `null` (always `null` for `/reverse`). `state` and `country` are now set for place answers that had `null`
-  before; ranking changes only for queries with a typing error in the place.
+- **Map tiles every month:** the workflow *Map data* runs on the 4th of each month into a draft release
+  `map-YYYY-MM` that a maintainer publishes; a run finding the month's release stops before building. The notes and
+  [building the data](build-data.md#published-tile-sets) state that published tile sets are under the ODbL 1.0.
+- **Build metadata** (above) in both preparation programs; the workflow *Data* attaches each index file's
+  `.meta.json`.
+- **Building the data** has a fixed, reproducible guide for the index (pinned release, exact commands, sources and
+  their checksums, expected outputs), what a build records, the label language of Germany (local names such as
+  "Cottbus - Chóśebuz" without `--lang`, German with `--lang de`), and the Berlin test data with
+  `scripts/build-testdata.sh` (a box cut with osmium, the 2D base and one index, ODbL notice, `SHA256SUMS`).
 
-For hosts:
+Release:
 
-- F-2 and G-1 work with existing index files of 0.3.0 – no rebuild. Former street names (G-2) need the OpenStreetMap
-  data built again (`birdokulo build` and `birdokulo index`); the index layout stays 3. A server of 0.3.0 reading
-  such a file answers the former names as named places of category `old_name`.
+- **"For hosts"** in every release's notes, checked by `scripts/release-version.py`; until 1.0 new visible behaviour
+  of the map engine comes as an option first and becomes the default in a later minor release
+  ([stability](stability.md#rules-before-10)). A proposal for how long tile format 8 and index layout 3 stay valid,
+  and a rough plan to 1.0 ([stability](stability.md#how-long-the-file-formats-stay-valid); both OPEN: maintainer).
 
 ## [0.3.0] – 2026-12-17
 
