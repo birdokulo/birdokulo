@@ -20,6 +20,7 @@ on:
       - "scripts/render-fixtures.sh"
       - "scripts/compare-images.py"
       - "scripts/raster-check.sh"
+      - "scripts/raster-bench.sh"
       - "tests/fixtures/map/**"
   pull_request:
     paths:
@@ -35,6 +36,7 @@ on:
       - "scripts/render-fixtures.sh"
       - "scripts/compare-images.py"
       - "scripts/raster-check.sh"
+      - "scripts/raster-bench.sh"
       - "tests/fixtures/map/**"
   workflow_dispatch:
 
@@ -186,6 +188,16 @@ jobs:
         run: |
           BIRDOKULO_RASTER_TILES="$PWD/out/tiles" \
             cargo test --release --locked -p birdokulo-map-prep --features raster raster:: -- --nocapture
+      # Render time on a small host (docs/operation.md, "Raster images without a GPU"): the program built by
+      # raster-check.sh, restricted to two CPUs (taskset) with lavapipe drawing on two threads – as on a VM with 2 CPUs.
+      # The synthetic town is sparse, so its times are a floor; the numbers are in bench.log (not checked).
+      - name: Raster render time on two CPUs (lavapipe)
+        run: |
+          nproc
+          lscpu | sed -n '1,20p'
+          LP_NUM_THREADS=2 WRAP="taskset -c 0,1" ZOOMS="13 14 15 16" SIDE=4 \
+            sh scripts/raster-bench.sh out/tiles out/bench 13.1025 52.1 target/release/birdokulo-map-prep 2>&1 \
+            | tee bench.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -195,6 +207,7 @@ jobs:
             out/diff/
             render.log
             raster.log
+            bench.log
           retention-days: 14
           if-no-files-found: warn
 
