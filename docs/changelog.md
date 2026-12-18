@@ -8,6 +8,40 @@ nav_order: 10
 What changed from release to release – newest first. A release (`.github/workflows/release.yml`) takes its notes from
 its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the code has (`scripts/release-version.py`).
 
+## [Unreleased]
+
+Geocoder:
+
+- **Every place answer in Germany has a state** (F-2): a place whose addresses lie in several municipalities –
+  OpenStreetMap gives addresses of neighbouring municipalities the postal place (`addr:city=Kassel`), or has streets
+  of the city without a municipality key – lost its municipality key and with it `state` and `country` ("Kassel":
+  `state: null`). It now has the `state` and `country` of the key with the most addresses, and `municipality_key`
+  stays `null` where the keys differ. Germany (index of 0.3.0): place answers without a state for 842 place names,
+  244 of 1,163 before, 2 now (Hallein and Riehen, across the border). `null` remains only where no address of a place
+  has a key (docs: [API](api.md)).
+- **A typing error in the place beside a street or a name** (G-1): "Kassl Rathaus" is the town hall of Kassel, no
+  longer "Rathaus Kastl". Among answers whose place was typed with an error, those in a place less than a tenth the
+  size of the biggest one at the same distance count the error twice (spec § 5.4). Germany (index of 0.3.0, new
+  `scripts/measure.py towns`): the first answer in the place meant for 626 of 686 named places (0.3.0: 619);
+  addresses (1,853 of 1,884) and streets (1,850 of 1,886) unchanged; the typo measurement of places alone unchanged
+  (345, 301, 366 of 378); 4,584 queries without an error in the place give the same first answer as 0.3.0.
+- **Former street names** (G-2): "Trammplatz 2, Hannover" finds Platz der Menschenrechte 2 – OpenStreetMap's
+  `old_name` on a street's ways, kept as a named place of category `old_name` in the intermediate format and the
+  index (layout 3, unchanged). The answer is today's address with the new field `former_name`, 0.05 below the same
+  address asked for by today's name (spec § 5.3).
+
+For API users:
+
+- New field `former_name` in every result of `/api/v1/search`, `/search/structured` and `/reverse`: the former
+  street name the query used, else `null` (always `null` for `/reverse`). `state` and `country` are now set for place answers that had `null`
+  before; ranking changes only for queries with a typing error in the place.
+
+For hosts:
+
+- F-2 and G-1 work with existing index files of 0.3.0 – no rebuild. Former street names (G-2) need the OpenStreetMap
+  data built again (`birdokulo build` and `birdokulo index`); the index layout stays 3. A server of 0.3.0 reading
+  such a file answers the former names as named places of category `old_name`.
+
 ## [0.3.0] – 2026-12-17
 
 The terminal map on the engine's camera and labels, host lines and polygons draped on the terrain, clusters on the

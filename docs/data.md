@@ -92,6 +92,12 @@ their own files):
   sides of it.
 - `place`, the municipality key, the state – as elsewhere: the municipality comes from OpenStreetMap's boundaries.
 
+**Former street names** (0.3.1) come from OpenStreetMap only: its `old_name` on a street's ways leads a query by the old
+name to today's street, wherever the street's houses come from ([spec § 5.3](spec.md#53-matching)). The official
+house coordinates (HK-DE) have no field for former names. With one index file per source, only the OpenStreetMap
+layer knows them: a street whose houses are official is then found by its former name only where OpenStreetMap has
+its houses too (OPEN: measured).
+
 How complete OpenStreetMap is can be seen where both exist (Germany, 2026-12-12, `/api/v1/data`): of all addresses
 of a state, OpenStreetMap had 70.5 % in Schleswig-Holstein, 72.2 % in Sachsen-Anhalt, 82–84 % in Bremen,
 Baden-Württemberg and Niedersachsen, 90–96 % in the others. For Bayern (2,445,082 addresses from OpenStreetMap) there
