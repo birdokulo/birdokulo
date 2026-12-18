@@ -22,6 +22,11 @@ For hosts:
 
 Nothing changes for hosts.
 
+Data:
+
+- **Berlin test data published:** [`testdata-berlin-2026-12`](https://github.com/birdokulo/birdokulo/releases/tag/testdata-berlin-2026-12)
+  – index and 2D base map of Berlin under the ODbL 1.0, built with 0.3.1 ([building the data](build-data.md#test-data-berlin)).
+
 Release:
 
 - **One approval per release:** the job `approve` (environment `release`) waits once every build is done; crates.io,

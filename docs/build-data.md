@@ -556,8 +556,11 @@ the exact commands with the dates filled in.
 Measured 2026-12-18 (Apple M1 Max, the programs of this commit, `germany-latest.osm.pbf` of 2026-12-09, Berlin's data of
 2026-10-01): 68 s in all, peak RSS 4.1 GB (cutting the box from Germany's extract), peak footprint 2.9 GB; an index of
 32.9 MB with 562,743 addresses in 17,573 streets (395,153 official of Berlin, 590,595 read from OpenStreetMap), a base
-map of 143.6 MB (1,510 tiles, 756,930 buildings). For a release: date `<YYYY-MM-DD>`, sizes `<index MB>`, `<map MB>`
-– **to be filled in by the maintainer** from the run that is published.
+map of 143.6 MB (1,510 tiles, 756,930 buildings).
+
+**Published:** [`testdata-berlin-2026-12`](https://github.com/birdokulo/birdokulo/releases/tag/testdata-berlin-2026-12)
+(2026-12-18, built with 0.3.1; OpenStreetMap of 2026-12-09, Berlin of 2026-10-01): index 32.9 MB, base map 143.6 MB.
+Read by 0.3.x (index layout 3, tile format 8).
 
 ## Official house coordinates by state
 
