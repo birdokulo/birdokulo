@@ -6,7 +6,8 @@
 #
 # By hand only (0.2.3): the project publishes no index files for now – people build their own (docs/build-data.md) –
 # until the licence question is settled; then a monthly `schedule:` can come back. Actions are pinned by commit, with
-# the version as a comment.
+# the version as a comment. Beside each index file its `<file>.meta.json` (0.3.1): the program's version, the
+# options, the dates and the build step's own metadata (docs/build-data.md, "What a build records").
 name: Data
 
 on:
@@ -79,6 +80,7 @@ jobs:
           name: index-${{ matrix.state }}
           path: |
             ${{ matrix.state }}.birdokulo
+            ${{ matrix.state }}.birdokulo.meta.json
             ${{ matrix.state }}.date
           retention-days: 7
 
@@ -119,6 +121,7 @@ jobs:
           name: index-osm-de
           path: |
             osm-de.birdokulo
+            osm-de.birdokulo.meta.json
             osm-de.date
           retention-days: 7
 
@@ -141,7 +144,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           cd out
-          sha256sum ./*.birdokulo > SHA256SUMS
+          sha256sum ./*.birdokulo ./*.birdokulo.meta.json > SHA256SUMS
           tag="data-$(date -u +%Y-%m-%d)"
           missing=""
           for s in be bw hb he hh mv ni nw rp sl sn st th; do [ -f "$s.birdokulo" ] || missing="$missing $s"; done
@@ -149,7 +152,9 @@ jobs:
             echo "Index files built from the sources as of $(date -u +%Y-%m-%d) (docs/data.md)."
             echo "Not built this time:${missing:- none}."
             echo
-            echo "The date of each file's data (also at /api/v1/data of a server that loads it):"
+            echo "The date of each file's data (also at /api/v1/data of a server that loads it; each file's"
+            echo "\`.meta.json\` names the program and options it was built with):"
             for f in ./*.date; do echo "- ${f#./}: $(cat "$f")" | sed 's/\.date:/.birdokulo:/'; done
           } > NOTES.md
-          gh release create "$tag" --draft --title "Data $tag" --notes-file NOTES.md ./*.birdokulo SHA256SUMS
+          gh release create "$tag" --draft --title "Data $tag" --notes-file NOTES.md ./*.birdokulo ./*.birdokulo.meta.json \
+            SHA256SUMS

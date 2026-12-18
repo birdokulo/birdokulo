@@ -9,9 +9,15 @@
 # release asset of 2 GiB or more, so each archive is split into numbered parts of 2000 MiB; `cat` joins them (the notes
 # say how).
 #
-# By hand only: the project publishes no tile sets for now – people build their own (docs/build-data.md) – until the
-# licence question is settled, so there is no schedule. Once decided, a monthly `schedule:` (the 4th, say) can be
-# added. The release stays a draft a maintainer publishes.
+# Monthly (since 0.3.1, the maintainer's decision of 2026-12-18) on the 4th, and by hand: the release stays a DRAFT
+# that a maintainer reads and publishes – nothing is published by the schedule. One release per month: a run that finds
+# `map-YYYY-MM` already there (draft or published) stops at its first step – a scheduled one quietly, one started by hand
+# with an error (delete the draft to build the month again) – and checks again before it creates the release.
+# Licence: the tiles hold only OpenStreetMap data (and the BKG's DGM200 in the add-on), so a published set is a
+# database under the ODbL 1.0 (© OpenStreetMap contributors; terrain dl-de/by-2.0) – the notes say so, meta.json names
+# every source (docs/build-data.md, "Published tile sets"). Labels are built without --lang: the local names, in
+# Lusatia and North Frisia both names ("Cottbus - Chóśebuz") – docs/build-data.md explains the choice and --lang de.
+# meta.json carries the program's version and the build's options ("generator", "args"; 0.3.1).
 # Actions are pinned by commit, with the version as a comment.
 #
 # Measured on an M1 Max (docs/map.md, "Split maps"): see there for time and peak memory of both builds; a hosted runner
@@ -21,6 +27,8 @@ name: Map data
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "17 3 4 * *" # the 4th of each month, 03:17 UTC
 
 permissions:
   contents: read
@@ -35,8 +43,40 @@ env:
   USER_AGENT: birdokulo (https://github.com/birdokulo/birdokulo)
 
 jobs:
+  # The month's release, draft or not, before six hours of building: the API lists drafts to a token that may write
+  # (contents: write; nothing is written here). A scheduled run that finds one builds nothing; one started by hand
+  # fails. Forks have no use for a monthly build of Germany: the schedule runs in birdokulo/birdokulo only.
+  month:
+    name: This month's release is not there yet
+    if: ${{ github.event_name != 'schedule' || github.repository == 'birdokulo/birdokulo' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          tag="map-$(date -u +%Y-%m)"
+          if gh api "repos/$GH_REPO/releases" --paginate --jq '.[].tag_name' | grep -qxF "$tag"; then
+            if [ "$EVENT" = schedule ]; then
+              echo "::notice::$tag exists (draft or published): nothing to build this month"
+              echo "build=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::$tag exists: delete its draft to build this month again"; exit 1
+          fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
+
   germany:
     name: Germany, 2D base and 3D add-on
+    needs: month
+    if: ${{ needs.month.outputs.build == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
     permissions:
@@ -134,7 +174,8 @@ jobs:
         run: |
           set -euo pipefail
           tag="map-$MONTH"
-          if gh release view "$tag" >/dev/null 2>&1; then
+          # Again, for a run that started before another one's release (the month may also have turned meanwhile).
+          if gh api "repos/$GH_REPO/releases" --paginate --jq '.[].tag_name' | grep -qxF "$tag"; then
             echo "::error::$tag exists: delete its draft to build this month again"; exit 1
           fi
           cd out
@@ -147,8 +188,14 @@ jobs:
             echo "- \`de-$MONTH-3d.bmap\`: its 3D add-on – terrain (BKG DGM200) and the OpenStreetMap buildings on it."
             echo "  Lay it over the base (\`addAddon\` in the SDKs, \`birdokulo_map_addon_add\` in the C ABI)."
             echo
-            echo "Map data © OpenStreetMap contributors, ODbL 1.0; terrain © GeoBasis-DE / BKG ($(date -u +%Y)),"
-            echo "dl-de/by-2-0 – show the attribution (docs/map.md)."
+            echo "Map data © OpenStreetMap contributors: the tile sets are made available under the Open Database"
+            echo "License (ODbL 1.0, https://opendatacommons.org/licenses/odbl/1-0/) – keep the attribution visible and"
+            echo "pass on the tiles, or a database made from them, under the ODbL. Terrain © GeoBasis-DE / BKG"
+            echo "($(date -u +%Y)), dl-de/by-2-0. Show the attribution (docs/map.md, \"Attribution and meta.json\")."
+            echo
+            echo "Each \`meta.json\` names the extract's date (\`data_date\`), the sources, and the program and options"
+            echo "the set was built with (\`generator\`, \`args\`). Labels carry the local names (no \`--lang\`)."
+            echo "Draft: published by a maintainer; one set a month, no updates in between."
             echo
             echo "Each archive is split into parts under 2 GiB; join them and check the result:"
             echo
