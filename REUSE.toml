@@ -57,7 +57,8 @@ path = ["crates/birdokulo-map/themes/**"]
 SPDX-FileCopyrightText = "falkOSS – Falcon Lake Open Source Software gUG (haftungsbeschränkt) i. G. and the birdokulo contributors"
 SPDX-License-Identifier = "MIT"
 
-# Noto Sans, unchanged, from the Noto project (notofonts.github.io): the label font the engine embeds.
+# Noto Sans from the Noto project (notofonts.github.io): the label font the engine embeds – since 0.3.1 without the
+# tables the engine does not read (variations, OpenType layout, glyph names; scripts/strip-font.py), outlines unchanged.
 [[annotations]]
 path = ["crates/birdokulo-map/assets/fonts/NotoSans.ttf"]
 precedence = "override"
