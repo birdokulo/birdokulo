@@ -1446,7 +1446,28 @@ target/release/birdokulo-map-prep serve --archive de.bmap --raster
   `/raster/512/{z}/{x}/{y}.png` (and `@2x`) a 512-pixel tile of the same area one level more detailed.
 - `/static?lon=&lat=&zoom=&w=&h=&ratio=&theme=` – one image of a view (logical pixels; at most 2048 physical pixels
   a side; ratio 1–4).
-- `theme=cigno|korvo|amtlich` on both; the set of the engine's own format is drawn (`/v8/raster/…` too).
+- `theme=cigno|korvo|amtlich` on both, or a theme of one's own (below); the set of the engine's own format is drawn
+  (`/v8/raster/…` too). An unknown theme is answered with 400 and the list of names.
+- **Themes of one's own (0.3.1):** `--style <file.json>` or `--style <name>=<file.json>` (repeatable) – the same style
+  JSON an app gives the engine's `add_style` ("Styles of one's own" above), e.g. a corporate design in the browser
+  and in the raster images alike. The server reads every file at start through the engine's style library, so it
+  checks exactly as `add_style` does: the file needs an `id` that is not a built-in one, `extends` may name a built-in
+  theme or a style given **before** it on the command line, and any error (with its JSON path) stops the server
+  before it opens an adapter. A style is served as `theme=<its id>`, or as `theme=<name>` with `<name>=`; names are
+  1–64 letters, digits, `-` or `_` (an id with other characters needs a name), and names and ids are unique. The log
+  lists the themes (`raster images: themes cigno, korvo, amtlich, …`). Images are cached under the theme's name.
+  The files are read once: **restart the server to change a style** (it has no `SIGHUP` handler, see "Switching tile
+  sets without downtime"; images of the old style stay in clients' caches up to `--max-age`).
+
+  ```bash
+  birdokulo-map-prep serve --archive de.bmap --raster --style brand=brand.json --style brand-dark.json
+  curl -o tile.png 'http://127.0.0.1:18098/raster/15/17603/10746.png?theme=brand'
+  ```
+
+  Tested by `draws_with_an_own_style` (`raster.rs`: a style with magenta background and water drawn through the
+  server's answer differs from cigno and shows its colour; 32.9 % magenta pixels on Metal, M1 Max, 2026-12-18; in CI
+  on lavapipe with `BIRDOKULO_RASTER_TILES`, OPEN until it runs) and by `scripts/raster-check.sh` (a tile with
+  `theme=brand`; a broken style must stop the server).
 - One drawing thread. **Metatiles (0.2.3):** a tile is drawn together with its neighbours – 2 × 2 tiles in one image
   with a margin of 64 pixels around it – and the image is cut into its four tiles, which are all cached. Labels are
   placed once for the metatile, so a label across an edge inside it is whole and the same in both tiles; at a
@@ -1479,8 +1500,8 @@ target/release/birdokulo-map-prep serve --archive de.bmap --raster
   `serve --raster` on Ubuntu with lavapipe, once as found and once with `--raster-software`; each must name its
   adapter and answer a 256- and a 512-pixel PNG tile and a `static` image of the synthetic town (PNG signature,
   more than 2 000 bytes). Locally (macOS, Metal) the script passes for the first run and fails, as expected, for
-  the second; lavapipe passes (llvmpipe, Vulkan; checked in the run of 2026-12-16); render times on a CPU are
-  not measured (OPEN).
+  the second; lavapipe passes (llvmpipe, Vulkan; checked in the run of 2026-12-16). Render times on a CPU
+  (lavapipe, two CPUs): [Operation](operation.md), "Raster images without a GPU", "Speed" (0.3.1).
 - **Release programs:** `birdokulo-map-prep` is built with the feature on macOS (arm64) and Windows (x64), where the
   GPU drivers are part of the system (`binaries.yml`, 0.2.2). The static musl programs for Linux stay without it:
   wgpu loads the Vulkan or GL driver at run time with `dlopen`, which a static musl program cannot do. **Since 0.2.3**
