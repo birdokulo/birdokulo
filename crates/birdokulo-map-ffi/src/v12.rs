@@ -739,7 +739,9 @@ pub(crate) mod tests {
             assert!(!crate::birdokulo_map_render(a).is_null() && !crate::birdokulo_map_render(b).is_null());
             birdokulo_map_ease_to(a, 13.4, 52.5, 12.0, 30.0, 10.0, 100.0);
             assert_eq!(birdokulo_map_is_animating(a), 1);
+            assert_eq!(crate::v16::birdokulo_map_is_moving(a), 1);
             assert_eq!(birdokulo_map_tick(a, 200.0), 0);
+            assert_eq!(crate::v16::birdokulo_map_is_moving(a), 0);
             assert_eq!(crate::birdokulo_map_view(a, 2), 12.0);
             birdokulo_map_fling(a, 500.0, 0.0);
             birdokulo_map_cancel_animation(a);

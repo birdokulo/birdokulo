@@ -17,7 +17,7 @@ extern "C" { // C++ hosts link the unmangled names
 #endif
 
 #define BIRDOKULO_MAP_ABI_MAJOR 1
-#define BIRDOKULO_MAP_ABI_MINOR 5 // 1.0: birdokulo 0.1; 1.1: 0.2 (abi_version, error, project … set_appearance); 1.2: 0.2.1; 1.3: 0.2.2; 1.4: 0.2.3; 1.5: 0.2.6
+#define BIRDOKULO_MAP_ABI_MINOR 6 // 1.0: birdokulo 0.1; 1.1: 0.2 (abi_version, error, project … set_appearance); 1.2: 0.2.1; 1.3: 0.2.2; 1.4: 0.2.3; 1.5: 0.2.6; 1.6: 0.3.1
 
 typedef struct BirdokuloMap BirdokuloMap;
 
@@ -231,6 +231,12 @@ int32_t birdokulo_map_set_surface(BirdokuloMap *map, uint32_t kind, void *handle
 // effect (0 to 10000), -1 for a null map.
 double birdokulo_map_set_label_fade(BirdokuloMap *map, double ms);
 double birdokulo_map_label_fade(BirdokuloMap *map);
+
+// 1.6 (birdokulo 0.3.1) – docs/map.md, "Gestures and animations".
+// 1 while the camera moves by itself (a flight: ease_to, fit_bounds_animated; a fling), else 0. Unlike is_animating
+// it stays 0 while only labels fade: the camera stands still. Direct moves (a host's gestures) are the host's to
+// know; view_revision counts them.
+int32_t birdokulo_map_is_moving(BirdokuloMap *map);
 
 #ifdef __cplusplus
 }

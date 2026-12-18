@@ -86,7 +86,9 @@ void main() {
     context.dispose();
     engine.easeTo(lon: 13.4, lat: 52.5, zoom: 12, durationMs: 100);
     expect(engine.isAnimating, isTrue);
+    expect(engine.isMoving, isTrue);
     expect(engine.tick(200), isFalse);
+    expect(engine.isMoving, isFalse);
     expect(engine.view.zoom, 12);
     engine.setLimits(cacheTiles: 50);
     expect(engine.memory.fixedBytes, greaterThan(0));

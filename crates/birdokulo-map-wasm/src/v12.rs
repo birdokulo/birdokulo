@@ -21,7 +21,7 @@ use crate::{Target, WebMap, js_error};
 /// (`WebMap.set_label_fade`, `v15.rs`).
 #[wasm_bindgen]
 pub fn abi_version() -> u32 {
-    (1 << 16) | 5
+    (1 << 16) | 6
 }
 
 /// One GPU device for several maps on a page: WebGPU (`create`), or one WebGL 2 context (`create_webgl`, 0.2.3)

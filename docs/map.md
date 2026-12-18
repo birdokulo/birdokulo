@@ -755,8 +755,14 @@ way round. A move of more than 1.5 viewport sizes (at the lower of the two zooms
 arc ("Smooth and efficient zooming and panning", 2003; ρ = 1.42): it zooms out and in again so that the view moves at
 a steady perceived speed; its automatic duration is 1000 · S / 1.2 ms (S the arc's length), at most 4 s; an eased
 move takes 500 ms. Any direct move of the camera (`set_view`, `pan`, `zoom_around`, `set_orientation`,
-`fit_bounds` …) and `cancel_animation` stop it; `is_animating` says whether one runs, and the view revision grows
-with every step.
+`fit_bounds` …) and `cancel_animation` stop it; `is_animating` says whether one runs – or labels fade (see "Labels"),
+so a host that draws on demand keeps drawing –, and the view revision grows with every step.
+
+**Whether the camera stands still** (since 0.3.1, C ABI 1.6): `is_moving` is true while a flight or a fling moves
+the camera, and false while only labels fade – the signal for a host that waits for the camera to stop (to load data
+for the view, say) without waiting for the fade. Direct moves take effect at once: a host knows its own gestures, and
+the view revision counts every move. C ABI `birdokulo_map_is_moving`, WASM `is_moving`, TypeScript `isMoving()`,
+Flutter `MapEngine.isMoving`.
 
 Natively each frame (`render`, `present`) advances animations by the monotonic clock; on the web by the page's clock
 (`Date.now()`); `needs_redraw` stays true while one runs. A host with a clock of its own (a game loop, a test) calls

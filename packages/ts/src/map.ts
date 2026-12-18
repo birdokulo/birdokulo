@@ -261,8 +261,17 @@ export class BirdokuloMap extends EventTarget {
     this.#map.cancel_animation();
   }
 
+  /** True while a flight or glide runs or labels fade: frames are still due. */
   isAnimating(): boolean {
     return this.#map.is_animating();
+  }
+
+  /**
+   * True while the camera moves by itself (a flight or glide); unlike `isAnimating` false while only labels fade –
+   * the camera stands still. The host's own gestures are its to know. C ABI 1.6.
+   */
+  isMoving(): boolean {
+    return this.#map.is_moving();
   }
 
   /** The C ABI version of the engine module (`major << 16 | minor`), as `birdokulo_map_abi_version()` natively. */

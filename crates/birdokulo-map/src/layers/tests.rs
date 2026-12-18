@@ -251,7 +251,8 @@ fn host_labels_and_the_marker_fade() {
     m.layer_set_labels(l, &[1], &[""]).unwrap();
     m.set_marker(None);
     target.render(&mut m).unwrap();
-    assert!(m.is_animating());
+    // Labels fade: frames are due, but the camera stands still.
+    assert!(m.is_animating() && !m.is_moving());
     m.tick(100.0);
     target.render(&mut m).unwrap();
     let (label, marker) = (alpha(&m.host.fades[points].last).unwrap(), alpha(&m.state.fades.last).unwrap());

@@ -250,6 +250,9 @@ external void _mapCancelAnimation(Pointer<Void> a0);
 @Native<Int32 Function(Pointer<Void>)>(symbol: 'birdokulo_map_is_animating')
 external int _mapIsAnimating(Pointer<Void> a0);
 
+@Native<Int32 Function(Pointer<Void>)>(symbol: 'birdokulo_map_is_moving')
+external int _mapIsMoving(Pointer<Void> a0);
+
 @Native<Int32 Function(Pointer<Void>, Double)>(symbol: 'birdokulo_map_tick')
 external int _mapTick(Pointer<Void> a0, double a1);
 
@@ -368,7 +371,7 @@ class MapEngine {
 
   /// The C ABI version this binding is written for; [create] refuses a library of another major version or an
   /// older minor one.
-  static const abiMajor = 1, abiMinor = 5;
+  static const abiMajor = 1, abiMinor = 6;
 
   /// The library's C ABI version as (major, minor).
   static (int, int) get abiVersion {
@@ -529,6 +532,10 @@ class MapEngine {
 
   void cancelAnimation() => _mapCancelAnimation(_map);
   bool get isAnimating => _mapIsAnimating(_map) != 0;
+
+  /// True while the camera moves by itself (a flight or a fling); unlike [isAnimating] false while only labels fade
+  /// – the camera stands still. The host's own gestures are its to know. C ABI 1.6.
+  bool get isMoving => _mapIsMoving(_map) != 0;
 
   /// Advances animations by `dtMs` (from then on frames no longer advance them by themselves); true while one runs.
   bool tick(double dtMs) => _mapTick(_map, dtMs) != 0;

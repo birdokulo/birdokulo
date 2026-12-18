@@ -16,6 +16,12 @@ For hosts:
   points, lines, polygons and rasters are drawn over the ground and the building footprints again, whatever their
   style's `depth_test` says. From 0.2.6 to 0.3.0 they were tested there too, so pins over a footprint were hidden or
   cut at high zoom. In 3D nothing changes.
+- **Whether the camera stands still:** `is_moving` (C ABI `birdokulo_map_is_moving`, WASM `is_moving`, TypeScript
+  `isMoving()`, Flutter `MapEngine.isMoving`) is true while a flight or a fling moves the camera and false while
+  only labels fade. `is_animating` is unchanged: still true while labels fade, so keep drawing while it is. Your own
+  gestures are yours to know; the view revision counts every move.
+- **C ABI 1.6:** the functions above and below are new; a host written for 1.5 runs unchanged. The Flutter package
+  now needs a library with 1.6.
 
 Map engine:
 
