@@ -8,6 +8,7 @@ mod addons;
 mod v12;
 mod v14;
 mod v15;
+mod v16;
 
 use birdokulo_map::format::{Source, TileId};
 use birdokulo_map::{Map, MapError, Theme};
@@ -237,7 +238,8 @@ impl WebMap {
     }
 
     /// Which label layers to show: bits 1 places, 2 street names, 4 water names, 8 stations and points of
-    /// interest, 16 house numbers (default 31, all). Returns the mask now in effect.
+    /// interest, 16 house numbers, 32 stations alone (since 0.3.1: a station shows where 8 or 32 is set). Default 63,
+    /// all. Returns the mask now in effect.
     pub fn set_label_mask(&mut self, mask: u32) -> u32 {
         self.map.set_label_mask(mask);
         self.map.label_mask()

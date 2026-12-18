@@ -54,7 +54,9 @@ pub use error::{MapError, request_device, required_limits};
 pub use gpu::SAMPLE_COUNT;
 #[cfg(feature = "gpu")]
 use gpu::{Draw, Gpu, GpuTile};
-pub use labels::{LABELS_ALL, LABELS_HOUSE_NUMBERS, LABELS_PLACES, LABELS_POIS, LABELS_ROADS, LABELS_WATER};
+pub use labels::{
+    LABELS_ALL, LABELS_HOUSE_NUMBERS, LABELS_PLACES, LABELS_POIS, LABELS_ROADS, LABELS_STATIONS, LABELS_WATER,
+};
 #[cfg(feature = "gpu")]
 pub use layers::{Anchor, Hit, HitKind, LayerError, LayerKind, LayerStyle, Shape};
 pub use memory::{Limits, MemoryReport};
@@ -675,7 +677,8 @@ impl Map {
     }
 
     /// Which label layers to show: a combination of [`LABELS_PLACES`], [`LABELS_ROADS`], [`LABELS_WATER`],
-    /// [`LABELS_POIS`] and [`LABELS_HOUSE_NUMBERS`] (default [`LABELS_ALL`]).
+    /// [`LABELS_POIS`], [`LABELS_HOUSE_NUMBERS`] and [`LABELS_STATIONS`] (default [`LABELS_ALL`]). A station shows
+    /// where [`LABELS_POIS`] or [`LABELS_STATIONS`] is set.
     pub fn set_label_mask(&mut self, mask: u32) {
         self.state.set_label_mask(mask);
     }

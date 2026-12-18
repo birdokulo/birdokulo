@@ -251,7 +251,8 @@ fn host_labels_and_the_marker_fade() {
     m.layer_set_labels(l, &[1], &[""]).unwrap();
     m.set_marker(None);
     target.render(&mut m).unwrap();
-    assert!(m.is_animating());
+    // Labels fade: frames are due, but the camera stands still.
+    assert!(m.is_animating() && !m.is_moving());
     m.tick(100.0);
     target.render(&mut m).unwrap();
     let (label, marker) = (alpha(&m.host.fades[points].last).unwrap(), alpha(&m.state.fades.last).unwrap());
@@ -271,4 +272,64 @@ fn host_labels_and_the_marker_fade() {
     m.set_label_fade(0.0);
     target.render(&mut m).unwrap();
     assert_eq!(alpha(&m.host.fades[points].last), Some(255));
+}
+
+/// In 2D nothing is tested against depth (docs/map.md, "Depth"): a point over a building's footprint is drawn whole
+/// at a high zoom, the default style (`depth_test` on) included. Before the fix the footprint hid it (since 0.2.6).
+#[test]
+fn points_over_footprints_are_drawn_in_2d() {
+    use birdokulo_map_format::{BuildingVertex, Class, Tile};
+    let Some(mut m) = map() else { return };
+    let (lon, lat) = (13.4, 52.52);
+    let (wx, wy) = lon_lat_to_world(lon, lat);
+    let n = (1u32 << 14) as f64;
+    let id = TileId::new(14, (wx * n) as u32, (wy * n) as u32);
+    // One building covering the whole tile, 30 m high (flat in 2D).
+    let mut tile = Tile::default();
+    for (x, y) in [(0, 0), (4096, 0), (4096, 4096), (0, 4096)] {
+        tile.building_vertices.push(BuildingVertex { x, y, height: 30, class: Class::Building, colour: 0 });
+    }
+    tile.building_indices = vec![0, 1, 2, 0, 2, 3];
+    m.set_2d(true);
+    m.set_view(lon, lat, 18.0);
+    m.tile_loaded(id, &tile.encode(id)).unwrap();
+    let l = m.layer_add(LayerKind::Points);
+    m.layer_set_points(l, &[1], &[lon, lat], &[]).unwrap();
+    m.layer_set_style(l, r##"{"color": "#ff0000", "radius": 8, "stroke_width": 0}"##).unwrap();
+    let mut target = Offscreen::new(m.device(), 800, 600);
+    target.render(&mut m).unwrap();
+    let (x, y) = screen(&m, lon, lat);
+    for (dx, dy) in [(0.0, 0.0), (-5.0, 0.0), (5.0, 0.0), (0.0, -5.0), (0.0, 5.0)] {
+        let (px, py) = (((x + dx) * 2.0) as usize, ((y + dy) * 2.0) as usize);
+        let p = &target.pixels[(py * 800 + px) * 4..][..4];
+        assert!(p[0] > 200 && p[1] < 60 && p[2] < 60, "{p:?} at {dx},{dy}");
+    }
+}
+
+/// The decision behind it, without a GPU: the depth test applies only in 3D (terrain shown), never in 2D or with
+/// flat footprints, and never where the style turns it off.
+#[test]
+fn depth_is_tested_only_in_3d() {
+    struct NoTile;
+    impl crate::CachedTile for NoTile {
+        fn bytes(&self) -> u64 {
+            0
+        }
+        fn last_used(&self) -> u64 {
+            0
+        }
+        fn set_last_used(&mut self, _: u64) {}
+    }
+    let mut s = crate::MapState::<NoTile>::new(800, 600, 2.0, 14);
+    assert!(depth_tested(&s.camera, true) && !depth_tested(&s.camera, false));
+    s.set_2d(true);
+    assert!(!depth_tested(&s.camera, true));
+    assert_eq!(depth_params(&s.camera, false)[0], 0.0);
+    s.set_2d(false);
+    s.set_footprints(true);
+    assert!(!depth_tested(&s.camera, true));
+    s.set_footprints(false);
+    assert!(depth_tested(&s.camera, true));
+    s.set_terrain(0.0);
+    assert!(!depth_tested(&s.camera, true));
 }

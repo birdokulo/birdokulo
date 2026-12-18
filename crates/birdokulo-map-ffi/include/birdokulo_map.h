@@ -17,7 +17,7 @@ extern "C" { // C++ hosts link the unmangled names
 #endif
 
 #define BIRDOKULO_MAP_ABI_MAJOR 1
-#define BIRDOKULO_MAP_ABI_MINOR 5 // 1.0: birdokulo 0.1; 1.1: 0.2 (abi_version, error, project … set_appearance); 1.2: 0.2.1; 1.3: 0.2.2; 1.4: 0.2.3; 1.5: 0.2.6
+#define BIRDOKULO_MAP_ABI_MINOR 6 // 1.0: birdokulo 0.1; 1.1: 0.2 (abi_version, error, project … set_appearance); 1.2: 0.2.1; 1.3: 0.2.2; 1.4: 0.2.3; 1.5: 0.2.6; 1.6: 0.3.1
 
 typedef struct BirdokuloMap BirdokuloMap;
 
@@ -56,7 +56,8 @@ const char *birdokulo_map_sources(BirdokuloMap *map);
 int32_t birdokulo_map_set_meta(BirdokuloMap *map, const uint8_t *json, size_t len);
 // 0 data date (ISO 8601, empty if none), 1 sources (lines as birdokulo_map_sources), 2 why set_meta failed
 const char *birdokulo_map_meta_text(BirdokuloMap *map, uint32_t what);
-// Label layers: 1 places, 2 street names, 4 water names, 8 stations and points of interest, 16 house numbers.
+// Label layers: 1 places, 2 street names, 4 water names, 8 stations and points of interest, 16 house numbers,
+// 32 stations alone (birdokulo 0.3.1; a station shows where 8 or 32 is set). Default 63, all.
 uint32_t birdokulo_map_set_label_mask(BirdokuloMap *map, uint32_t mask); // returns the mask in effect
 void birdokulo_map_set_bounds(BirdokuloMap *map, double west, double south, double east, double north);
 void birdokulo_map_pan(BirdokuloMap *map, double dx, double dy);
@@ -231,6 +232,20 @@ int32_t birdokulo_map_set_surface(BirdokuloMap *map, uint32_t kind, void *handle
 // effect (0 to 10000), -1 for a null map.
 double birdokulo_map_set_label_fade(BirdokuloMap *map, double ms);
 double birdokulo_map_label_fade(BirdokuloMap *map);
+
+// 1.6 (birdokulo 0.3.1) – docs/map.md, "Animated flights".
+// 1 while the camera moves by itself (a flight: ease_to, fit_bounds_animated; a fling), else 0. Unlike is_animating
+// it stays 0 while only labels fade: the camera stands still. Direct moves (a host's gestures) are the host's to
+// know; view_revision counts them.
+int32_t birdokulo_map_is_moving(BirdokuloMap *map);
+
+// 1.6 (birdokulo 0.3.1) – Android (docs/map.md, "Android without the Flutter package"): what the JNI functions of
+// org.birdokulo.sdk.BirdokuloNative do, as plain C functions for a host's own JNI code (any class name). env: the
+// calling thread's JNIEnv *, surface: a JNI reference to an android.view.Surface (jobject). Returns its
+// ANativeWindow * with a reference of its own – kind 4 of new_for_surface and set_surface –, NULL if there is none;
+// release it once no map draws into it. Elsewhere they exist, return NULL and do nothing.
+void *birdokulo_map_android_window_from_surface(void *env, void *surface);
+void birdokulo_map_android_release_window(void *window);
 
 #ifdef __cplusplus
 }

@@ -142,7 +142,7 @@ The dev server (port 8096) proxies `/tiles` to the tile server (18098) and `/api
 `?maps=N` shows N maps in a grid (`&share`: on one device or WebGL 2 context), `?bench&maps=N` measures them (see
 "Several maps on one device").
 `?lon=&lat=&zoom=&pitch=&bearing=` sets the first view; `?labels=` picks the label layers (bits: 1 places, 2 street
-names, 4 water names, 8 stations and points of interest, 16 house numbers; default 31); `?terrain=` the terrain
+names, 4 water names, 8 stations and points of interest, 16 house numbers, 32 stations alone; default 63); `?terrain=` the terrain
 exaggeration (0 flat, 1 true heights, the default). `BIRDOKULO_TILES` and
 `BIRDOKULO_WEB_PORT` move the tile server and the dev server. Right-drag or
 Ctrl-drag turns and tilts; two fingers twist to turn and move up or down together to tilt; the 2D/3D button switches between flat footprints on flat terrain and buildings on the terrain (the camera stays free); the compass shows where north is and turns the map back to north; the third button looks straight down again.
@@ -314,10 +314,10 @@ function (CI checks that it compiles as C99 and matches the library's symbols). 
 and byte buffers; strings the library returns stay valid until the next call of the same function on the same map;
 the library owns its buffers (tile bytes, points), so a host needs no allocator. One map is used from one thread.
 
-**ABI version:** `birdokulo_map_abi_version()` returns `major << 16 | minor` – today **1.5** (`BIRDOKULO_MAP_ABI_MAJOR`,
+**ABI version:** `birdokulo_map_abi_version()` returns `major << 16 | minor` – today **1.6** (`BIRDOKULO_MAP_ABI_MAJOR`,
 `_MINOR` in the header). A minor version only adds functions; a major version changes or removes one. Check it
 before the first call: the same major and at least the minor the host was written for. The ABI version is separate
-from the release version (0.2.0 ships ABI 1.1, 0.2.1 ABI 1.2, 0.2.2 ABI 1.3, 0.2.3 to 0.2.5 ABI 1.4, 0.2.6 ABI 1.5). The header declares its functions
+from the release version (0.2.0 ships ABI 1.1, 0.2.1 ABI 1.2, 0.2.2 ABI 1.3, 0.2.3 to 0.2.5 ABI 1.4, 0.2.6 to 0.3.0 ABI 1.5, 0.3.1 ABI 1.6). The header declares its functions
 `extern "C"` for C++ hosts (since 0.2.2; before, a C++ host had to wrap the `#include` itself).
 
 **Errors are values:** `birdokulo_map_new` returns NULL when the GPU cannot draw; `birdokulo_map_error(NULL)` then
@@ -384,6 +384,32 @@ written against the 0.2.1 `.d.ts`, not run as it stands (OPEN); the Solid exampl
 (`examples/solid/src/bench.ts`) is a host that uses the module directly and runs. Several maps share one device with
 `WebContext` – `await WebContext.create()` (WebGPU) or `await WebContext.create_webgl()` (WebGL 2, since 0.2.3), then
 `WebMap.create_in(context, canvas, devicePixelRatio, 14)` per map (see "Several maps on one device").
+
+### Size of the WASM module
+
+Measured 2026-12-18 on the code of 0.3.1 (`packages/ts/scripts/build-wasm.sh`: profile `wasm` – `opt-level = "s"`,
+fat LTO, one codegen unit –, wasm-bindgen 0.2.130; compressed with `gzip -9` and `brotli -q 11`):
+
+| Build | `.wasm` | gzip | brotli |
+|---|---|---|---|
+| before: 0.3.0's settings (function names kept, the full variable font) | 6,512,892 | 2,282,250 | 1,718,109 |
+| without the function names (`--remove-name-section`) | 4,694,112 | 2,052,405 | 1,575,946 |
+| … and `wasm-opt -Oz` (binaryen 132) on top | 4,378,443 | 2,099,359 | 1,616,830 |
+| without the names, the label font stripped (**0.3.1**) | **3,417,452** | **1,263,739** | **969,959** |
+| … and `opt-level = "z"` | 3,112,512 | 1,164,159 | 916,787 |
+
+What 0.3.1 does: wasm-bindgen leaves out the name section (1.8 MB: the names of the functions, only for stack traces
+in the browser's tools; `BIRDOKULO_WASM_NAMES=1` keeps them), and the embedded Noto Sans keeps only the tables the
+engine reads (1.58 MB → 0.31 MB, `scripts/strip-font.py`; every glyph rasterised byte for byte as before). Together
+−48 % raw, −45 % with gzip, −44 % with brotli. Not done: `wasm-opt -Oz` makes the module smaller but its compressed
+size larger – what goes over the wire grows; `opt-level = "z"` saves another 9 % raw (8 % gzip) but trades speed
+for it, which was not measured (OPEN – a choice for later).
+
+**No separate 2D module:** of the rest, wgpu (core, HAL, naga – the WebGL 2 path translates WGSL to GLSL in the page)
+is about 1.7 MB of code, the engine itself 0.29 MB, and the functions for shadows, terrain, buildings, outlines,
+occlusion and add-ons about 31 KB by their names (plus parts of the two shaders, 30 KB of WGSL in all): a module
+without 3D would save a few per cent, not enough for a second artifact and a cargo feature through the renderer.
+A module for WebGPU only (without the WebGL 2 path) is not measured (OPEN).
 
 ## Ready-made tile sets
 
@@ -454,6 +480,12 @@ size, tiles and settings, `present` returns 1 in between (see "Flutter without a
 New in ABI 1.5 (0.2.6): `birdokulo_map_set_label_fade` and `_label_fade` – labels that fade in and out (see
 "Labels"). The WASM module has them as `set_label_fade` and `label_fade`, and its `abi_version()` says 1.5; the
 TypeScript SDK as `labelFade` and `setLabelFade`, the Flutter package as `MapEngine.setLabelFade`.
+
+New in ABI 1.6 (0.3.1): `birdokulo_map_is_moving` – the camera moves by itself, not just labels fading (see
+"Animated flights"); WASM `is_moving`, TypeScript `isMoving()`, Flutter `MapEngine.isMoving`. And
+`birdokulo_map_android_window_from_surface` and `_android_release_window` – a `Surface`'s window from a host's own JNI
+code (see "Android without the Flutter package"; on other platforms they return NULL); the web has nothing like them.
+The WASM module's `abi_version()` says 1.6.
 
 ## Embedding
 
@@ -629,7 +661,7 @@ A host that uses only the C ABI draws into an `ANativeWindow` (kind 4). Where th
 – a `NativeActivity`, as `examples/hosts/android/` – it passes that window; nothing else is needed (proved in CI,
 above). Where the window comes from Java or Kotlin as an `android.view.Surface` – a `SurfaceView`'s holder, a
 `TextureView`'s `SurfaceTexture`, a `SurfaceProducer` – something must call the NDK's `ANativeWindow_fromSurface`,
-which takes a `JNIEnv`. Two ways, both without `birdokulo_sdk` (since 0.2.4):
+which takes a `JNIEnv`. Three ways, all without `birdokulo_sdk` (since 0.2.4; the third since 0.3.1):
 
 1. **The library's own JNI functions.** Every Android library of the release (`birdokulo_map_ffi-android-*.so`,
    put into `jniLibs/<abi>/libbirdokulo_map_ffi.so`) exports two JNI functions for a class
@@ -656,6 +688,14 @@ which takes a `JNIEnv`. Two ways, both without `birdokulo_sdk` (since 0.2.4):
    class twice: with `birdokulo_sdk` in the same app, use the package's.
 2. **A JNI function of the host's own** in C: `ANativeWindow *w = ANativeWindow_fromSurface(env, surface);` (header
    `<android/native_window_jni.h>`, link `-landroid`), later `ANativeWindow_release(w)`.
+3. **The library's plain C functions** (ABI 1.6, since 0.3.1) – the same as the JNI functions of way 1, but without a
+   fixed class name: `birdokulo_map_android_window_from_surface(env, surface)` takes the calling thread's `JNIEnv *`
+   and a JNI reference (`jobject`) to the `Surface` and returns the `ANativeWindow *` with a reference of its own
+   (NULL if there is none); `birdokulo_map_android_release_window(window)` gives it back. A host calls them from JNI
+   code of its own with any class name, or through FFI where it holds a `JNIEnv` (Dart's `package:jni`, for
+   instance), and needs neither the NDK's headers nor `-landroid`. On other platforms they exist (the header is the
+   same everywhere), return NULL and do nothing. Checked: they compile for `aarch64-linux-android` and refuse null
+   arguments (unit test); a host that calls them on a device: OPEN.
 
 Either way the window's lifetime is the host's: when the surface goes (`surfaceDestroyed`, `onSurfaceCleanup`) call
 `birdokulo_map_set_surface(map, 4, NULL, NULL)` first – the map lets the window go once the GPU is done with it –,
@@ -757,8 +797,14 @@ way round. A move of more than 1.5 viewport sizes (at the lower of the two zooms
 arc ("Smooth and efficient zooming and panning", 2003; ρ = 1.42): it zooms out and in again so that the view moves at
 a steady perceived speed; its automatic duration is 1000 · S / 1.2 ms (S the arc's length), at most 4 s; an eased
 move takes 500 ms. Any direct move of the camera (`set_view`, `pan`, `zoom_around`, `set_orientation`,
-`fit_bounds` …) and `cancel_animation` stop it; `is_animating` says whether one runs, and the view revision grows
-with every step.
+`fit_bounds` …) and `cancel_animation` stop it; `is_animating` says whether one runs – or labels fade (see "Labels"),
+so a host that draws on demand keeps drawing –, and the view revision grows with every step.
+
+**Whether the camera stands still** (since 0.3.1, C ABI 1.6): `is_moving` is true while a flight or a fling moves
+the camera, and false while only labels fade – the signal for a host that waits for the camera to stop (to load data
+for the view, say) without waiting for the fade. Direct moves take effect at once: a host knows its own gestures, and
+the view revision counts every move. C ABI `birdokulo_map_is_moving`, WASM `is_moving`, TypeScript `isMoving()`,
+Flutter `MapEngine.isMoving`.
 
 Natively each frame (`render`, `present`) advances animations by the monotonic clock; on the web by the page's clock
 (`Date.now()`); `needs_redraw` stays true while one runs. A host with a clock of its own (a game loop, a test) calls
@@ -1789,8 +1835,14 @@ Mitte; screenshots are not checked in):
 
 Per frame, the labels of the drawn tiles (not of parents standing in) are collected, filtered by their minimum zoom
 and the layers the host shows (`set_label_mask`: 1 places, 2 street names, 4 water names, 8 stations and points of
-interest, 16 house numbers), sorted by priority and placed greedily; a grid of 48-pixel cells indexes the boxes
+interest, 16 house numbers, 32 stations alone; default 63, all), sorted by priority and placed greedily; a grid of 48-pixel cells indexes the boxes
 already taken, so a test costs a few boxes, not all of them.
+
+**Stations alone** (since 0.3.1): bit 32 shows railway stations and halts (subway and light rail too) without the
+other points of interest – bus and tram stops are points of interest. A station shows where bit 8 or bit 32 is set,
+so a mask without 32 shows exactly what it showed before; `8 | …` keeps stations with the points of interest, `32 |
+…` without 8 shows stations and no other points of interest. The default became 63 (all; before, 31 – the same
+labels). The terminal's labels in cells use the same layers.
 
 - **Priority:** city, state, town, station, village, suburb, waterway name, street name, hamlet, lake name, point of
   interest, area name, house number; within a class by population or rank (streets: trunk before primary before
@@ -1918,9 +1970,14 @@ along its ray – by 60 m (`DEPTH_LIFT_METRES`) plus 0.3 % of its distance –, 
 win against the ground mesh, and buildings near a point (the house a shop is in, the houses along a street) do not
 hide it, while hills and buildings farther in front do. A cluster's count is tested at its point's depth; a host
 label is left out where the map's label test (see "Labels", hidden by buildings and hills) finds its point hidden.
-`"depth_test": false` in a layer's style draws it over everything of its stage, as before 0.2.6; in 2D nothing is
-tested. Checked on Metal with the `layers` example over the Wetterstein (with the 3D add-on for Germany, pitch 80°):
-points and lines behind the ridges are hidden, the others unchanged; WebGPU and WebGL 2 in the browser: OPEN.
+`"depth_test": false` in a layer's style draws it over everything of its stage, as before 0.2.6. In 2D (`set_2d`),
+with flat footprints (`set_footprints`) and with the terrain turned off (`set_terrain(0)`) nothing is tested: every
+host layer is drawn over the ground and the footprints, whatever its style says (since 0.3.1; 0.2.6 to 0.3.0 tested
+points, lines, polygons and rasters in 2D too, so points over a footprint were hidden at high zoom). Checked headless
+by the test `points_over_footprints_are_drawn_in_2d` (a point over a footprint at z18 in 2D, on the machine's GPU
+where it has one: Metal on macOS) and `depth_is_tested_only_in_3d` (the decision, without a GPU). Checked on Metal with the `layers` example over the Wetterstein (with the 3D add-on for Germany, pitch 80°):
+points and lines behind the ridges are hidden, the others unchanged. WebGPU and WebGL 2 in the browser, in 3D and
+in 2D: OPEN (no automated browser check; open the web example with a point layer, once with `?gl`).
 
 **Draped on the terrain** (since 0.3.0): in 3D, a bucket of lines or polygons with any vertex on terrain is cut
 along the terrain's grid – the cells of the 17 × 17 grid of the map's highest level (14: about 94 m in Germany)

@@ -46,6 +46,37 @@ Release:
   ([stability](stability.md#rules-before-10)). A proposal for how long tile format 8 and index layout 3 stay valid,
   and a rough plan to 1.0 ([stability](stability.md#how-long-the-file-formats-stay-valid); both OPEN: maintainer).
 
+## [Unreleased]
+
+For hosts:
+
+- **Host layers are not depth-tested in 2D** (fix): in 2D (`set_2d`), with flat footprints and with the terrain off,
+  points, lines, polygons and rasters are drawn over the ground and the building footprints again, whatever their
+  style's `depth_test` says. From 0.2.6 to 0.3.0 they were tested there too, so pins over a footprint were hidden or
+  cut at high zoom. In 3D nothing changes.
+- **Whether the camera stands still:** `is_moving` (C ABI `birdokulo_map_is_moving`, WASM `is_moving`, TypeScript
+  `isMoving()`, Flutter `MapEngine.isMoving`) is true while a flight or a fling moves the camera and false while
+  only labels fade. `is_animating` is unchanged: still true while labels fade, so keep drawing while it is. Your own
+  gestures are yours to know; the view revision counts every move.
+- **Stations without the other points of interest:** label mask bit 32 (`LABELS_STATIONS`) shows railway stations
+  and halts alone. A station shows where bit 8 or bit 32 is set, so your masks without 32 show what they showed
+  before; for stations without points of interest set 32 and leave out 8. The default mask is now 63 (all; before 31,
+  the same labels) – `set_label_mask` returns 63 where it returned 31.
+- **Android zero-copy without the fixed Kotlin class:** `birdokulo_map_android_window_from_surface(env, surface)`
+  and `birdokulo_map_android_release_window(window)` do what the JNI functions of `org.birdokulo.sdk.BirdokuloNative`
+  do, as plain C functions: call them from your own JNI code with any class name (or through FFI with a `JNIEnv`)
+  and pass the window to `birdokulo_map_new_for_surface` / `_set_surface` as kind 4. The JNI functions stay.
+- **A WASM module half the size:** 3.4 MB instead of 6.5 MB (1.26 MB instead of 2.28 MB with gzip): without the
+  names of its functions and with the label font stripped to what the engine reads. Labels look the same. The
+  native libraries lose the 1.27 MB of the font too. Measurements in docs/map.md, "Size of the WASM module".
+- **C ABI 1.6:** the functions above are new; a host written for 1.5 runs unchanged. The Flutter package
+  now needs a library with 1.6.
+
+Map engine:
+
+- **Depth test only in 3D** (see "For hosts"): one rule for points, clusters, lines, polygons, rasters and host
+  labels; a headless test draws a point over a footprint in 2D.
+
 ## [0.3.0] – 2026-12-17
 
 The terminal map on the engine's camera and labels, host lines and polygons draped on the terrain, clusters on the

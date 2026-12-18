@@ -22,6 +22,7 @@ pub mod v12;
 pub mod v13;
 pub mod v14;
 pub mod v15;
+pub mod v16;
 
 use std::cell::RefCell;
 use std::ffi::{CString, c_char};
@@ -35,8 +36,8 @@ mod layers;
 /// The ABI's major version: a host built for another major version must not use this library.
 pub const ABI_MAJOR: u32 = 1;
 /// The ABI's minor version: functions added since the first release (0.1: 1.0; 0.2: 1.1; 0.2.1: 1.2; 0.2.2: 1.3;
-/// 0.2.3: 1.4; 0.2.6: 1.5).
-pub const ABI_MINOR: u32 = 5;
+/// 0.2.3: 1.4; 0.2.6: 1.5; 0.3.1: 1.6).
+pub const ABI_MINOR: u32 = 6;
 
 thread_local! {
     /// Why the last `birdokulo_map_new` on this thread returned null: code and text.
@@ -465,7 +466,8 @@ pub unsafe extern "C" fn birdokulo_map_rotate_tilt(map: *mut BirdokuloMap, beari
 }
 
 /// Which label layers to show: bits 1 places, 2 street names, 4 water names, 8 stations and points of interest,
-/// 16 house numbers (default 31, all). Returns the mask now in effect.
+/// 16 house numbers, 32 stations alone (since birdokulo 0.3.1: a station shows where 8 or 32 is set; masks without
+/// 32 work as before). Default 63, all (31 before 0.3.1: the same labels). Returns the mask now in effect.
 ///
 /// # Safety
 /// `map` as for every function here.
@@ -972,7 +974,7 @@ mod tests {
 
     #[test]
     fn abi_and_null_maps() {
-        assert_eq!(birdokulo_map_abi_version(), 0x0001_0005);
+        assert_eq!(birdokulo_map_abi_version(), 0x0001_0006);
         let null = std::ptr::null_mut();
         let mut out = [0.0; 2];
         // SAFETY: null maps and null pointers are allowed and ignored.

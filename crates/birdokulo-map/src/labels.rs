@@ -25,19 +25,23 @@ pub const LABELS_PLACES: u32 = 1;
 pub const LABELS_ROADS: u32 = 2;
 /// Names of rivers, canals, streams and lakes.
 pub const LABELS_WATER: u32 = 4;
-/// Stations, points of interest, names of parks, squares and pedestrian areas.
+/// Stations, points of interest (stops among them), names of parks, squares and pedestrian areas.
 pub const LABELS_POIS: u32 = 8;
 /// House numbers.
 pub const LABELS_HOUSE_NUMBERS: u32 = 16;
+/// Railway stations and halts (subway and light rail too) alone, without the other points of interest: a station is
+/// shown where this bit or [`LABELS_POIS`] is set, so masks without it work as before (since 0.3.1).
+pub const LABELS_STATIONS: u32 = 32;
 /// Every layer.
-pub const LABELS_ALL: u32 = 31;
+pub const LABELS_ALL: u32 = 63;
 
-/// The layer a label class belongs to.
+/// The layers a label class belongs to (bits of the mask); it is shown where any of them is set.
 pub fn layer(class: Class) -> u32 {
     match class {
         Class::RoadName => LABELS_ROADS,
         Class::WaterName | Class::WaterwayName => LABELS_WATER,
-        Class::Station | Class::Poi | Class::AreaName => LABELS_POIS,
+        Class::Station => LABELS_POIS | LABELS_STATIONS,
+        Class::Poi | Class::AreaName => LABELS_POIS,
         Class::HouseNumber => LABELS_HOUSE_NUMBERS,
         _ => LABELS_PLACES,
     }
@@ -756,6 +760,16 @@ mod tests {
         assert_eq!(layer(Class::RoadName), LABELS_ROADS);
         assert_eq!(layer(Class::City), LABELS_PLACES);
         assert_eq!(layer(Class::HouseNumber), LABELS_HOUSE_NUMBERS);
-        assert_eq!(LABELS_ALL, LABELS_PLACES | LABELS_ROADS | LABELS_WATER | LABELS_POIS | LABELS_HOUSE_NUMBERS);
+        assert_eq!(
+            LABELS_ALL,
+            LABELS_PLACES | LABELS_ROADS | LABELS_WATER | LABELS_POIS | LABELS_HOUSE_NUMBERS | LABELS_STATIONS
+        );
+        // Stations: with points of interest (as before 0.3.1) or alone; the other points of interest only with theirs.
+        let shown = |mask: u32, class: Class| mask & layer(class) != 0;
+        assert!(shown(LABELS_POIS, Class::Station) && shown(31, Class::Station));
+        assert!(shown(LABELS_STATIONS, Class::Station));
+        assert!(!shown(LABELS_STATIONS, Class::Poi) && !shown(LABELS_STATIONS, Class::AreaName));
+        assert!(!shown(LABELS_ALL & !LABELS_POIS & !LABELS_STATIONS, Class::Station));
+        assert!(shown(LABELS_ALL & !LABELS_POIS, Class::Station) && !shown(LABELS_ALL & !LABELS_POIS, Class::Poi));
     }
 }

@@ -74,7 +74,12 @@ pub(crate) struct Motion {
 
 impl Motion {
     pub(crate) fn active(&self) -> bool {
-        self.flight.is_some() || self.fling.is_some() || self.fading
+        self.moving() || self.fading
+    }
+
+    /// A flight or fling moves the camera (fading labels do not).
+    pub(crate) fn moving(&self) -> bool {
+        self.flight.is_some() || self.fling.is_some()
     }
 
     /// The milliseconds labels have to fade by in this frame.
@@ -221,9 +226,17 @@ impl<T: CachedTile> MapState<T> {
         self.motion.stop();
     }
 
-    /// Whether a flight or a fling is running (hosts keep drawing frames while it is).
+    /// Whether a flight or a fling is running or labels fade (hosts keep drawing frames while it is).
     pub fn is_animating(&self) -> bool {
         self.motion.active()
+    }
+
+    /// Whether the camera moves by itself: a flight (`ease_to`, `fly_to`, animated fits) or a fling is running. Unlike
+    /// [`Self::is_animating`] it is false while only labels fade – the signal that the camera stands still (to load
+    /// data for the view, for instance). Direct moves (`pan`, `zoom_at`, `set_view` …, a host's gestures) take effect
+    /// at once and are the host's to know; [`Self::view_revision`] counts them. Since 0.3.1.
+    pub fn is_moving(&self) -> bool {
+        self.motion.moving()
     }
 
     /// Advances animations by `dt_ms` milliseconds; returns whether one is still running. Once a host calls this,
@@ -356,9 +369,15 @@ impl Map {
         self.state.cancel_animation();
     }
 
-    /// Whether a flight or a fling is running (hosts keep drawing frames while it is).
+    /// Whether a flight or a fling is running or labels fade (hosts keep drawing frames while it is).
     pub fn is_animating(&self) -> bool {
         self.state.is_animating()
+    }
+
+    /// Whether the camera moves by itself (a flight or a fling), not while only labels fade: see
+    /// [`MapState::is_moving`]. Since 0.3.1.
+    pub fn is_moving(&self) -> bool {
+        self.state.is_moving()
     }
 
     /// Advances animations by `dt_ms` milliseconds; returns whether one is still running. Once a host calls this,
@@ -429,13 +448,14 @@ mod tests {
         // Short: eased, ends exactly there, the revision grows on the way.
         let target = CameraTarget { lon: 13.41, lat: 52.52, zoom: 15.0, pitch: 30.0, bearing: 350.0 };
         m.ease_to(target, 400.0);
-        assert!(m.is_animating() && m.needs_redraw());
+        assert!(m.is_animating() && m.is_moving() && m.needs_redraw());
         let r = m.view_revision();
         assert!(m.tick(200.0));
         let (lon, _, zoom) = m.view();
         assert!(lon > 13.4 && lon < 13.41 && zoom > 14.0 && zoom < 15.0);
         assert!(m.view_revision() > r);
         assert!(!m.tick(250.0));
+        assert!(!m.is_moving());
         let (lon, lat, zoom) = m.view();
         assert!((lon - 13.41).abs() < 1e-9 && (lat - 52.52).abs() < 1e-9 && zoom == 15.0);
         assert_eq!(m.orientation(), (30.0, 350.0));
@@ -452,7 +472,7 @@ mod tests {
         // A direct move cancels.
         m.ease_to(target, 1000.0);
         m.pan(1.0, 0.0);
-        assert!(!m.is_animating());
+        assert!(!m.is_animating() && !m.is_moving());
     }
 
     #[test]
@@ -461,6 +481,7 @@ mod tests {
         m.set_view(13.4, 52.52, 15.0);
         let before = m.project(&[13.4, 52.52]);
         m.fling(1000.0, 0.0);
+        assert!(m.is_moving());
         let mut t = 0;
         while m.tick(16.0) {
             t += 16;
