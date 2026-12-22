@@ -11,6 +11,11 @@ name: Map engine, native
 
 on:
   workflow_call:
+    inputs:
+      macos:
+        description: The macOS runner's label or labels as JSON (macos-runner.yml); a release takes GitHub's.
+        type: string
+        default: '"macos-latest"'
 
 permissions:
   contents: read
@@ -21,7 +26,7 @@ env:
 jobs:
   build:
     name: ${{ matrix.platform }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner == 'macos-latest' && fromJSON(inputs.macos) || matrix.runner }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -42,6 +47,7 @@ jobs:
           - { platform: linux-arm64, runner: ubuntu-24.04-arm, triple: aarch64-unknown-linux-gnu, file: libbirdokulo_map_ffi.so, ext: so }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/rustup
       - name: Rust toolchain from rust-toolchain.toml, with the target
         shell: bash
         run: |
@@ -64,6 +70,7 @@ jobs:
             echo "AR_${lower}=$bin/llvm-ar"
           } >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           key: map-native-${{ matrix.platform }}
       - name: Build
@@ -98,15 +105,17 @@ jobs:
   # map, as one XCFramework – what an app for the App Store links (a loose .dylib is not accepted there).
   xcframework:
     name: XCFramework
-    runs-on: macos-latest
+    runs-on: ${{ fromJSON(inputs.macos) }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/rustup
       - name: Rust toolchain from rust-toolchain.toml, with the Apple targets
         run: |
           rustup toolchain install
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           key: map-native-xcframework
       - name: Build

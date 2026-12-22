@@ -17,6 +17,10 @@ name: Programs
 on:
   workflow_call:
     inputs:
+      macos:
+        description: The macOS runner's label or labels as JSON (macos-runner.yml); a release takes GitHub's.
+        type: string
+        default: '"macos-latest"'
       version:
         description: The version in the archives' names (the release's, or `dev`).
         type: string
@@ -31,7 +35,7 @@ env:
 jobs:
   build:
     name: ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner == 'macos-latest' && fromJSON(inputs.macos) || matrix.runner }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -63,12 +67,14 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
           test -f ../crates/birdokulo-http/web/index.html
+      - uses: ./.github/actions/rustup
       - name: Rust toolchain from rust-toolchain.toml, with the target
         shell: bash
         run: |
           rustup toolchain install
           rustup target add ${{ matrix.target }}
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           key: binaries-${{ matrix.target }}
       - name: Build

@@ -20,12 +20,18 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
+  # GitHub's macOS runner or the project's own, whichever is there.
+  macos:
+    uses: ./.github/workflows/macos-runner.yml
+    secrets:
+      RUNNERS_TOKEN: ${{ secrets.RUNNERS_TOKEN }}
   rust:
+    needs: macos
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON(needs.macos.outputs.runner) || matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The web app first: birdokulo-http embeds its build (crates/birdokulo-http/web/).
@@ -45,9 +51,11 @@ jobs:
           git diff --exit-code src/lib/api-types.ts
           pnpm check
           pnpm build
+      - uses: ./.github/actions/rustup
       - name: Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        if: runner.environment == 'github-hosted'
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets
       - run: cargo test --locked
@@ -80,6 +88,7 @@ jobs:
       - name: Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        if: runner.environment == 'github-hosted'
       - name: On-demand reads and renaming over an open index file
         run: cargo test --locked -p birdokulo-core -p birdokulo-store
 
@@ -98,8 +107,10 @@ jobs:
     uses: falkoss/starterpack/.github/workflows/dco.yml@e87c505ba17066f3b7b6180c8a2890358d86904f
   # The ready-to-run programs for every platform – as the release builds them.
   programs:
+    needs: macos
     uses: ./.github/workflows/binaries.yml
     with:
+      macos: ${{ needs.macos.outputs.runner }}
       version: dev
   # The glibc programs of birdokulo-map-prep (raster images built in, 0.2.3) as a user downloads them: on the oldest
   # Ubuntu runners (glibc 2.35, the baseline of binaries.yml) with nothing but Mesa's software Vulkan driver (lavapipe)

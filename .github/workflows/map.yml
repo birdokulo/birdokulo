@@ -16,6 +16,8 @@ on:
       - ".github/workflows/map.yml"
       - ".github/workflows/map-native.yml"
       - ".github/workflows/map-hosts.yml"
+      - ".github/workflows/macos-runner.yml"
+      - ".github/actions/rustup/**"
       - "examples/hosts/**"
       - "scripts/render-fixtures.sh"
       - "scripts/compare-images.py"
@@ -32,6 +34,8 @@ on:
       - ".github/workflows/map.yml"
       - ".github/workflows/map-native.yml"
       - ".github/workflows/map-hosts.yml"
+      - ".github/workflows/macos-runner.yml"
+      - ".github/actions/rustup/**"
       - "examples/hosts/**"
       - "scripts/render-fixtures.sh"
       - "scripts/compare-images.py"
@@ -47,6 +51,12 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # GitHub's macOS runner or the project's own for the native library; what needs an iOS simulator stays on GitHub's
+  # (the own Mac has none).
+  macos:
+    uses: ./.github/workflows/macos-runner.yml
+    secrets:
+      RUNNERS_TOKEN: ${{ secrets.RUNNERS_TOKEN }}
   web:
     runs-on: ubuntu-latest
     steps:
@@ -56,6 +66,7 @@ jobs:
           rustup toolchain install
           rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        if: runner.environment == 'github-hosted'
       # Exactly the version of the wasm-bindgen crate (Cargo.lock).
       - run: cargo install wasm-bindgen-cli --version =0.2.130 --locked
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
@@ -96,6 +107,7 @@ jobs:
       - name: Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        if: runner.environment == 'github-hosted'
       - name: Package – analyze, test
         working-directory: packages/flutter
         run: |
@@ -130,6 +142,7 @@ jobs:
           rustup toolchain install
           rustup target add ${{ matrix.target }}
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           key: flutter-${{ matrix.platform }}
       - name: Android – APK
@@ -164,6 +177,7 @@ jobs:
       - name: Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           key: map-snapshot
       # The C ABI's software context (docs/map.md, "Without a GPU"): on this runner lavapipe is there, so the test
@@ -213,7 +227,10 @@ jobs:
 
   # The engine's native library for every platform of the Flutter package – as the release builds it.
   native:
+    needs: macos
     uses: ./.github/workflows/map-native.yml
+    with:
+      macos: ${{ needs.macos.outputs.runner }}
 
   # The engine embedded without an SDK: a host program per platform draws into a surface it owns (examples/hosts/).
   hosts:

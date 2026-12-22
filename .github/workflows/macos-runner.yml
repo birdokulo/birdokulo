@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Which runner the macOS jobs of ci.yml and map.yml take: the project's own Mac where it is online and idle, else
+# GitHub's `macos-latest`. GitHub has no such fallback itself – a job waits for the label it names –, so this job asks
+# first. Its answer can be outdated a moment later: a Mac switched off in between leaves the job waiting (cancel it, run
+# all jobs again; "re-run failed jobs" keeps the first answer).
+#
+# Own runner: the labels `self-hosted`, `macOS`, `ARM64` and `omaflake`, as omaflake's runner VMs have them. Secret `RUNNERS_TOKEN`: a fine-grained token that may only read the runners
+# (organisation: "Self-hosted runners", read; repository: "Administration", read). Without it, on any error and for
+# pull requests the answer is `macos-latest`. release.yml does not ask: what is published is built on GitHub's runners.
+#
+# This only chooses, it protects nothing: a pull request from a fork can name the labels in a workflow of its own. The
+# protection is the repository's setting that runs of all outside contributors need approval.
+name: macOS runner
+
+on:
+  workflow_call:
+    secrets:
+      RUNNERS_TOKEN:
+        required: false
+    outputs:
+      runner:
+        description: The label or labels for `runs-on`, as JSON.
+        value: ${{ jobs.choose.outputs.runner }}
+
+permissions: {}
+
+jobs:
+  choose:
+    name: choose
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      runner: ${{ steps.choose.outputs.runner }}
+    steps:
+      - id: choose
+        env:
+          TOKEN: ${{ secrets.RUNNERS_TOKEN }}
+          MAY: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+        # Names of runners and answers of the API stay out of the log, which is public.
+        run: |
+          own='["self-hosted","macOS","ARM64","omaflake"]'
+          runner='"macos-latest"'
+          if [ "$MAY" = true ] && [ -n "$TOKEN" ]; then
+            for owner in "repos/$GITHUB_REPOSITORY" "orgs/$GITHUB_REPOSITORY_OWNER"; do
+              idle=$(curl -fsS --max-time 20 --retry 2 -H "Authorization: Bearer $TOKEN" \
+                -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/$owner/actions/runners?per_page=100" 2>/dev/null \
+                | jq --argjson own "$own" '[.runners[]
+                    | select(.status == "online" and (.busy | not) and ($own - [.labels[].name] == []))] | length' \
+                2>/dev/null) || idle=0
+              if [ "${idle:-0}" -gt 0 ]; then runner=$own; break; fi
+            done
+          fi
+          echo "runner=$runner" >> "$GITHUB_OUTPUT"
+          echo "macOS jobs run on: $runner" | tee -a "$GITHUB_STEP_SUMMARY"
