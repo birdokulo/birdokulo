@@ -10,7 +10,8 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "41 4 * * 1" # Mondays, 04:41 UTC
-  pull_request:
+  push:
+    branches: [main]
     paths:
       - "crates/birdokulo-core/**"
       - "crates/birdokulo-service/**"
