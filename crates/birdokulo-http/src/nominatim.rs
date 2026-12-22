@@ -195,11 +195,6 @@ fn place_id(hit: &Hit) -> u64 {
     hash & ((1 << 53) - 1)
 }
 
-/// The German names of the states, by their ISO 3166-2 code – shared with the endpoints shaped like Photon's.
-fn state_name(code: &str) -> Option<&'static str> {
-    crate::photon::STATES.iter().find(|(c, _)| *c == code).map(|(_, n)| *n)
-}
-
 fn place(hit: Hit, format: Format, details: bool) -> NominatimPlace {
     let numbers = match &hit.range {
         Some(range) => format!("{}-{}", range.from, range.to),
@@ -212,9 +207,25 @@ fn place(hit: Hit, format: Format, details: bool) -> NominatimPlace {
         Quality::Street => ("highway", "road", 26, "road", hit.street.clone()),
         Quality::Place if hit.district.is_some() => ("place", "suburb", 20, "suburb", district.clone()),
         Quality::Place => ("boundary", "administrative", 16, "city", hit.place.clone()),
+        Quality::Area => {
+            let name = hit.name.clone().unwrap_or_else(|| hit.place.clone());
+            match hit.category.as_deref().and_then(|c| c.strip_prefix("area=")) {
+                Some("country") => ("boundary", "administrative", 4, "country", name),
+                Some("state") => ("boundary", "administrative", 8, "state", name),
+                Some("region") => ("boundary", "administrative", 10, "state_district", name),
+                Some("county") => ("boundary", "administrative", 12, "county", name),
+                Some("district") => ("boundary", "administrative", 20, "suburb", name),
+                Some("postcode") => ("place", "postcode", 21, "postcode", name),
+                Some("national_park") => ("boundary", "national_park", 25, "boundary", name),
+                Some("protected_area") => ("boundary", "protected_area", 25, "boundary", name),
+                _ => ("boundary", "administrative", 16, "city", name),
+            }
+        }
+        Quality::Point => ("place", "point", 30, "place", String::new()),
+        Quality::Crossing | Quality::Kilometre => ("highway", "road", 26, "road", hit.name.clone().unwrap_or_default()),
         _ => ("place", "house", 30, "house", String::new()),
     };
-    let state = hit.state.as_deref().and_then(state_name);
+    let state = hit.state.as_deref().and_then(birdokulo_service::state_name);
     let country = hit.country.as_deref().filter(|c| *c == "DE").map(|_| "Deutschland");
     let mut address = HashMap::new();
     let mut put = |k: &str, v: &str| {
@@ -225,12 +236,13 @@ fn place(hit: Hit, format: Format, details: bool) -> NominatimPlace {
     if hit.quality == Quality::Name {
         put(key, &name);
     }
-    if !matches!(hit.quality, Quality::Place) {
+    if !matches!(hit.quality, Quality::Place | Quality::Area) {
         put("house_number", &numbers);
         put("road", &hit.street);
     }
     put("suburb", &district);
     put("city", &hit.place);
+    put("county", hit.county.as_deref().unwrap_or(""));
     put("postcode", hit.postcode.as_deref().unwrap_or(""));
     put("state", state.unwrap_or(""));
     put("ISO3166-2-lvl4", hit.state.as_deref().unwrap_or(""));
@@ -242,10 +254,15 @@ fn place(hit: Hit, format: Format, details: bool) -> NominatimPlace {
     if hit.quality == Quality::Name {
         line.push(&name);
     }
-    if !matches!(hit.quality, Quality::Place) {
+    if !matches!(hit.quality, Quality::Place | Quality::Area) {
         line.extend([numbers.as_str(), hit.street.as_str()]);
     }
-    line.extend([district.as_str(), hit.place.as_str(), state.unwrap_or(""), hit.postcode.as_deref().unwrap_or("")]);
+    if matches!(hit.quality, Quality::Area | Quality::Crossing | Quality::Kilometre) {
+        line.push(&name);
+    }
+    let county = hit.county.as_deref().unwrap_or("");
+    let postcode = hit.postcode.as_deref().unwrap_or("");
+    line.extend([district.as_str(), hit.place.as_str(), county, state.unwrap_or(""), postcode]);
     line.push(country.unwrap_or(""));
     line.retain(|part| !part.is_empty());
     line.dedup();
@@ -255,7 +272,11 @@ fn place(hit: Hit, format: Format, details: bool) -> NominatimPlace {
     NominatimPlace {
         place_id: place_id(&hit),
         licence: hit.attribution.join("; "),
-        boundingbox: (!geo).then(|| vec![lat.clone(), lat.clone(), lon.clone(), lon.clone()]),
+        boundingbox: (!geo).then(|| match hit.bbox {
+            // South, north, west, east, as Nominatim.
+            Some([w, s, e, n]) => [s, n, w, e].map(|v| format!("{v:.7}")).to_vec(),
+            None => vec![lat.clone(), lat.clone(), lon.clone(), lon.clone()],
+        }),
         lat: (!geo).then_some(lat),
         lon: (!geo).then_some(lon),
         class: (format == Format::Json).then(|| class.to_owned()),
@@ -278,10 +299,11 @@ fn place(hit: Hit, format: Format, details: bool) -> NominatimPlace {
 /// A GeoJSON feature of a place: its properties without the coordinate, a point and a box.
 fn feature(hit: Hit, details: bool) -> Value {
     let (lat, lon) = (hit.lat, hit.lon);
+    let bbox = hit.bbox.unwrap_or([lon, lat, lon, lat]);
     json!({
         "type": "Feature",
         "properties": place(hit, Format::GeoJson, details),
-        "bbox": [lon, lat, lon, lat],
+        "bbox": bbox,
         "geometry": { "type": "Point", "coordinates": [lon, lat] },
     })
 }

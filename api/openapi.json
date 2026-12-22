@@ -10,6 +10,43 @@
     "version": "0.3.1"
   },
   "paths": {
+    "/api/v1/batch": {
+      "post": {
+        "tags": [],
+        "summary": "Many questions in one call: texts to search and points to locate, mixed as wanted, at most 10,000 and 4 MB. A\nquestion that cannot be answered says why; the others are answered. One batch is worked on at a time. Since 0.4.",
+        "operationId": "batch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchAsked"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchAnswers"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/data": {
       "get": {
         "tags": [],
@@ -46,10 +83,103 @@
         }
       }
     },
+    "/api/v1/locate": {
+      "get": {
+        "tags": [],
+        "summary": "What lies at and around any point, whether a building stands there or not: postcode, municipality, county, state\nand country, protected areas, the nearest address, street and objects. Areas and streets need a geo file (`--geo`).\nSince 0.4.",
+        "operationId": "locate",
+        "parameters": [
+          {
+            "name": "lat",
+            "in": "query",
+            "description": "Latitude, WGS 84.",
+            "required": true,
+            "schema": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          {
+            "name": "lon",
+            "in": "query",
+            "description": "Longitude, WGS 84.",
+            "required": true,
+            "schema": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          {
+            "name": "include",
+            "in": "query",
+            "description": "What to answer, separated by commas: `areas`, `address`, `road`, `objects` (default: all). `areas` alone is the\nquick question: postcode, municipality, county, state, country.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many objects at most, 0 to 50 (default 5).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            }
+          },
+          {
+            "name": "radius",
+            "in": "query",
+            "description": "Only objects at most this many metres away, 1 to 10,000 (default 1,000). The nearest address may lie up to\n10,000 metres away, the nearest street 2,000.",
+            "required": false,
+            "schema": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "description": "Only objects of these categories, separated by commas: OpenStreetMap's key (`tourism`) or key and value\n(`natural=peak`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocatedView"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/reverse": {
       "get": {
         "tags": [],
-        "summary": "Reverse geocoding: the addresses nearest to a point, the nearest first, each with its distance in metres.",
+        "summary": "Reverse geocoding: the addresses nearest to a point, the nearest first, each with its distance in metres.\nWith a geo file and no address within the radius: one answer of quality `area` – what the point lies in.",
         "operationId": "reverse",
         "parameters": [
           {
@@ -583,6 +713,216 @@
   },
   "components": {
     "schemas": {
+      "AreasView": {
+        "type": "object",
+        "description": "The areas a point lies in. A field is null where the point lies in no such area: the coastal sea belongs to a state\nbut to no municipality, not every state has regions.",
+        "required": [
+          "protected"
+        ],
+        "properties": {
+          "borough": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The borough (*Stadtbezirk*), where there is one beside the locality."
+          },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The country as an ISO 3166-1 code (`DE`)."
+          },
+          "country_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The country's name."
+          },
+          "county": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The county (*Landkreis*), or the city that is one."
+          },
+          "county_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its official key, 5 digits in Germany."
+          },
+          "district": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The locality (*Ortsteil*), where OpenStreetMap has its boundary."
+          },
+          "municipality": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The municipality."
+          },
+          "municipality_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its official key, 8 digits in Germany."
+          },
+          "postcode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The postcode."
+          },
+          "protected": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProtectedView"
+            },
+            "description": "National parks, nature reserves and other protected areas, the smallest first."
+          },
+          "region": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The administrative region (*Regierungsbezirk*)."
+          },
+          "state": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The state as an ISO 3166-2 code (`DE-BY`)."
+          },
+          "state_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The state's name."
+          }
+        }
+      },
+      "BatchAnswer": {
+        "type": "object",
+        "description": "The answer to one question of a batch; one of the three is set.",
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why this question has no answer; the others have theirs all the same."
+          },
+          "hits": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/HitView"
+            },
+            "description": "The results for a text, the best first; empty where nothing was found."
+          },
+          "located": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LocatedView",
+                "description": "What lies at a point."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "BatchAnswers": {
+        "type": "object",
+        "description": "The answers of a batch, in the order asked.",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BatchAnswer"
+            },
+            "description": "One per question."
+          }
+        }
+      },
+      "BatchAsked": {
+        "type": "object",
+        "description": "Many questions at once.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "include": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What to say of each point, as `include` of `/api/v1/locate` (default `areas,address`)."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BatchItem"
+            },
+            "description": "The questions, at most 10,000."
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Results per text, 1 to 50 (default 1).",
+            "minimum": 0
+          }
+        }
+      },
+      "BatchItem": {
+        "type": "object",
+        "description": "One question of a batch: a text to search (`q`), or a point (`lat`, `lon`).",
+        "properties": {
+          "lat": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "With `lon`: a point, as for `/api/v1/locate`."
+          },
+          "lon": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "With `lat`."
+          },
+          "q": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An address or a place as typed, as for `/api/v1/search`."
+          }
+        }
+      },
       "DataView": {
         "type": "object",
         "description": "What the server serves.",
@@ -593,7 +933,8 @@
           "addresses",
           "names",
           "sources",
-          "coverage"
+          "coverage",
+          "objects"
         ],
         "properties": {
           "addresses": {
@@ -615,10 +956,28 @@
             },
             "description": "The files loaded: index files in the order given, then files in the intermediate format."
           },
+          "geo": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GeoView",
+                "description": "The geo file; null without one – then points have no areas. Since 0.4."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "names": {
             "type": "integer",
             "description": "Named places in all – shops, sights, offices … from OpenStreetMap.",
             "minimum": 0
+          },
+          "objects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ObjectsView"
+            },
+            "description": "The files of the operator's own objects. Since 0.4."
           },
           "sources": {
             "type": "array",
@@ -678,6 +1037,55 @@
           }
         }
       },
+      "GeoView": {
+        "type": "object",
+        "description": "A geo file served.",
+        "required": [
+          "name",
+          "areas",
+          "streets",
+          "crossings",
+          "markers",
+          "buildings"
+        ],
+        "properties": {
+          "areas": {
+            "type": "integer",
+            "description": "Areas: countries to localities, postcodes, protected areas.",
+            "minimum": 0
+          },
+          "buildings": {
+            "type": "boolean",
+            "description": "Whether it holds the outlines of buildings."
+          },
+          "crossings": {
+            "type": "integer",
+            "description": "Crossings of two streets.",
+            "minimum": 0
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The date of its data (`YYYY-MM-DD`), where the build was told."
+          },
+          "markers": {
+            "type": "integer",
+            "description": "Kilometre markers of motorways.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name, without the directories."
+          },
+          "streets": {
+            "type": "integer",
+            "description": "Names of streets and numbers of roads.",
+            "minimum": 0
+          }
+        }
+      },
       "Health": {
         "type": "object",
         "description": "Whether the server answers.",
@@ -705,7 +1113,8 @@
           "quality",
           "score",
           "sources",
-          "attribution"
+          "attribution",
+          "postcode_from_area"
         ],
         "properties": {
           "attribution": {
@@ -714,6 +1123,17 @@
               "type": "string"
             },
             "description": "What the sources' licences ask a client to show with the result."
+          },
+          "bbox": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "The box of an area (quality `area` found by name): west, south, east, north in degrees. Since 0.4."
           },
           "category": {
             "type": [
@@ -728,6 +1148,20 @@
               "null"
             ],
             "description": "The country as an ISO 3166-1 code (`DE`), from the municipality key, as `state`."
+          },
+          "county": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The county (*Landkreis*), or the city that is one (*kreisfreie Stadt*). Needs a geo file (`--geo`); none\nwithout. Since 0.4."
+          },
+          "county_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The county's official key, in Germany 5 digits. Since 0.4."
           },
           "distance": {
             "type": [
@@ -804,6 +1238,17 @@
             ],
             "description": "The postcode, if the found addresses share one."
           },
+          "postcode_from_area": {
+            "type": "boolean",
+            "description": "True where the source has no postcode and `postcode` is that of the postcode area the coordinate lies in.\nSince 0.4."
+          },
+          "properties": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The properties of an object the operator loaded (`--objects`; `sources` then holds `own`), as in the file. Since 0.4."
+          },
           "quality": {
             "$ref": "#/components/schemas/QualityView",
             "description": "How good the result is – what a client should check."
@@ -866,6 +1311,92 @@
           "to": {
             "type": "string",
             "description": "The last house number."
+          }
+        }
+      },
+      "LocatedView": {
+        "type": "object",
+        "description": "What lies at and around a point.",
+        "required": [
+          "lat",
+          "lon",
+          "label",
+          "address_of_building",
+          "objects",
+          "attribution"
+        ],
+        "properties": {
+          "address": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HitView",
+                "description": "The nearest address, with its `distance` – the building's own where the point lies in one that has one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "address_of_building": {
+            "type": "boolean",
+            "description": "Whether `address` is that of the building the point lies in."
+          },
+          "areas": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AreasView",
+                "description": "The areas it lies in; null without a geo file, or where not asked for."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attribution": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What the sources' licences ask a client to show with the result."
+          },
+          "in_building": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether it lies in a building; null where the geo file holds no buildings, or the address was not asked for."
+          },
+          "label": {
+            "type": "string",
+            "description": "Where it lies, in one line: `83471 Schönau am Königssee, Landkreis Berchtesgadener Land, Bayern`. Empty without\na geo file."
+          },
+          "lat": {
+            "type": "number",
+            "format": "double",
+            "description": "The point asked for: latitude."
+          },
+          "lon": {
+            "type": "number",
+            "format": "double",
+            "description": "The point asked for: longitude."
+          },
+          "objects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HitView"
+            },
+            "description": "The nearest named places and the operator's own objects, the nearest first, each with its `distance`."
+          },
+          "road": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RoadView",
+                "description": "The nearest street or road; null without a geo file."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -986,6 +1517,25 @@
           }
         }
       },
+      "ObjectsView": {
+        "type": "object",
+        "description": "A file of the operator's own objects.",
+        "required": [
+          "name",
+          "objects"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Its name, without the directories."
+          },
+          "objects": {
+            "type": "integer",
+            "description": "Its objects.",
+            "minimum": 0
+          }
+        }
+      },
       "Problem": {
         "type": "object",
         "description": "An error: what was refused or went wrong.",
@@ -999,6 +1549,31 @@
           }
         }
       },
+      "ProtectedView": {
+        "type": "object",
+        "description": "A protected area.",
+        "required": [
+          "name",
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "`national_park` or `protected_area`."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the law calls it (`Naturschutzgebiet`), where OpenStreetMap says so."
+          }
+        }
+      },
       "QualityView": {
         "type": "string",
         "description": "How good a result is (spec § 5.4).",
@@ -1009,8 +1584,65 @@
           "interpolated",
           "street",
           "place",
-          "name"
+          "name",
+          "area",
+          "point",
+          "crossing",
+          "kilometre"
         ]
+      },
+      "RoadView": {
+        "type": "object",
+        "description": "The street or road nearest to a point.",
+        "required": [
+          "class",
+          "distance",
+          "lat",
+          "lon"
+        ],
+        "properties": {
+          "class": {
+            "type": "string",
+            "description": "OpenStreetMap's `highway`: `motorway`, `residential`, `track` …"
+          },
+          "distance": {
+            "type": "number",
+            "format": "double",
+            "description": "Metres from the point to its line."
+          },
+          "kilometre": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "The kilometre of a motorway, estimated between its markers."
+          },
+          "lat": {
+            "type": "number",
+            "format": "double",
+            "description": "The nearest point on it: latitude."
+          },
+          "lon": {
+            "type": "number",
+            "format": "double",
+            "description": "The nearest point on it: longitude."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its name; none where it has a number only."
+          },
+          "number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its number: `A 9`, `B 96`."
+          }
+        }
       },
       "SourceView": {
         "type": "object",

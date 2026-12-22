@@ -7,6 +7,7 @@ final geocoder = Geocoder(Uri.parse('https://geo.example.org'));
 final hits = await geocoder.search('Bismarckstraße 27, 50672 Köln', limit: 5);
 print('${hits.first.label} ${hits.first.lat} ${hits.first.lon} ${hits.first.quality}');
 final near = await geocoder.reverse(52.5163, 13.3777, limit: 3, radius: 200); // the nearest addresses
+final where = await geocoder.locate(47.5456, 12.9725); // any point: postcode, municipality, county, state … (server 0.4)
 print(near.firstOrNull?.distance); // metres
 ```
 

@@ -112,3 +112,22 @@ button.link {
   cursor: pointer;
   text-decoration: underline;
 }
+
+.located {
+  margin: 1rem 0;
+}
+
+.located dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.2rem 1rem;
+  margin: 0.5rem 0 0;
+}
+
+.located dt {
+  opacity: 0.75;
+}
+
+.located dd {
+  margin: 0;
+}

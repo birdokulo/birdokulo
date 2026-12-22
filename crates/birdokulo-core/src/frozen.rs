@@ -25,8 +25,8 @@ use fst::{IntoStreamer, Map, MapBuilder, Streamer};
 use crate::{
     housenumber::HouseNumber,
     index::{
-        Coverage, Geocoder, Hit, House, Index, Meta, Options, PREFIX_SCAN, Query, Reverse, Store, StreetView, biggest,
-        closest, find, source_names,
+        Coverage, Geocoder, Hit, House, Index, Meta, Nearby, Options, PREFIX_SCAN, Query, Reverse, Store, StreetView,
+        biggest, closest, find, source_names,
     },
     names::NamedView,
     normalize::distance,
@@ -309,6 +309,14 @@ pub trait ReadAt: Send + Sync {
     fn read_exact_at(&self, out: &mut [u8], at: u64) -> std::io::Result<()>;
 }
 
+impl ReadAt for Vec<u8> {
+    fn read_exact_at(&self, out: &mut [u8], at: u64) -> std::io::Result<()> {
+        let from = usize::try_from(at).ok().and_then(|at| self.get(at..at.checked_add(out.len())?));
+        out.copy_from_slice(from.ok_or(std::io::ErrorKind::UnexpectedEof)?);
+        Ok(())
+    }
+}
+
 /// The sections [`Frozen::on_disk`] leaves in the file and reads when they are needed: the houses, 892 of the 1,174 MB
 /// of Germany (layout 3) – a search reads the houses of a few streets, each in one read. Everything else – strings,
 /// streets, key maps and lists, named places – stays in memory: the key maps are walked for typing errors, the named
@@ -327,6 +335,8 @@ pub struct Frozen<B> {
     file: Option<Box<dyn ReadAt>>,
     /// The sections left in the file, as offset and length in it, in file order.
     gaps: Vec<(u64, u64)>,
+    /// The named places by cell of the grid, sorted: made when first asked.
+    name_cells: std::sync::OnceLock<Vec<(u64, u32)>>,
 }
 
 impl<B> std::fmt::Debug for Frozen<B> {
@@ -364,7 +374,7 @@ impl<B: AsRef<[u8]>> Frozen<B> {
     pub fn open(data: B) -> Result<Self, FrozenError> {
         let header = header(data.as_ref())?;
         let len = data.as_ref().len() as u64;
-        let frozen = Frozen { data, header, len, file: None, gaps: Vec::new() };
+        let frozen = Frozen { data, header, len, file: None, gaps: Vec::new(), name_cells: std::sync::OnceLock::new() };
         frozen.check()?;
         Ok(frozen)
     }
@@ -398,7 +408,7 @@ impl Frozen<Vec<u8>> {
             to += part;
             from = at + n;
         }
-        let frozen = Frozen { data, header, len, file: Some(file), gaps };
+        let frozen = Frozen { data, header, len, file: Some(file), gaps, name_cells: std::sync::OnceLock::new() };
         frozen.check()?;
         Ok(frozen)
     }
@@ -640,6 +650,23 @@ impl<B: AsRef<[u8]>> Frozen<B> {
 }
 
 impl<B: AsRef<[u8]>> Store for Frozen<B> {
+    fn names_in_cell(&self, cell: u64) -> Vec<usize> {
+        // The index file has no grid of named places (layout 3 stays as it is): made once, when first asked – for
+        // Germany some 15 MB.
+        let cells = self.name_cells.get_or_init(|| {
+            let mut cells: Vec<(u64, u32)> = (0..self.name_count())
+                .map(|id| {
+                    let named = self.named(id);
+                    (crate::reverse::cell(named.lat, named.lon), id as u32)
+                })
+                .collect();
+            cells.sort_unstable();
+            cells
+        });
+        let from = cells.partition_point(|c| c.0 < cell);
+        cells[from..].iter().take_while(|c| c.0 == cell).map(|c| c.1 as usize).collect()
+    }
+
     fn streets_by_key(&self, key: &str) -> Vec<usize> {
         self.map(KEYS).get(key).map(|v| self.list(v)).unwrap_or_default()
     }
@@ -809,6 +836,10 @@ impl<B: AsRef<[u8]>> Geocoder for Frozen<B> {
         crate::reverse::reverse(self, lat, lon, options)
     }
 
+    fn nearby(&self, lat: f64, lon: f64, options: &Nearby) -> Vec<Hit> {
+        crate::reverse::nearby(self, lat, lon, options)
+    }
+
     fn names(&self) -> usize {
         self.header[NAMES + 1] as usize
     }
@@ -872,27 +903,24 @@ mod tests {
         let options = Reverse { limit: 5, radius: 5000.0 };
         for (lat, lon) in [(52.5208, 13.4095), (48.77, 9.185), (52.1, 13.1)] {
             assert_eq!(frozen.reverse(lat, lon, &options), index.reverse(lat, lon, &options));
+            // The named places nearest to a point: the grid made on demand finds what the index in memory does.
+            let all = Nearby { limit: 5, radius: 5000.0, categories: Vec::new() };
+            assert_eq!(frozen.nearby(lat, lon, &all), index.nearby(lat, lon, &all));
         }
-    }
-
-    /// A file in memory, read as the store reads one on disk.
-    struct InMemory(Vec<u8>);
-
-    impl ReadAt for InMemory {
-        fn read_exact_at(&self, out: &mut [u8], at: u64) -> std::io::Result<()> {
-            let at = usize::try_from(at).map_err(std::io::Error::other)?;
-            match self.0.get(at..at + out.len()) {
-                Some(bytes) => {
-                    out.copy_from_slice(bytes);
-                    Ok(())
-                }
-                None => Err(std::io::ErrorKind::UnexpectedEof.into()),
-            }
-        }
+        let near = |radius, category: &str| {
+            let categories = if category.is_empty() { Vec::new() } else { vec![category.to_owned()] };
+            frozen.nearby(52.5208, 13.4095, &Nearby { limit: 5, radius, categories })
+        };
+        let found = near(1000.0, "");
+        assert!(found[0].name.is_some() && found[0].distance.is_some_and(|d| d < 1000.0), "{found:?}");
+        let (key, value) = found[0].category.as_deref().unwrap().split_once('=').unwrap();
+        assert_eq!(near(1000.0, key)[0], found[0], "by key");
+        assert_eq!(near(1000.0, &format!("{key}={value}"))[0], found[0], "by key and value");
+        assert!(near(1000.0, "natural=peak").is_empty() && near(1000.0, &key[..2]).is_empty());
     }
 
     fn on_disk(bytes: &[u8]) -> Result<Frozen<Vec<u8>>, FrozenError> {
-        Frozen::on_disk(Box::new(InMemory(bytes.to_vec())), bytes.len() as u64)
+        Frozen::on_disk(Box::new(bytes.to_vec()), bytes.len() as u64)
     }
 
     #[test]
@@ -944,7 +972,7 @@ mod tests {
         wrong[7] = 2;
         assert_eq!(on_disk(&wrong).err(), Some(FrozenError::Magic));
         // A file shorter than its header says, read through a reader that has the bytes: refused while reading.
-        let short = Frozen::on_disk(Box::new(InMemory(bytes[..bytes.len() / 2].to_vec())), bytes.len() as u64);
+        let short = Frozen::on_disk(Box::new(bytes[..bytes.len() / 2].to_vec()), bytes.len() as u64);
         assert!(matches!(short, Err(FrozenError::Read(_))));
         // The houses damaged after the file was opened: no panic, no wrong text – a house without suffix or postcode.
         let houses = u64::from_le_bytes(self::bytes(&bytes, MAGIC.len() + HOUSES * 8)) as usize;
@@ -954,7 +982,7 @@ mod tests {
             house[4..12].copy_from_slice(&[0xff; 8]);
             house[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
         }
-        let disk = Frozen::on_disk(Box::new(InMemory(wrong)), bytes.len() as u64).unwrap();
+        let disk = Frozen::on_disk(Box::new(wrong), bytes.len() as u64).unwrap();
         let street = disk.street(0);
         assert!(!street.houses.is_empty() && street.houses.iter().all(|(n, h)| n.suffix.is_empty() && h.postcode == 0));
         // Gone after it was opened: no houses, and no panic.
@@ -974,7 +1002,7 @@ mod tests {
             if self.1.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(std::io::ErrorKind::NotFound.into());
             }
-            InMemory(self.0.clone()).read_exact_at(out, at)
+            self.0.read_exact_at(out, at)
         }
     }
 

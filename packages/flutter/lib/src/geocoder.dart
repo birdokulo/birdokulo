@@ -15,6 +15,18 @@ enum Quality {
   street,
   place,
   named,
+
+  /// An area found by its name, or – reverse, with no address near – what the point lies in. Since 0.4.
+  area,
+
+  /// The query is a coordinate: that point. Since 0.4.
+  point,
+
+  /// The crossing of two streets. Since 0.4.
+  crossing,
+
+  /// A kilometre of a motorway. Since 0.4.
+  kilometre,
   unknown;
 
   static Quality parse(String? value) => switch (value) {
@@ -25,6 +37,10 @@ enum Quality {
     'street' => street,
     'place' => place,
     'name' => named,
+    'area' => area,
+    'point' => point,
+    'crossing' => crossing,
+    'kilometre' => kilometre,
     _ => unknown,
   };
 }
@@ -86,6 +102,19 @@ class Hit {
   /// Reverse geocoding: metres from the point asked for.
   final double? distance;
 
+  /// The county (*Landkreis*), or the city that is one, and its official key; null without a geo file. Since 0.4.
+  final String? county;
+  final String? countyKey;
+
+  /// Whether [postcode] is that of the postcode area the coordinate lies in, because the source has none. Since 0.4.
+  final bool postcodeFromArea;
+
+  /// The box of an area found by its name. Since 0.4.
+  final Bbox? bbox;
+
+  /// The properties of an object the server's operator loaded, as in their GeoJSON. Since 0.4.
+  final Map<String, dynamic>? properties;
+
   const Hit({
     required this.label,
     required this.street,
@@ -107,10 +136,17 @@ class Hit {
     this.name,
     this.category,
     this.distance,
+    this.county,
+    this.countyKey,
+    this.postcodeFromArea = false,
+    this.bbox,
+    this.properties,
   });
 
   factory Hit.fromJson(Map<String, dynamic> j) {
-    List<String> strings(String key) => [for (final s in (j[key] as List<dynamic>? ?? const [])) s as String];
+    List<String> strings(String key) => [
+      for (final s in (j[key] as List<dynamic>? ?? const [])) s as String,
+    ];
     final range = j['range'] as Map<String, dynamic>?;
     return Hit(
       label: j['label'] as String,
@@ -139,9 +175,187 @@ class Hit {
       name: j['name'] as String?,
       category: j['category'] as String?,
       distance: (j['distance'] as num?)?.toDouble(),
+      county: j['county'] as String?,
+      countyKey: j['county_key'] as String?,
+      postcodeFromArea: j['postcode_from_area'] as bool? ?? false,
+      bbox: switch (j['bbox']) {
+        [final num w, final num s, final num e, final num n] => Bbox(
+          w.toDouble(),
+          s.toDouble(),
+          e.toDouble(),
+          n.toDouble(),
+        ),
+        _ => null,
+      },
+      properties: j['properties'] as Map<String, dynamic>?,
     );
   }
 }
+
+/// A national park, nature reserve or other protected area; [kind] is `national_park` or `protected_area`, [title]
+/// what the law calls it.
+class ProtectedArea {
+  final String name;
+  final String kind;
+  final String? title;
+
+  const ProtectedArea({required this.name, required this.kind, this.title});
+}
+
+/// The areas a point lies in; null where it lies in no such area.
+class Areas {
+  final String? postcode;
+
+  /// The locality (*Ortsteil*), and the borough where there is one beside it.
+  final String? district;
+  final String? borough;
+  final String? municipality;
+  final String? municipalityKey;
+
+  /// The county (*Landkreis*), or the city that is one.
+  final String? county;
+  final String? countyKey;
+  final String? region;
+
+  /// The state as an ISO 3166-2 code, and its name.
+  final String? state;
+  final String? stateName;
+
+  /// The country as an ISO 3166-1 code, and its name.
+  final String? country;
+  final String? countryName;
+  final List<ProtectedArea> protected;
+
+  Areas.fromJson(Map<String, dynamic> j)
+    : postcode = j['postcode'] as String?,
+      district = j['district'] as String?,
+      borough = j['borough'] as String?,
+      municipality = j['municipality'] as String?,
+      municipalityKey = j['municipality_key'] as String?,
+      county = j['county'] as String?,
+      countyKey = j['county_key'] as String?,
+      region = j['region'] as String?,
+      state = j['state'] as String?,
+      stateName = j['state_name'] as String?,
+      country = j['country'] as String?,
+      countryName = j['country_name'] as String?,
+      protected = [
+        for (final p in (j['protected'] as List<dynamic>? ?? const []))
+          ProtectedArea(
+            name: (p as Map<String, dynamic>)['name'] as String,
+            kind: p['kind'] as String,
+            title: p['title'] as String?,
+          ),
+      ];
+}
+
+/// The street or road nearest to a point.
+class Road {
+  final String? name;
+
+  /// Its number: `A 9`, `B 96`.
+  final String? number;
+
+  /// OpenStreetMap's `highway`: `motorway`, `residential`, `track` …
+  final String roadClass;
+
+  /// Metres from the point, and the nearest point on it.
+  final double distance;
+  final double lat;
+  final double lon;
+
+  /// The kilometre of a motorway, estimated between its markers.
+  final double? kilometre;
+
+  Road.fromJson(Map<String, dynamic> j)
+    : name = j['name'] as String?,
+      number = j['number'] as String?,
+      roadClass = j['class'] as String,
+      distance = (j['distance'] as num).toDouble(),
+      lat = (j['lat'] as num).toDouble(),
+      lon = (j['lon'] as num).toDouble(),
+      kilometre = (j['kilometre'] as num?)?.toDouble();
+}
+
+/// What lies at and around a point.
+class Located {
+  final double lat;
+  final double lon;
+
+  /// Where it lies, in one line; empty without a geo file.
+  final String label;
+
+  /// Null without a geo file, or where not asked for.
+  final Areas? areas;
+
+  /// Whether it lies in a building; null where the server does not know buildings.
+  final bool? inBuilding;
+
+  /// The nearest address – the building's own where [addressOfBuilding].
+  final Hit? address;
+  final bool addressOfBuilding;
+  final Road? road;
+
+  /// The nearest named places, the nearest first.
+  final List<Hit> objects;
+
+  /// What the sources' licences ask a client to show with the result.
+  final List<String> attribution;
+
+  Located.fromJson(Map<String, dynamic> j)
+    : lat = (j['lat'] as num).toDouble(),
+      lon = (j['lon'] as num).toDouble(),
+      label = j['label'] as String? ?? '',
+      areas = j['areas'] == null
+          ? null
+          : Areas.fromJson(j['areas'] as Map<String, dynamic>),
+      inBuilding = j['in_building'] as bool?,
+      address = j['address'] == null
+          ? null
+          : Hit.fromJson(j['address'] as Map<String, dynamic>),
+      addressOfBuilding = j['address_of_building'] as bool? ?? false,
+      road = j['road'] == null
+          ? null
+          : Road.fromJson(j['road'] as Map<String, dynamic>),
+      objects = [
+        for (final o in (j['objects'] as List<dynamic>? ?? const []))
+          Hit.fromJson(o as Map<String, dynamic>),
+      ],
+      attribution = [
+        for (final a in (j['attribution'] as List<dynamic>? ?? const []))
+          a as String,
+      ];
+}
+
+/// One question of a batch: a text, or a point.
+class BatchItem {
+  final Map<String, Object> _json;
+
+  BatchItem.text(String query) : _json = {'q': query};
+  BatchItem.point(double lat, double lon) : _json = {'lat': lat, 'lon': lon};
+}
+
+/// The answer to one question of a batch: [hits] for a text, [located] for a point, or [error].
+class BatchAnswer {
+  final List<Hit>? hits;
+  final Located? located;
+  final String? error;
+
+  BatchAnswer.fromJson(Map<String, dynamic> j)
+    : hits = j['hits'] == null
+          ? null
+          : [
+              for (final h in j['hits'] as List<dynamic>)
+                Hit.fromJson(h as Map<String, dynamic>),
+            ],
+      located = j['located'] == null
+          ? null
+          : Located.fromJson(j['located'] as Map<String, dynamic>),
+      error = j['error'] as String?;
+}
+
+/// A part of what [Geocoder.locate] says of a point.
+enum LocatePart { areas, address, road, objects }
 
 /// A rectangle in degrees (WGS 84).
 class Bbox {
@@ -167,7 +381,12 @@ class Source {
   /// Its addresses; an address from two sources counts for each.
   final int addresses;
 
-  const Source({required this.id, this.date, this.attribution, required this.addresses});
+  const Source({
+    required this.id,
+    this.date,
+    this.attribution,
+    required this.addresses,
+  });
 }
 
 /// What the data covers in one state.
@@ -185,7 +404,13 @@ class StateCoverage {
   /// Whether the state's official data is loaded (`official`), or OpenStreetMap only (`osm`).
   final String? kind;
 
-  const StateCoverage({this.state, required this.addresses, required this.official, required this.sources, this.kind});
+  const StateCoverage({
+    this.state,
+    required this.addresses,
+    required this.official,
+    required this.sources,
+    this.kind,
+  });
 }
 
 /// What a server serves.
@@ -215,7 +440,8 @@ class Data {
   factory Data.fromJson(Map<String, dynamic> j) {
     int count(Object? n) => (n as num? ?? 0).toInt();
     List<Map<String, dynamic>> list(String key) => [
-      for (final e in (j[key] as List<dynamic>? ?? const [])) e as Map<String, dynamic>,
+      for (final e in (j[key] as List<dynamic>? ?? const []))
+        e as Map<String, dynamic>,
     ];
     return Data(
       version: j['version'] as String? ?? '',
@@ -240,7 +466,10 @@ class Data {
             official: count(c['official']),
             kind: c['kind'] as String?,
             sources: {
-              for (final e in (c['sources'] as Map<String, dynamic>? ?? const {}).entries) e.key: count(e.value),
+              for (final e
+                  in (c['sources'] as Map<String, dynamic>? ?? const {})
+                      .entries)
+                e.key: count(e.value),
             },
           ),
       ],
@@ -266,13 +495,25 @@ class Geocoder {
   final bool _ownsHttp;
 
   /// [http]: a client of the app's to share (it stays open on [close]); otherwise the geocoder makes its own.
-  Geocoder(this.baseUrl, {HttpClient? http}) : _http = http ?? HttpClient(), _ownsHttp = http == null;
+  Geocoder(this.baseUrl, {HttpClient? http})
+    : _http = http ?? HttpClient(),
+      _ownsHttp = http == null;
 
   /// Forward geocoding of free text (`Bismarckstraße 27, 50672 Köln`): the best results first. [limit]: 1 to 50,
   /// the server's default otherwise. [complete]: search as you type – the last word may be unfinished. [lat] and
   /// [lon]: among equally good answers the closer comes first. [bbox]: only answers inside.
-  Future<List<Hit>> search(String query, {int? limit, bool complete = false, double? lat, double? lon, Bbox? bbox}) =>
-      _hits('search', {'q': query, if (complete) 'complete': 'true', ..._options(limit, lat, lon, bbox)});
+  Future<List<Hit>> search(
+    String query, {
+    int? limit,
+    bool complete = false,
+    double? lat,
+    double? lon,
+    Bbox? bbox,
+  }) => _hits('search', {
+    'q': query,
+    if (complete) 'complete': 'true',
+    ..._options(limit, lat, lon, bbox),
+  });
 
   /// Forward geocoding of an address in fields; a [street] or a [place] is needed, a [postcode] is five digits.
   Future<List<Hit>> searchStructured({
@@ -286,7 +527,8 @@ class Geocoder {
     Bbox? bbox,
   }) => _hits('search/structured', {
     if (street != null && street.isNotEmpty) 'street': street,
-    if (housenumber != null && housenumber.isNotEmpty) 'housenumber': housenumber,
+    if (housenumber != null && housenumber.isNotEmpty)
+      'housenumber': housenumber,
     if (postcode != null && postcode.isNotEmpty) 'postcode': postcode,
     if (place != null && place.isNotEmpty) 'place': place,
     ..._options(limit, lat, lon, bbox),
@@ -294,12 +536,58 @@ class Geocoder {
 
   /// Reverse geocoding: the addresses nearest to a point, the nearest first, each with its [Hit.distance] in metres.
   /// [limit]: 1 to 50 (default 5); [radius]: metres, up to 10,000 (default 1,000).
-  Future<List<Hit>> reverse(double lat, double lon, {int? limit, double? radius}) => _hits('reverse', {
+  Future<List<Hit>> reverse(
+    double lat,
+    double lon, {
+    int? limit,
+    double? radius,
+  }) => _hits('reverse', {
     'lat': '$lat',
     'lon': '$lon',
     if (limit != null) 'limit': '$limit',
     if (radius != null) 'radius': '$radius',
   });
+
+  /// What lies at and around a point, building or not: postcode, municipality, county, state, country, protected areas,
+  /// the nearest address, street and objects. [include]: the parts wanted (default all; [LocatePart.areas] alone is the
+  /// quick question). [limit], [radius], [categories] (`tourism`, `natural=peak`): of the objects. Areas and streets need a
+  /// server with a geo file. Server 0.4 or newer.
+  Future<Located> locate(
+    double lat,
+    double lon, {
+    Set<LocatePart> include = const {},
+    int? limit,
+    double? radius,
+    List<String> categories = const [],
+  }) async => Located.fromJson(
+    await _get('locate', {
+      'lat': '$lat',
+      'lon': '$lon',
+      if (include.isNotEmpty) 'include': include.map((p) => p.name).join(','),
+      if (limit != null) 'limit': '$limit',
+      if (radius != null) 'radius': '$radius',
+      if (categories.isNotEmpty) 'category': categories.join(','),
+    }) as Map<String, dynamic>,
+  );
+
+  /// Many questions in one call, at most 10,000; the answers in the order asked. [limit]: results per text (default 1);
+  /// [include]: what to say of each point (default areas and address). Server 0.4 or newer.
+  Future<List<BatchAnswer>> batch(
+    List<BatchItem> items, {
+    int? limit,
+    Set<LocatePart> include = const {},
+  }) async {
+    final answers = await _get('batch', const {}, {
+      'items': [for (final i in items) i._json],
+      if (limit != null) 'limit': limit,
+      if (include.isNotEmpty) 'include': include.map((p) => p.name).join(','),
+    });
+    return [
+      for (final a
+          in (answers as Map<String, dynamic>)['results'] as List<dynamic>)
+        BatchAnswer.fromJson(a as Map<String, dynamic>),
+    ];
+  }
 
   /// Whether the server is up: it answers only once its data is loaded.
   Future<bool> health() async {
@@ -312,9 +600,15 @@ class Geocoder {
   }
 
   /// What the server serves: version, files, sources with the date of their data, and the addresses per state.
-  Future<Data> data() async => Data.fromJson(await _get('data', const {}) as Map<String, dynamic>);
+  Future<Data> data() async =>
+      Data.fromJson(await _get('data', const {}) as Map<String, dynamic>);
 
-  Map<String, String> _options(int? limit, double? lat, double? lon, Bbox? bbox) => {
+  Map<String, String> _options(
+    int? limit,
+    double? lat,
+    double? lon,
+    Bbox? bbox,
+  ) => {
     if (limit != null) 'limit': '$limit',
     if (lat != null) 'lat': '$lat',
     if (lon != null) 'lon': '$lon',
@@ -322,27 +616,42 @@ class Geocoder {
   };
 
   Future<List<Hit>> _hits(String route, Map<String, String> params) async => [
-    for (final j in await _get(route, params) as List<dynamic>) Hit.fromJson(j as Map<String, dynamic>),
+    for (final j in await _get(route, params) as List<dynamic>)
+      Hit.fromJson(j as Map<String, dynamic>),
   ];
 
-  Future<Object?> _get(String route, Map<String, String> params) async {
+  Future<Object?> _get(
+    String route,
+    Map<String, String> params, [
+    Map<String, Object>? body,
+  ]) async {
     final path = '${baseUrl.path.replaceAll(RegExp(r'/+$'), '')}/api/v1/$route';
-    final uri = baseUrl.replace(path: path, queryParameters: params.isEmpty ? null : params);
-    final request = await _http.getUrl(uri);
+    final uri = baseUrl.replace(
+      path: path,
+      queryParameters: params.isEmpty ? null : params,
+    );
+    final request = body == null
+        ? await _http.getUrl(uri)
+        : await _http.postUrl(uri);
     request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+    if (body != null) {
+      request.headers.contentType = ContentType.json;
+      request.add(utf8.encode(jsonEncode(body)));
+    }
     final response = await request.close();
-    final body = await response.transform(utf8.decoder).join();
+    final text = await response.transform(utf8.decoder).join();
     if (response.statusCode != HttpStatus.ok) {
       var message = 'HTTP ${response.statusCode}';
       try {
-        final problem = jsonDecode(body);
-        if (problem is Map<String, dynamic> && problem['error'] is String) message = problem['error'] as String;
+        final problem = jsonDecode(text);
+        if (problem is Map<String, dynamic> && problem['error'] is String)
+          message = problem['error'] as String;
       } on FormatException {
         // No JSON body: keep the status.
       }
       throw GeocoderException(response.statusCode, message);
     }
-    return jsonDecode(body);
+    return jsonDecode(text);
   }
 
   /// Closes the geocoder's own HTTP client (not one passed in).

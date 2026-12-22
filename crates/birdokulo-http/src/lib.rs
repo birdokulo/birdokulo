@@ -14,12 +14,12 @@ use axum::{
     extract::{Query, State},
     http::{StatusCode, header},
     response::{Html, IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, OpenApi, ToSchema};
 
-use birdokulo_service::{AppError, Options, Quality, Query as Asked, Structured, Workspace};
+use birdokulo_service::{AppError, LocateOptions, Options, Quality, Query as Asked, Structured, Workspace};
 
 /// The description of the API in OpenAPI.
 #[derive(Debug, OpenApi)]
@@ -28,12 +28,33 @@ use birdokulo_service::{AppError, Options, Quality, Query as Asked, Structured, 
         title = "birdokulo",
         description = "The open API of birdokulo: free, self-hosted geocoding – official address data and OpenStreetMap, in Rust."
     ),
-    paths(search, structured, reverse, health, data, nominatim::search, nominatim::reverse, nominatim::status),
+    paths(
+        search,
+        structured,
+        reverse,
+        locate,
+        batch,
+        health,
+        data,
+        nominatim::search,
+        nominatim::reverse,
+        nominatim::status
+    ),
     components(schemas(
         Problem,
         HitView,
         QualityView,
         HouseRangeView,
+        LocatedView,
+        AreasView,
+        ProtectedView,
+        RoadView,
+        BatchAsked,
+        BatchItem,
+        BatchAnswers,
+        BatchAnswer,
+        GeoView,
+        ObjectsView,
         Health,
         DataView,
         FileView,
@@ -70,6 +91,16 @@ pub enum QualityView {
     /// A named place – a shop, a sight, an office – found by its name: `name` and `category` say what it is, the
     /// address fields where it is; the coordinate is the object's.
     Name,
+    /// An area – a county, a state, a postcode, a national park – found by its name, with its `bbox`; or, in a reverse
+    /// search with no address near, what the point lies in. Needs a geo file. Since 0.4.
+    Area,
+    /// The query is a coordinate: this is that point, with where it lies; the addresses nearest to it follow. Since 0.4.
+    Point,
+    /// The crossing of two streets (`Hauptstraße / Nebenweg, Berlin`). Needs a geo file. Since 0.4.
+    Crossing,
+    /// A kilometre of a motorway (`A9 km 120`); `sources` starts with `interpolated` where no marker stands there.
+    /// Needs a geo file. Since 0.4.
+    Kilometre,
 }
 
 impl From<Quality> for QualityView {
@@ -82,6 +113,10 @@ impl From<Quality> for QualityView {
             Quality::Street => QualityView::Street,
             Quality::Place => QualityView::Place,
             Quality::Name => QualityView::Name,
+            Quality::Area => QualityView::Area,
+            Quality::Point => QualityView::Point,
+            Quality::Crossing => QualityView::Crossing,
+            Quality::Kilometre => QualityView::Kilometre,
         }
     }
 }
@@ -138,6 +173,19 @@ pub struct HitView {
     /// Where the query named the street by a former name (OpenStreetMap's `old_name`): that name, as written –
     /// `street` and `label` give today's. None otherwise. Since 0.3.1; needs an index built by 0.3.1 or later.
     pub former_name: Option<String>,
+    /// The county (*Landkreis*), or the city that is one (*kreisfreie Stadt*). Needs a geo file (`--geo`); none
+    /// without. Since 0.4.
+    pub county: Option<String>,
+    /// The county's official key, in Germany 5 digits. Since 0.4.
+    pub county_key: Option<String>,
+    /// True where the source has no postcode and `postcode` is that of the postcode area the coordinate lies in.
+    /// Since 0.4.
+    pub postcode_from_area: bool,
+    /// The box of an area (quality `area` found by name): west, south, east, north in degrees. Since 0.4.
+    pub bbox: Option<Vec<f64>>,
+    /// The properties of an object the operator loaded (`--objects`; `sources` then holds `own`), as in the file. Since 0.4.
+    #[schema(value_type = Option<Object>)]
+    pub properties: Option<serde_json::Value>,
 }
 
 impl From<birdokulo_core::Hit> for HitView {
@@ -164,6 +212,11 @@ impl From<birdokulo_core::Hit> for HitView {
             category: hit.category,
             distance: hit.distance,
             former_name: hit.former_name,
+            county: hit.county,
+            county_key: hit.county_key,
+            postcode_from_area: hit.postcode_from_area,
+            bbox: hit.bbox.map(Vec::from),
+            properties: hit.properties.and_then(|p| serde_json::from_str(&p).ok()),
         }
     }
 }
@@ -326,6 +379,7 @@ async fn structured(
 }
 
 /// Reverse geocoding: the addresses nearest to a point, the nearest first, each with its distance in metres.
+/// With a geo file and no address within the radius: one answer of quality `area` – what the point lies in.
 #[utoipa::path(get, path = "/api/v1/reverse", params(ReverseParams),
     responses((status = 200, body = Vec<HitView>), (status = 422, body = Problem)))]
 async fn reverse(
@@ -334,6 +388,280 @@ async fn reverse(
 ) -> Result<Json<Vec<HitView>>, ApiError> {
     let hits = workspace.reverse(params.lat, params.lon, params.limit, params.radius)?;
     Ok(Json(hits.into_iter().map(HitView::from).collect()))
+}
+
+/// What to say about a point.
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+pub struct LocateParams {
+    /// Latitude, WGS 84.
+    pub lat: f64,
+    /// Longitude, WGS 84.
+    pub lon: f64,
+    /// What to answer, separated by commas: `areas`, `address`, `road`, `objects` (default: all). `areas` alone is the
+    /// quick question: postcode, municipality, county, state, country.
+    #[serde(default)]
+    pub include: String,
+    /// How many objects at most, 0 to 50 (default 5).
+    pub limit: Option<usize>,
+    /// Only objects at most this many metres away, 1 to 10,000 (default 1,000). The nearest address may lie up to
+    /// 10,000 metres away, the nearest street 2,000.
+    pub radius: Option<f64>,
+    /// Only objects of these categories, separated by commas: OpenStreetMap's key (`tourism`) or key and value
+    /// (`natural=peak`).
+    #[serde(default)]
+    pub category: String,
+}
+
+impl LocateParams {
+    fn options(&self) -> Result<LocateOptions, AppError> {
+        let mut options = LocateOptions::include(&self.include)?;
+        if options.objects > 0 {
+            options.objects = self.limit.unwrap_or(options.objects);
+        }
+        options.radius = self.radius.unwrap_or(options.radius);
+        let categories = self.category.split(',').map(str::trim).filter(|c| !c.is_empty());
+        options.categories = categories.map(str::to_owned).collect();
+        Ok(options)
+    }
+}
+
+/// The areas a point lies in. A field is null where the point lies in no such area: the coastal sea belongs to a state
+/// but to no municipality, not every state has regions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct AreasView {
+    /// The postcode.
+    pub postcode: Option<String>,
+    /// The locality (*Ortsteil*), where OpenStreetMap has its boundary.
+    pub district: Option<String>,
+    /// The borough (*Stadtbezirk*), where there is one beside the locality.
+    pub borough: Option<String>,
+    /// The municipality.
+    pub municipality: Option<String>,
+    /// Its official key, 8 digits in Germany.
+    pub municipality_key: Option<String>,
+    /// The county (*Landkreis*), or the city that is one.
+    pub county: Option<String>,
+    /// Its official key, 5 digits in Germany.
+    pub county_key: Option<String>,
+    /// The administrative region (*Regierungsbezirk*).
+    pub region: Option<String>,
+    /// The state as an ISO 3166-2 code (`DE-BY`).
+    pub state: Option<String>,
+    /// The state's name.
+    pub state_name: Option<String>,
+    /// The country as an ISO 3166-1 code (`DE`).
+    pub country: Option<String>,
+    /// The country's name.
+    pub country_name: Option<String>,
+    /// National parks, nature reserves and other protected areas, the smallest first.
+    pub protected: Vec<ProtectedView>,
+}
+
+/// A protected area.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ProtectedView {
+    /// Its name.
+    pub name: String,
+    /// `national_park` or `protected_area`.
+    pub kind: String,
+    /// What the law calls it (`Naturschutzgebiet`), where OpenStreetMap says so.
+    pub title: Option<String>,
+}
+
+/// The street or road nearest to a point.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct RoadView {
+    /// Its name; none where it has a number only.
+    pub name: Option<String>,
+    /// Its number: `A 9`, `B 96`.
+    pub number: Option<String>,
+    /// OpenStreetMap's `highway`: `motorway`, `residential`, `track` …
+    pub class: String,
+    /// Metres from the point to its line.
+    pub distance: f64,
+    /// The nearest point on it: latitude.
+    pub lat: f64,
+    /// The nearest point on it: longitude.
+    pub lon: f64,
+    /// The kilometre of a motorway, estimated between its markers.
+    pub kilometre: Option<f64>,
+}
+
+/// What lies at and around a point.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct LocatedView {
+    /// The point asked for: latitude.
+    pub lat: f64,
+    /// The point asked for: longitude.
+    pub lon: f64,
+    /// Where it lies, in one line: `83471 Schönau am Königssee, Landkreis Berchtesgadener Land, Bayern`. Empty without
+    /// a geo file.
+    pub label: String,
+    /// The areas it lies in; null without a geo file, or where not asked for.
+    pub areas: Option<AreasView>,
+    /// Whether it lies in a building; null where the geo file holds no buildings, or the address was not asked for.
+    pub in_building: Option<bool>,
+    /// The nearest address, with its `distance` – the building's own where the point lies in one that has one.
+    pub address: Option<HitView>,
+    /// Whether `address` is that of the building the point lies in.
+    pub address_of_building: bool,
+    /// The nearest street or road; null without a geo file.
+    pub road: Option<RoadView>,
+    /// The nearest named places and the operator's own objects, the nearest first, each with its `distance`.
+    pub objects: Vec<HitView>,
+    /// What the sources' licences ask a client to show with the result.
+    pub attribution: Vec<String>,
+}
+
+impl From<birdokulo_service::Located> for LocatedView {
+    fn from(l: birdokulo_service::Located) -> Self {
+        let some = |t: String| (!t.is_empty()).then_some(t);
+        LocatedView {
+            lat: l.lat,
+            lon: l.lon,
+            label: l.label,
+            areas: l.areas.map(|a| AreasView {
+                postcode: a.postcode,
+                district: a.district,
+                borough: a.borough,
+                municipality: a.municipality,
+                municipality_key: a.municipality_key,
+                county: a.county,
+                county_key: a.county_key,
+                region: a.region,
+                state: a.state,
+                state_name: a.state_name,
+                country: a.country,
+                country_name: a.country_name,
+                protected: a
+                    .protected
+                    .into_iter()
+                    .map(|p| ProtectedView { name: p.name, kind: p.kind.to_owned(), title: p.title })
+                    .collect(),
+            }),
+            in_building: l.in_building,
+            address: l.address.map(HitView::from),
+            address_of_building: l.address_of_building,
+            road: l.road.map(|r| RoadView {
+                name: some(r.name),
+                number: some(r.number),
+                class: r.class.to_owned(),
+                distance: r.distance,
+                lat: r.at.0,
+                lon: r.at.1,
+                kilometre: r.kilometre,
+            }),
+            objects: l.objects.into_iter().map(HitView::from).collect(),
+            attribution: l.attribution,
+        }
+    }
+}
+
+/// What lies at and around any point, whether a building stands there or not: postcode, municipality, county, state
+/// and country, protected areas, the nearest address, street and objects. Areas and streets need a geo file (`--geo`).
+/// Since 0.4.
+#[utoipa::path(get, path = "/api/v1/locate", params(LocateParams),
+    responses((status = 200, body = LocatedView), (status = 422, body = Problem)))]
+async fn locate(
+    State(workspace): State<Shared>,
+    Query(params): Query<LocateParams>,
+) -> Result<Json<LocatedView>, ApiError> {
+    Ok(Json(workspace.locate(params.lat, params.lon, &params.options()?)?.into()))
+}
+
+/// The most items one batch takes.
+pub const BATCH_MAX: usize = 10_000;
+/// The most bytes one batch takes.
+const BATCH_BYTES: usize = 4 << 20;
+/// One batch at a time, so that it leaves processors to single queries.
+static BATCH: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+/// One question of a batch: a text to search (`q`), or a point (`lat`, `lon`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct BatchItem {
+    /// An address or a place as typed, as for `/api/v1/search`.
+    #[serde(default)]
+    pub q: Option<String>,
+    /// With `lon`: a point, as for `/api/v1/locate`.
+    #[serde(default)]
+    pub lat: Option<f64>,
+    /// With `lat`.
+    #[serde(default)]
+    pub lon: Option<f64>,
+}
+
+/// Many questions at once.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct BatchAsked {
+    /// The questions, at most 10,000.
+    pub items: Vec<BatchItem>,
+    /// Results per text, 1 to 50 (default 1).
+    #[serde(default)]
+    pub limit: Option<usize>,
+    /// What to say of each point, as `include` of `/api/v1/locate` (default `areas,address`).
+    #[serde(default)]
+    pub include: Option<String>,
+}
+
+/// The answer to one question of a batch; one of the three is set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct BatchAnswer {
+    /// The results for a text, the best first; empty where nothing was found.
+    pub hits: Option<Vec<HitView>>,
+    /// What lies at a point.
+    pub located: Option<LocatedView>,
+    /// Why this question has no answer; the others have theirs all the same.
+    pub error: Option<String>,
+}
+
+/// The answers of a batch, in the order asked.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct BatchAnswers {
+    /// One per question.
+    pub results: Vec<BatchAnswer>,
+}
+
+/// Answers many questions, on several threads.
+pub fn answer_batch(workspace: &Workspace, asked: &BatchAsked) -> Result<BatchAnswers, AppError> {
+    let options = LocateOptions::include(asked.include.as_deref().unwrap_or("areas,address"))?;
+    let limit = asked.limit.unwrap_or(1);
+    // Half the processors, at most four: single queries keep the rest.
+    let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4));
+    let results = birdokulo_service::each(&asked.items, threads, |item| {
+        let mut answer = BatchAnswer { hits: None, located: None, error: None };
+        match (&item.q, item.lat, item.lon) {
+            (Some(q), None, None) => match workspace.find(Asked::Text(q), Options::limit(limit)) {
+                Ok(hits) => answer.hits = Some(hits.into_iter().map(HitView::from).collect()),
+                Err(e) => answer.error = Some(e.to_string()),
+            },
+            (None, Some(lat), Some(lon)) => match workspace.locate(lat, lon, &options) {
+                Ok(located) => answer.located = Some(located.into()),
+                Err(e) => answer.error = Some(e.to_string()),
+            },
+            _ => answer.error = Some("an item has either q, or lat and lon".into()),
+        }
+        answer
+    });
+    Ok(BatchAnswers { results })
+}
+
+/// Many questions in one call: texts to search and points to locate, mixed as wanted, at most 10,000 and 4 MB. A
+/// question that cannot be answered says why; the others are answered. One batch is worked on at a time. Since 0.4.
+#[utoipa::path(post, path = "/api/v1/batch", request_body = BatchAsked,
+    responses((status = 200, body = BatchAnswers), (status = 422, body = Problem)))]
+async fn batch(
+    State(workspace): State<Shared>,
+    asked: Result<Json<BatchAsked>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<BatchAnswers>, ApiError> {
+    let Json(asked) = asked.map_err(|e| ApiError(e.status(), e.body_text()))?;
+    if asked.items.len() > BATCH_MAX {
+        let said = format!("a batch takes at most {BATCH_MAX} items");
+        return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, said));
+    }
+    let failed = |e: &dyn std::fmt::Display| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    let _one = BATCH.acquire().await.map_err(|e| failed(&e))?;
+    let answers = tokio::task::spawn_blocking(move || answer_batch(&workspace, &asked)).await;
+    Ok(Json(answers.map_err(|e| failed(&e))??))
 }
 
 /// Whether the server answers.
@@ -421,6 +749,38 @@ pub struct DataView {
     pub sources: Vec<SourceView>,
     /// What the data covers, per state.
     pub coverage: Vec<StateView>,
+    /// The geo file; null without one – then points have no areas. Since 0.4.
+    pub geo: Option<GeoView>,
+    /// The files of the operator's own objects. Since 0.4.
+    pub objects: Vec<ObjectsView>,
+}
+
+/// A geo file served.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct GeoView {
+    /// Its name, without the directories.
+    pub name: String,
+    /// The date of its data (`YYYY-MM-DD`), where the build was told.
+    pub date: Option<String>,
+    /// Areas: countries to localities, postcodes, protected areas.
+    pub areas: usize,
+    /// Names of streets and numbers of roads.
+    pub streets: usize,
+    /// Crossings of two streets.
+    pub crossings: usize,
+    /// Kilometre markers of motorways.
+    pub markers: usize,
+    /// Whether it holds the outlines of buildings.
+    pub buildings: bool,
+}
+
+/// A file of the operator's own objects.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ObjectsView {
+    /// Its name, without the directories.
+    pub name: String,
+    /// Its objects.
+    pub objects: usize,
 }
 
 /// What the server serves: version, files, each source with the date of its data and its attribution, and the
@@ -474,6 +834,16 @@ async fn data(State(workspace): State<Shared>) -> Json<DataView> {
                 sources: s.sources.clone(),
             })
             .collect(),
+        geo: info.geo.map(|(name, date, size)| GeoView {
+            name,
+            date,
+            areas: size.areas,
+            streets: size.streets,
+            crossings: size.crossings,
+            markers: size.markers,
+            buildings: size.buildings,
+        }),
+        objects: info.objects.into_iter().map(|(name, objects)| ObjectsView { name, objects }).collect(),
     })
 }
 
@@ -541,6 +911,8 @@ fn shared_router(workspace: Shared, web: bool) -> Router {
         .route("/search", get(search))
         .route("/search/structured", get(structured))
         .route("/reverse", get(reverse))
+        .route("/locate", get(locate))
+        .route("/batch", post(batch).layer(axum::extract::DefaultBodyLimit::max(BATCH_BYTES)))
         .route("/health", get(health))
         .route("/data", get(data))
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "no such route of the API".into()) });

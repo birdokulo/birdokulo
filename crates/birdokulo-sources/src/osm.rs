@@ -48,7 +48,7 @@ pub struct Counts {
 /// The tags that make a named object a named place, in the order that names its category where it has several
 /// (`tourism=museum` before `amenity=arts_centre`): every value, except those listed – things that are rarely looked
 /// for by name, or only by those who put them there.
-pub const CATEGORIES: [(&str, &[&str]); 12] = [
+pub const CATEGORIES: [(&str, &[&str]); 15] = [
     ("tourism", &["information", "picnic_site"]),
     ("historic", &["boundary_stone", "milestone", "wayside_cross", "wayside_shrine"]),
     (
@@ -85,15 +85,47 @@ pub const CATEGORIES: [(&str, &[&str]); 12] = [
     ("railway", &[]),
     ("aeroway", &[]),
     ("landuse", &[]),
+    // Since 0.4 – what lies outside towns: peaks, lakes, woods, islands, the names of fields.
+    ("natural", &[]),
+    ("waterway", &[]),
+    ("place", &[]),
 ];
 
-/// The values of [`CATEGORIES`]' last four keys that count. `landuse=recreation_ground`: a large open space for the
+/// The values of [`CATEGORIES`]' last seven keys that count. `landuse=recreation_ground`: a large open space for the
 /// public that is not tagged as a park – the Tempelhofer Feld in Berlin (0.2.3).
-const ONLY: [(&str, &[&str]); 4] = [
+const ONLY: [(&str, &[&str]); 7] = [
     ("man_made", &["tower", "lighthouse", "windmill", "watermill", "water_tower", "observatory"]),
     ("railway", &["station", "halt"]),
     ("aeroway", &["aerodrome", "terminal"]),
-    ("landuse", &["recreation_ground"]),
+    ("landuse", &["recreation_ground", "forest"]),
+    (
+        "natural",
+        &[
+            "peak",
+            "volcano",
+            "saddle",
+            "ridge",
+            "gorge",
+            "valley",
+            "cave_entrance",
+            "sinkhole",
+            "water",
+            "spring",
+            "bay",
+            "cape",
+            "beach",
+            "glacier",
+            "cliff",
+            "rock",
+            "stone",
+            "wood",
+            "heath",
+            "wetland",
+            "mountain_range",
+        ],
+    ),
+    ("waterway", &["waterfall"]),
+    ("place", &["island", "islet", "archipelago", "locality"]),
 ];
 
 /// The values of `highway` that are streets with houses, whose `old_name` is a former street name (0.3.1) – not a bus
@@ -336,7 +368,7 @@ struct Boundary {
     name: String,
     /// The municipality's official key, or empty.
     area: String,
-    /// 0 municipality, 1 kreisfreie Stadt, 2 city state.
+    /// 0 municipality, 1 kreisfreie Stadt, 2 city state, 3 a county – for land that belongs to no municipality.
     rank: u8,
     rings: Vec<Vec<(f64, f64)>>,
     bbox: (f64, f64, f64, f64),
@@ -362,6 +394,10 @@ impl Boundary {
         inside
     }
 }
+
+/// The rank of a county's boundary: since 0.4 the place of a named place outside every municipality (*gemeindefreies
+/// Gebiet* – forests, lakes, mountains); an address there is still left out, as it names no place.
+const COUNTY: u8 = 3;
 
 /// Boundaries by cells of a tenth of a degree, so that a point is tested only against those whose box covers it.
 struct Grid(HashMap<(i32, i32), Vec<usize>>);
@@ -504,6 +540,7 @@ pub fn read(path: &Path, mut emit: impl FnMut(Record)) -> Result<Counts, OsmErro
                 // A district (Landkreis) has a five-digit key; a kreisfreie Stadt an eight-digit one.
                 Some(&"6") if !area.is_empty() => Some(1),
                 Some(&"4") if tags.get("name").is_some_and(|n| CITY_STATES.contains(n)) => Some(2),
+                Some(&"6") => Some(COUNTY),
                 _ => None,
             };
             if tags.get("boundary") == Some(&"administrative")
@@ -567,8 +604,12 @@ pub fn read(path: &Path, mut emit: impl FnMut(Record)) -> Result<Counts, OsmErro
         let area = found.map_or(String::new(), |b| b.area.clone());
         if a.place.is_empty() {
             match found {
-                Some(b) => a.place = b.name.clone(),
-                None => {
+                Some(b) if b.rank != COUNTY => a.place = b.name.clone(),
+                Some(b) if !a.name.is_empty() => {
+                    a.place = b.name.clone();
+                    a.housenumber.clear();
+                }
+                _ => {
                     counts.skipped += 1;
                     return;
                 }
@@ -709,6 +750,19 @@ mod tests {
         assert!(address(tags(&[("amenity", "cafe")])).is_none());
         assert!(address(tags(&[("name", "Bank"), ("amenity", "bench")])).is_none());
         assert!(address(tags(&[("name", "Leitung"), ("man_made", "pipeline")])).is_none());
+        // Nature (0.4): peaks, islands and waterfalls, but no tree, river or town.
+        for (key, value, category) in [
+            ("natural", "peak", "natural=peak"),
+            ("natural", "water", "natural=water"),
+            ("place", "island", "place=island"),
+            ("waterway", "waterfall", "waterway=waterfall"),
+        ] {
+            let found = address([("name", "Watzmann"), (key, value)].into_iter()).unwrap().unwrap();
+            assert_eq!(found.category, category);
+        }
+        for (key, value) in [("natural", "tree"), ("waterway", "river"), ("place", "town")] {
+            assert!(address([("name", "Linde"), (key, value)].into_iter()).is_none(), "{key}={value}");
+        }
         // A number without a street is no address, but the named place stays.
         let named = address(tags(&[("name", "Kiosk"), ("shop", "kiosk"), ("addr:housenumber", "1")]));
         assert!(named.unwrap().unwrap().housenumber.is_empty());

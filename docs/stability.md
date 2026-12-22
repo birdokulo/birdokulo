@@ -15,6 +15,7 @@ change, and when releases come.
 | HTTP API under `/api/v1` | [`api/openapi.json`](https://github.com/birdokulo/birdokulo/blob/main/api/openapi.json), [API](api.md) |
 | The command line: commands and options | `birdokulo --help` |
 | The index file (`.birdokulo`) and the intermediate format | [spec § 7.2](spec.md#72-build) |
+| The geo file (`.birdogeo`, since 0.4) and the GeoJSON of `--objects` | [spec § 7.4](spec.md#74-the-geo-file), [§ 7.5](spec.md#75-objects-of-ones-own) |
 | The map's C ABI | `crates/birdokulo-map-ffi/include/birdokulo_map.h`, with its ABI version ([map](map.md)) |
 | The map's JNI functions on Android: `windowFromSurface`, `releaseWindow` of `org.birdokulo.sdk.BirdokuloNative` (since 0.2.4) | [map](map.md#android-without-the-flutter-package); versioned with the C ABI |
 | The map's WASM module: the exports of `birdokulo_map_wasm.js` (release assets, also in `@birdokulo/sdk`) | `birdokulo_map_wasm.d.ts`, with the same ABI version ([map](map.md#using-the-wasm-module-directly)) |
@@ -71,6 +72,8 @@ The formats of 0.3 are **tile format 8** (`.bmt`, `.bmap`; since 0.2.0) and **in
 
 - **Not before 2027-04-01:** tile format 8 and index layout 3 do not change before 2027-04-01 – at the earliest in the
   first minor release after that date.
+- **The geo file** (layout 1, new in 0.4) follows the same rules from its first release on; whether it gets a date of its
+  own before which it does not change: OPEN (maintainer).
 - **Only in a minor release, announced one minor release ahead:** a new tile format or index layout comes only in a
   minor release (0.x.0), and "For hosts" of the minor release before it says that it will come and what it changes.
   So a host always has at least one minor release's time between the notice and the change.

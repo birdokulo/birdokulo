@@ -185,6 +185,12 @@ pub fn category_weight(category: &str) -> u8 {
         ("amenity", "hospital" | "place_of_worship" | "arts_centre" | "ferry_terminal" | "bus_station") => 60,
         ("railway", "halt") | ("leisure", "park" | "garden" | "nature_reserve") | ("tourism", "viewpoint") => 60,
         ("landuse", "recreation_ground") => 60,
+        // Since 0.4: what lies outside towns. A field's or a wood's name is rarely looked for alone.
+        ("natural", "peak" | "volcano" | "glacier" | "water" | "bay" | "gorge") | ("waterway", "waterfall") => 60,
+        ("place", "island" | "islet" | "archipelago") => 65,
+        ("natural", "wood") | ("landuse", "forest") => 25,
+        ("natural", _) => 40,
+        ("place", _) => 10,
         ("historic", _) | ("man_made", _) => 50,
         ("amenity", "college" | "library" | "cinema" | "courthouse" | "prison" | "school") => 50,
         ("shop", "mall" | "department_store") | ("office", "government") => 50,
@@ -195,6 +201,18 @@ pub fn category_weight(category: &str) -> u8 {
         ("shop" | "office" | "healthcare", _) => 20,
         _ => 10,
     }
+}
+
+/// What an obscure piece of nature loses, so that it comes after a street of its name (0.75).
+const OBSCURE: f64 = 0.1;
+
+/// Whether a named place is a field, a wood, a pond or a hill that OpenStreetMap links to neither Wikidata nor
+/// Wikipedia (importance under 40): there are 200,000 of them in Germany, and many are called like streets – "Am Mühlberg",
+/// "Regenrückhaltebecken Schillerstraße".
+fn obscure_nature(stored_category: &str) -> bool {
+    let (category, importance) = split_category(stored_category);
+    let nature = category == "landuse=forest" || matches!(category.split_once('='), Some(("natural" | "place", _)));
+    nature && importance < 40
 }
 
 /// How prominent a named place is, 0 to 100: its category's weight and the importance the source gives it, half
@@ -293,7 +311,8 @@ pub(crate) fn find(store: &impl Store, reading: &Reading, unfinished: Option<&st
             - brackets
             - errors as f64 * error
             - place_errors as f64 * place_error
-            + PROMINENT * f64::from(prominence) / 100.0;
+            + PROMINENT * f64::from(prominence) / 100.0
+            - if obscure_nature(named.category) { OBSCURE } else { 0.0 };
         let mut hit = answer(&named, store);
         let most = if errors > 0 && !completed { TYPED_MOST } else { 0.84 };
         hit.score = (score * 100.0).round().clamp(0.0, most * 100.0) / 100.0;
@@ -395,6 +414,8 @@ mod tests {
         assert!(only_in_brackets("Ruhbank (Fernsehturm)", "fernsehturm"));
         assert!(!only_in_brackets("Fernsehturm (Stuttgart)", "fernsehturm"));
         assert!(!only_in_brackets("Berliner Fernsehturm", "fernsehturm"));
+        assert!(obscure_nature("place=locality") && obscure_nature("natural=water\u{1f}30"));
+        assert!(!obscure_nature("natural=peak\u{1f}60") && !obscure_nature("tourism=attraction"));
         assert!(prominence("railway=station") > prominence("amenity=restaurant"));
         assert!(prominence("tourism=attraction") > prominence("amenity=bar"));
         assert!(prominence("amenity=bar\u{1f}100") < prominence("railway=station\u{1f}100"));

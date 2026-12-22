@@ -17,11 +17,18 @@ export { MapError, type MapErrorKind, type Source } from "./errors.js";
 export { archiveSource, serverSource, type TileMeta, type TileSource } from "./sources.js";
 export {
   type Data,
+  type Areas,
+  type BatchAnswer,
+  type BatchItem,
+  type BatchOptions,
   type Fields,
   Geocoder,
   GeocoderError,
   type GeocoderOptions,
   type Hit,
+  type LocateOptions,
+  type LocatePart,
+  type Located,
   type Quality,
   type ReverseOptions,
   type SearchOptions,

@@ -18,9 +18,53 @@ where nothing does. `scripts/release-version.py` refuses a release whose section
 
 ## [Unreleased]
 
+Any point in Germany says where it lies – postcode, municipality, county, state, protected areas –, whether a building
+stands there or not; peaks, lakes, counties, postcodes, coordinates, crossings and motorway kilometres are found; one's
+own objects are searched with the rest; thousands of questions go in one call.
+
 For hosts:
 
-Nothing changes for hosts.
+- **Everything new needs a new file or a new build, nothing old does:** the areas come from a geo file (`birdokulo geo`,
+  `--geo`; [building the data](build-data.md#the-geo-file)) beside the index; index files of 0.2.1 to 0.3.1 stay valid
+  (layout 3). Without `--geo` answers stay as they were – but for coordinates typed into the search (next point).
+- **New values of `quality`:** `area`, `crossing` and `kilometre` (only with a geo file) and `point`: a coordinate as
+  query of `/api/v1/search` was answered with nothing, now with that point and the addresses nearest to it. A client
+  that switches over `quality` needs a default.
+- **With a geo file, a reverse search never comes back empty inside Germany:** with no address within the radius,
+  `/api/v1/reverse`, Photon's `/reverse` and Nominatim's `/nominatim/reverse` answer with the area the point lies in
+  (quality `area`, `distance` 0). A client that read "empty" as "no address here" checks the quality.
+- **New fields** in every result: `county`, `county_key`, `postcode_from_area`, `bbox`, `properties`; `geo` and
+  `objects` in `/api/v1/data`; `county` in Photon's and Nominatim's forms, `extent` in Photon's.
+- **The command line's `search` and `reverse`** print the same fields as the API.
+- **Nature in the index:** build the OpenStreetMap part again with this version to find peaks, lakes, islands and woods.
+
+Geocoder:
+
+- **`GET /api/v1/locate`** and `birdokulo locate`: areas, nearest address, street and objects of a point;
+  `include=areas` is the quick question ([spec § 5.8](spec.md#58-what-lies-at-a-point)).
+- **The building's address:** with a geo file built with `--buildings`, a point in a building gets that building's
+  address, not the nearest one.
+- **`POST /api/v1/batch`** and `birdokulo batch`: up to 10,000 texts and points in one call.
+- **Queries that are no address:** coordinates (decimal, degrees, UTM), crossings, motorway kilometres, counties, states,
+  postcodes, national parks ([spec § 5.9](spec.md#59-queries-that-are-no-address)).
+- **Nature:** peaks, waters, islands, woods and named spots among the named places
+  ([spec § 5.6](spec.md#56-named-places)).
+- **Missing postcodes** of houses and named places come from the postcode areas, marked `postcode_from_area`.
+- **Objects of one's own** from GeoJSON, `--objects` ([spec § 7.5](spec.md#75-objects-of-ones-own)).
+
+SDKs and web app:
+
+- `locate` and `batch` in `@birdokulo/sdk` and `birdokulo_sdk`, with the new fields and qualities; the web app shows
+  what lies at a point, and reads coordinates in every form the server does.
+
+Fixed:
+
+- **Street names that are also former names of many streets** ("Bahnhofstraße", the former name of 135) took 2.6 times the
+  work with an index that holds former names (0.3.1); now 1.2 times. The answers are the same.
+
+Quality:
+
+- A test set with known answers, asked in CI ([quality](quality.md)).
 
 Data:
 

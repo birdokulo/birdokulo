@@ -1,0 +1,38 @@
+{"group": "address", "q": "Pariser Platz 1, Berlin", "near": [52.5167, 13.3795, 150]}
+{"group": "address", "q": "Platz der Republik 1, 11011 Berlin", "near": [52.5186, 13.3762, 250]}
+{"group": "address", "q": "Willy-Brandt-Str. 1 Berlin", "near": [52.5202, 13.3692, 250]}
+{"group": "address", "q": "Rathausstraße 15, 10178 Berlin", "near": [52.5186, 13.4083, 200]}
+{"group": "address", "q": "Tempelhofer Damm 1, Berlin", "near": [52.4828, 13.389, 900]}
+{"group": "address", "q": "Kurfürstendamm 21, 10719 Berlin", "near": [52.5036, 13.331, 250]}
+{"group": "address", "q": "Friedrichstr 43, Berlin", "near": [52.5075, 13.3904, 250]}
+{"group": "address", "q": "Alt-Marzahn 51 Berlin", "near": [52.5443, 13.565, 600]}
+{"group": "typo", "q": "Pariser Plaz 1 Berlin", "near": [52.5167, 13.3795, 150]}
+{"group": "typo", "q": "Kurfürstendam 21, 10719 Berlin", "near": [52.5036, 13.331, 250]}
+{"group": "typo", "q": "Willi-Brandt-Straße 1, Berlin", "near": [52.5202, 13.3692, 250]}
+{"group": "name", "q": "Brandenburger Tor", "near": [52.5163, 13.3777, 150]}
+{"group": "name", "q": "Fernsehturm Berlin", "near": [52.5208, 13.4094, 200]}
+{"group": "name", "q": "Berlin Hauptbahnhof", "near": [52.5251, 13.3694, 300]}
+{"group": "name", "q": "Schloss Charlottenburg", "near": [52.5209, 13.2957, 400]}
+{"group": "name", "q": "Pergamonmuseum", "near": [52.5212, 13.3969, 250]}
+{"group": "nature", "q": "Teufelsberg", "near": [52.4973, 13.2411, 500]}
+{"group": "nature", "q": "Müggelsee", "near": [52.438, 13.648, 2500]}
+{"group": "nature", "q": "Tempelhofer Feld", "near": [52.4736, 13.4036, 900]}
+{"group": "nature", "q": "Pfaueninsel", "near": [52.434, 13.13, 900]}
+{"group": "area", "q": "Pankow", "near": [52.57, 13.41, 6000]}
+{"group": "area", "q": "Köpenick", "near": [52.445, 13.575, 5000]}
+{"group": "area", "q": "10117 Berlin", "near": [52.517, 13.388, 1500]}
+{"group": "postcode", "q": "10117", "near": [52.517, 13.388, 1500]}
+{"group": "postcode", "q": "12557", "near": [52.43, 13.585, 4000]}
+{"group": "coordinate", "q": "52.5163, 13.3777", "near": [52.5163, 13.3777, 5], "own": true}
+{"group": "coordinate", "q": "52,5163 13,3777", "near": [52.5163, 13.3777, 5], "own": true}
+{"group": "coordinate", "q": "52°30'59\"N 13°22'40\"E", "near": [52.5164, 13.3778, 30], "own": true}
+{"group": "coordinate", "q": "33U 389918 5819700", "near": [52.5163, 13.3777, 60], "own": true}
+{"group": "crossing", "q": "Friedrichstraße / Unter den Linden", "near": [52.517, 13.3888, 80], "own": true}
+{"group": "crossing", "q": "Friedrichstraße Ecke Leipziger Straße, Berlin", "near": [52.5102, 13.3901, 100], "own": true}
+{"group": "crossing", "q": "Kreuzung Kantstraße und Joachimsthaler Straße", "near": [52.5056, 13.3318, 200], "own": true}
+{"group": "areas", "at": [52.5163, 13.3777], "areas": {"postcode": "10117", "municipality": "Berlin", "state": "DE-BE"}, "object": "Brandenburger Tor"}
+{"group": "areas", "at": [52.4735, 13.403], "areas": {"postcode": "12099", "municipality": "Berlin", "state": "DE-BE"}, "object": "Tempelhofer Feld"}
+{"group": "areas", "at": [52.438, 13.648], "areas": {"municipality": "Berlin", "state": "DE-BE", "county": "Berlin", "country": "DE"}}
+{"group": "areas", "at": [52.4975, 13.241], "areas": {"postcode": "14193", "municipality": "Berlin", "state": "DE-BE", "district": "Grunewald"}}
+{"group": "areas", "at": [52.5208, 13.4094], "areas": {"postcode": "10178", "municipality": "Berlin", "state": "DE-BE", "borough": "Mitte"}}
+{"group": "areas", "at": [52.485, 13.2], "areas": {"municipality": "Berlin", "state": "DE-BE", "county_key": "11000"}}

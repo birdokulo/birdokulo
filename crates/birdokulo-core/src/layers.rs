@@ -4,7 +4,7 @@
 //! address from several layers becomes one answer, as the build would link it: the better quality wins, at equal
 //! quality the official coordinate, and the sources, the attribution and a missing postcode or district are joined.
 
-use crate::index::{Coverage, Geocoder, Hit, Meta, Options, Quality, Query, Reverse, rank};
+use crate::index::{Coverage, Geocoder, Hit, Meta, Nearby, Options, Quality, Query, Reverse, rank};
 use crate::normalize::key;
 
 /// A layer: an index or an index file.
@@ -60,22 +60,15 @@ impl Geocoder for Layers {
         if let [one] = self.0.as_slice() {
             return one.reverse(lat, lon, options);
         }
-        let mut hits: Vec<Hit> = Vec::new();
-        for hit in self.0.iter().flat_map(|layer| layer.reverse(lat, lon, options)) {
-            match hits.iter_mut().find(|h| same(h, &hit)) {
-                Some(found) => {
-                    let distance = found.distance.zip(hit.distance).map(|(a, b)| a.min(b));
-                    join(found, hit);
-                    found.distance = distance;
-                }
-                None => hits.push(hit),
-            }
+        by_distance(self.0.iter().flat_map(|layer| layer.reverse(lat, lon, options)), options.limit)
+    }
+
+    /// Each layer's nearest, joined as for [`Self::reverse`].
+    fn nearby(&self, lat: f64, lon: f64, options: &Nearby) -> Vec<Hit> {
+        if let [one] = self.0.as_slice() {
+            return one.nearby(lat, lon, options);
         }
-        hits.sort_by(|a, b| {
-            a.distance.unwrap_or(0.0).total_cmp(&b.distance.unwrap_or(0.0)).then(a.label.cmp(&b.label))
-        });
-        hits.truncate(options.limit);
-        hits
+        by_distance(self.0.iter().flat_map(|layer| layer.nearby(lat, lon, options)), options.limit)
     }
 
     /// Summed over the layers.
@@ -110,6 +103,24 @@ impl Geocoder for Layers {
         }
         coverage
     }
+}
+
+/// Answers of several layers joined where two name the same thing, the nearest first.
+fn by_distance(found: impl Iterator<Item = Hit>, limit: usize) -> Vec<Hit> {
+    let mut hits: Vec<Hit> = Vec::new();
+    for hit in found {
+        match hits.iter_mut().find(|h| same(h, &hit)) {
+            Some(found) => {
+                let distance = found.distance.zip(hit.distance).map(|(a, b)| a.min(b));
+                join(found, hit);
+                found.distance = distance;
+            }
+            None => hits.push(hit),
+        }
+    }
+    hits.sort_by(|a, b| a.distance.unwrap_or(0.0).total_cmp(&b.distance.unwrap_or(0.0)).then(a.label.cmp(&b.label)));
+    hits.truncate(limit);
+    hits
 }
 
 /// What one index would have kept: per reading of the query, only the places with the fewest typing errors, and

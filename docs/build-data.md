@@ -169,6 +169,21 @@ prints the file to give `--hk`; `--zip <file>` unpacks a download you already ha
 Holstein and Bayern need a person ([below](#official-house-coordinates-by-state)). Where a state's own file
 is missing, OpenStreetMap answers alone ([what that means](data.md#what-is-delivered-per-state)).
 
+### The geo file
+
+What any point lies in – postcode, municipality, county, state, protected areas –, streets, crossings and motorway
+kilometres ([spec § 7.4](spec.md#74-the-geo-file)); since 0.4. One file, from the same extract:
+
+```sh
+birdokulo geo --osm germany-latest.osm.pbf --out de.birdogeo --date <extract date>
+birdokulo serve --data osm-de.birdokulo --geo de.birdogeo
+```
+
+Measured (Germany, extract of 2026-12-09): 113 s, 2.8 GB of memory, a 222 MB file. With `--buildings` a point in a
+building gets that building's address rather than the nearest one: 275 s, 10.8 GB, 1,034 MB. An area whose boundary the
+extract cuts is left out: with a state's extract, areas at its border may be missing; Germany's has all of Germany's.
+The file is OpenStreetMap data (ODbL 1.0).
+
 ### A fixed build of the index (reproducible)
 
 What the workflow *Data* builds – one index file for OpenStreetMap Germany and one per open state – step by step, so

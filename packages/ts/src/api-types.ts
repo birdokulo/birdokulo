@@ -4,6 +4,26 @@
  */
 
 export interface paths {
+    "/api/v1/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Many questions in one call: texts to search and points to locate, mixed as wanted, at most 10,000 and 4 MB. A
+         *     question that cannot be answered says why; the others are answered. One batch is worked on at a time. Since 0.4.
+         */
+        post: operations["batch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/data": {
         parameters: {
             query?: never;
@@ -44,6 +64,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/locate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What lies at and around any point, whether a building stands there or not: postcode, municipality, county, state
+         *     and country, protected areas, the nearest address, street and objects. Areas and streets need a geo file (`--geo`).
+         *     Since 0.4.
+         */
+        get: operations["locate"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/reverse": {
         parameters: {
             query?: never;
@@ -51,7 +92,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Reverse geocoding: the addresses nearest to a point, the nearest first, each with its distance in metres. */
+        /**
+         * Reverse geocoding: the addresses nearest to a point, the nearest first, each with its distance in metres.
+         *     With a geo file and no address within the radius: one answer of quality `area` – what the point lies in.
+         */
         get: operations["reverse"];
         put?: never;
         post?: never;
@@ -161,6 +205,75 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * @description The areas a point lies in. A field is null where the point lies in no such area: the coastal sea belongs to a state
+         *     but to no municipality, not every state has regions.
+         */
+        AreasView: {
+            /** @description The borough (*Stadtbezirk*), where there is one beside the locality. */
+            borough?: string | null;
+            /** @description The country as an ISO 3166-1 code (`DE`). */
+            country?: string | null;
+            /** @description The country's name. */
+            country_name?: string | null;
+            /** @description The county (*Landkreis*), or the city that is one. */
+            county?: string | null;
+            /** @description Its official key, 5 digits in Germany. */
+            county_key?: string | null;
+            /** @description The locality (*Ortsteil*), where OpenStreetMap has its boundary. */
+            district?: string | null;
+            /** @description The municipality. */
+            municipality?: string | null;
+            /** @description Its official key, 8 digits in Germany. */
+            municipality_key?: string | null;
+            /** @description The postcode. */
+            postcode?: string | null;
+            /** @description National parks, nature reserves and other protected areas, the smallest first. */
+            protected: components["schemas"]["ProtectedView"][];
+            /** @description The administrative region (*Regierungsbezirk*). */
+            region?: string | null;
+            /** @description The state as an ISO 3166-2 code (`DE-BY`). */
+            state?: string | null;
+            /** @description The state's name. */
+            state_name?: string | null;
+        };
+        /** @description The answer to one question of a batch; one of the three is set. */
+        BatchAnswer: {
+            /** @description Why this question has no answer; the others have theirs all the same. */
+            error?: string | null;
+            /** @description The results for a text, the best first; empty where nothing was found. */
+            hits?: components["schemas"]["HitView"][] | null;
+            located?: components["schemas"]["LocatedView"] | null;
+        };
+        /** @description The answers of a batch, in the order asked. */
+        BatchAnswers: {
+            /** @description One per question. */
+            results: components["schemas"]["BatchAnswer"][];
+        };
+        /** @description Many questions at once. */
+        BatchAsked: {
+            /** @description What to say of each point, as `include` of `/api/v1/locate` (default `areas,address`). */
+            include?: string | null;
+            /** @description The questions, at most 10,000. */
+            items: components["schemas"]["BatchItem"][];
+            /** @description Results per text, 1 to 50 (default 1). */
+            limit?: number | null;
+        };
+        /** @description One question of a batch: a text to search (`q`), or a point (`lat`, `lon`). */
+        BatchItem: {
+            /**
+             * Format: double
+             * @description With `lon`: a point, as for `/api/v1/locate`.
+             */
+            lat?: number | null;
+            /**
+             * Format: double
+             * @description With `lat`.
+             */
+            lon?: number | null;
+            /** @description An address or a place as typed, as for `/api/v1/search`. */
+            q?: string | null;
+        };
         /** @description What the server serves. */
         DataView: {
             /** @description Addresses in all; an address in two files counts twice. */
@@ -169,8 +282,11 @@ export interface components {
             coverage: components["schemas"]["StateView"][];
             /** @description The files loaded: index files in the order given, then files in the intermediate format. */
             files: components["schemas"]["FileView"][];
+            geo?: components["schemas"]["GeoView"] | null;
             /** @description Named places in all – shops, sights, offices … from OpenStreetMap. */
             names: number;
+            /** @description The files of the operator's own objects. Since 0.4. */
+            objects: components["schemas"]["ObjectsView"][];
             /** @description The sources, with date, attribution and addresses. */
             sources: components["schemas"]["SourceView"][];
             /** @description Streets in all; a street in two files counts twice. */
@@ -194,6 +310,23 @@ export interface components {
             /** @description Its streets; for the intermediate format, those of all such files together. */
             streets: number;
         };
+        /** @description A geo file served. */
+        GeoView: {
+            /** @description Areas: countries to localities, postcodes, protected areas. */
+            areas: number;
+            /** @description Whether it holds the outlines of buildings. */
+            buildings: boolean;
+            /** @description Crossings of two streets. */
+            crossings: number;
+            /** @description The date of its data (`YYYY-MM-DD`), where the build was told. */
+            date?: string | null;
+            /** @description Kilometre markers of motorways. */
+            markers: number;
+            /** @description Its name, without the directories. */
+            name: string;
+            /** @description Names of streets and numbers of roads. */
+            streets: number;
+        };
         /** @description Whether the server answers. */
         Health: {
             /** @description Always `ok`: the server listens only once its data is loaded. */
@@ -203,10 +336,19 @@ export interface components {
         HitView: {
             /** @description What the sources' licences ask a client to show with the result. */
             attribution: string[];
+            /** @description The box of an area (quality `area` found by name): west, south, east, north in degrees. Since 0.4. */
+            bbox?: number[] | null;
             /** @description What a named place is, as OpenStreetMap's `key=value`: `tourism=attraction`, `shop=bakery`, `amenity=school`. */
             category?: string | null;
             /** @description The country as an ISO 3166-1 code (`DE`), from the municipality key, as `state`. */
             country?: string | null;
+            /**
+             * @description The county (*Landkreis*), or the city that is one (*kreisfreie Stadt*). Needs a geo file (`--geo`); none
+             *     without. Since 0.4.
+             */
+            county?: string | null;
+            /** @description The county's official key, in Germany 5 digits. Since 0.4. */
+            county_key?: string | null;
             /**
              * Format: double
              * @description How far the address lies from the point of a reverse search, in metres; none for a search.
@@ -246,6 +388,13 @@ export interface components {
             place: string;
             /** @description The postcode, if the found addresses share one. */
             postcode?: string | null;
+            /**
+             * @description True where the source has no postcode and `postcode` is that of the postcode area the coordinate lies in.
+             *     Since 0.4.
+             */
+            postcode_from_area: boolean;
+            /** @description The properties of an object the operator loaded (`--objects`; `sources` then holds `own`), as in the file. Since 0.4. */
+            properties?: Record<string, never> | null;
             /** @description How good the result is – what a client should check. */
             quality: components["schemas"]["QualityView"];
             range?: components["schemas"]["HouseRangeView"] | null;
@@ -281,6 +430,35 @@ export interface components {
             step: number;
             /** @description The last house number. */
             to: string;
+        };
+        /** @description What lies at and around a point. */
+        LocatedView: {
+            address?: components["schemas"]["HitView"] | null;
+            /** @description Whether `address` is that of the building the point lies in. */
+            address_of_building: boolean;
+            areas?: components["schemas"]["AreasView"] | null;
+            /** @description What the sources' licences ask a client to show with the result. */
+            attribution: string[];
+            /** @description Whether it lies in a building; null where the geo file holds no buildings, or the address was not asked for. */
+            in_building?: boolean | null;
+            /**
+             * @description Where it lies, in one line: `83471 Schönau am Königssee, Landkreis Berchtesgadener Land, Bayern`. Empty without
+             *     a geo file.
+             */
+            label: string;
+            /**
+             * Format: double
+             * @description The point asked for: latitude.
+             */
+            lat: number;
+            /**
+             * Format: double
+             * @description The point asked for: longitude.
+             */
+            lon: number;
+            /** @description The nearest named places and the operator's own objects, the nearest first, each with its `distance`. */
+            objects: components["schemas"]["HitView"][];
+            road?: components["schemas"]["RoadView"] | null;
         };
         /** @description One place in Nominatim's JSON formats (`json`, `jsonv2`); for `geojson` the same fields are a feature's properties. */
         NominatimPlace: {
@@ -339,16 +517,61 @@ export interface components {
             /** @description OpenStreetMap's value for a named place (`station`); `house`, `road`, `administrative`, `suburb` otherwise. */
             type: string;
         };
+        /** @description A file of the operator's own objects. */
+        ObjectsView: {
+            /** @description Its name, without the directories. */
+            name: string;
+            /** @description Its objects. */
+            objects: number;
+        };
         /** @description An error: what was refused or went wrong. */
         Problem: {
             /** @description What happened, in English. */
             error: string;
         };
+        /** @description A protected area. */
+        ProtectedView: {
+            /** @description `national_park` or `protected_area`. */
+            kind: string;
+            /** @description Its name. */
+            name: string;
+            /** @description What the law calls it (`Naturschutzgebiet`), where OpenStreetMap says so. */
+            title?: string | null;
+        };
         /**
          * @description How good a result is (spec § 5.4).
          * @enum {string}
          */
-        QualityView: "exact" | "block" | "partial_block" | "interpolated" | "street" | "place" | "name";
+        QualityView: "exact" | "block" | "partial_block" | "interpolated" | "street" | "place" | "name" | "area" | "point" | "crossing" | "kilometre";
+        /** @description The street or road nearest to a point. */
+        RoadView: {
+            /** @description OpenStreetMap's `highway`: `motorway`, `residential`, `track` … */
+            class: string;
+            /**
+             * Format: double
+             * @description Metres from the point to its line.
+             */
+            distance: number;
+            /**
+             * Format: double
+             * @description The kilometre of a motorway, estimated between its markers.
+             */
+            kilometre?: number | null;
+            /**
+             * Format: double
+             * @description The nearest point on it: latitude.
+             */
+            lat: number;
+            /**
+             * Format: double
+             * @description The nearest point on it: longitude.
+             */
+            lon: number;
+            /** @description Its name; none where it has a number only. */
+            name?: string | null;
+            /** @description Its number: `A 9`, `B 96`. */
+            number?: string | null;
+        };
         /** @description A source of the data. */
         SourceView: {
             /** @description Its addresses; an address from two sources counts for each. */
@@ -389,6 +612,37 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    batch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchAsked"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchAnswers"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     data: {
         parameters: {
             query?: never;
@@ -423,6 +677,55 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Health"];
+                };
+            };
+        };
+    };
+    locate: {
+        parameters: {
+            query: {
+                /** @description Latitude, WGS 84. */
+                lat: number;
+                /** @description Longitude, WGS 84. */
+                lon: number;
+                /**
+                 * @description What to answer, separated by commas: `areas`, `address`, `road`, `objects` (default: all). `areas` alone is the
+                 *     quick question: postcode, municipality, county, state, country.
+                 */
+                include?: string;
+                /** @description How many objects at most, 0 to 50 (default 5). */
+                limit?: number | null;
+                /**
+                 * @description Only objects at most this many metres away, 1 to 10,000 (default 1,000). The nearest address may lie up to
+                 *     10,000 metres away, the nearest street 2,000.
+                 */
+                radius?: number | null;
+                /**
+                 * @description Only objects of these categories, separated by commas: OpenStreetMap's key (`tourism`) or key and value
+                 *     (`natural=peak`).
+                 */
+                category?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocatedView"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
                 };
             };
         };

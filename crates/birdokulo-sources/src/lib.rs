@@ -2,6 +2,7 @@
 //! The source modules of birdokulo (spec § 7.2): each reads one kind of source into the intermediate format. Official
 //! data and OpenStreetMap stay separate layers; every address names its source.
 
+pub mod geo;
 pub mod gml;
 pub mod hk;
 pub mod osm;

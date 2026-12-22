@@ -18,6 +18,8 @@ The full description in OpenAPI is [`api/openapi.json`](https://github.com/birdo
 | GET | `/api/v1/search?q=…&limit=5` | forward geocoding of free text: the best results first ([spec § 6](spec.md#6-api)) |
 | GET | `/api/v1/search/structured?street=…&housenumber=…&postcode=…&place=…` | the same with fields instead of free text; a street or a place is needed |
 | GET | `/api/v1/reverse?lat=…&lon=…&limit=5&radius=1000` | reverse geocoding: the addresses nearest to a point, the nearest first, each with `distance` in metres; `radius` 1 to 10,000 m ([spec § 5.7](spec.md#57-reverse-geocoding)) |
+| GET | `/api/v1/locate?lat=…&lon=…` | what lies at and around any point: postcode, municipality, county, state, protected areas, the nearest address, street and objects ([spec § 5.8](spec.md#58-what-lies-at-a-point); since 0.4) |
+| POST | `/api/v1/batch` | up to 10,000 texts and points in one call (since 0.4) |
 | GET | `/api/v1/health` | `{"status":"ok"}` once the data is loaded – for a proxy or service manager ([operation](operation.md)) |
 | GET | `/api/v1/data` | version, files, each source with the date of its data, attribution and addresses, and the addresses per state |
 | GET | `/api/v1/openapi.json` | this description |
@@ -53,6 +55,50 @@ The server logs no queries and connects nowhere. To serve others, put a reverse 
 
 Every result carries `attribution`: what the licences of its sources ask a client to show with it – for
 example `© OpenStreetMap contributors, ODbL 1.0`. Show it wherever the result is shown.
+
+## What lies at a point
+
+`/api/v1/reverse` answers "which address is near?", `/api/v1/locate` "where is this?" – for any point, building or not.
+It needs a server with a geo file ([building the data](build-data.md#the-geo-file)):
+
+```sh
+curl 'http://127.0.0.1:18095/api/v1/locate?lat=47.5456&lon=12.9725&include=areas'
+```
+
+```json
+{
+  "lat": 47.5456, "lon": 12.9725,
+  "label": "83471 Schönau am Königssee, Landkreis Berchtesgadener Land, Bayern",
+  "areas": {
+    "postcode": "83471", "district": null, "borough": null,
+    "municipality": "Schönau am Königssee", "municipality_key": "09172132",
+    "county": "Landkreis Berchtesgadener Land", "county_key": "09172",
+    "region": "Oberbayern", "state": "DE-BY", "state_name": "Bayern", "country": "DE", "country_name": "Deutschland",
+    "protected": [{"name": "Nationalpark Berchtesgaden", "kind": "national_park", "title": "Nationalpark"}]
+  },
+  "in_building": null, "address": null, "address_of_building": false, "road": null, "objects": [],
+  "attribution": ["© OpenStreetMap contributors, ODbL 1.0"]
+}
+```
+
+| Parameter | What |
+|---|---|
+| `include` | `areas`, `address`, `road`, `objects`, separated by commas; all by default. `areas` alone is the fastest |
+| `category` | only objects of these categories: `tourism`, `natural=peak`, several with commas |
+| `limit`, `radius` | of the objects: 0 to 50 (default 5), 1 to 10,000 m (default 1,000) |
+
+Many at once – an item that cannot be answered carries its `error`, the others are answered:
+
+```sh
+curl http://127.0.0.1:18095/api/v1/batch -H 'content-type: application/json' -d '{
+  "items": [{"q": "Bismarckstraße 27, 50672 Köln"}, {"lat": 47.5456, "lon": 12.9725}], "include": "areas" }'
+```
+
+Free text also takes **coordinates** (`52.5200, 13.4050`, `52°31'12"N 13°24'18"E`, `33U 391779 5820072`), and with a geo
+file **counties, states, postcodes and national parks** (quality `area`, with `bbox`), **crossings**
+(`Friedrichstraße / Unter den Linden, Berlin`) and **motorway kilometres** (`A9 km 120`) –
+[spec § 5.9](spec.md#59-queries-that-are-no-address). Every result then has its `county` and `county_key`, and a missing
+postcode is filled from the postcode areas (`postcode_from_area: true`).
 
 ## Shaped like Photon
 

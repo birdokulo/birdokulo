@@ -1,0 +1,59 @@
+{"group": "address", "q": "Marienplatz 8, 80331 München", "near": [48.1376, 11.5757, 150]}
+{"group": "address", "q": "Domkloster 4, 50667 Köln", "near": [50.9413, 6.9583, 200]}
+{"group": "address", "q": "Rathausmarkt 1, Hamburg", "near": [53.5503, 9.992, 150]}
+{"group": "address", "q": "Am Markt 21, 28195 Bremen", "near": [53.0759, 8.8074, 150]}
+{"group": "address", "q": "Markt 1, 04109 Leipzig", "near": [51.3405, 12.3753, 150]}
+{"group": "address", "q": "Schloßplatz 1, 70173 Stuttgart", "near": [48.7784, 9.18, 400]}
+{"group": "address", "q": "Römerberg 27 Frankfurt", "near": [50.1105, 8.682, 200]}
+{"group": "typo", "q": "Marinplatz 8, München", "near": [48.1376, 11.5757, 150]}
+{"group": "typo", "q": "Rostok", "near": [54.0887, 12.14, 6000]}
+{"group": "typo", "q": "Lankreis Harburg", "near": [53.3, 9.95, 25000]}
+{"group": "place", "q": "Kassel", "near": [51.3127, 9.4797, 5000]}
+{"group": "place", "q": "Hannover", "near": [52.3745, 9.7386, 6000]}
+{"group": "place", "q": "Essen", "near": [51.4556, 7.0116, 6000]}
+{"group": "place", "q": "Weimar", "near": [50.9795, 11.3235, 5000]}
+{"group": "place", "q": "Frankfurt am Main", "near": [50.1109, 8.6821, 6000]}
+{"group": "nature", "q": "Watzmann", "near": [47.5545, 12.922, 1500]}
+{"group": "nature", "q": "Zugspitze", "near": [47.4211, 10.9853, 1000]}
+{"group": "nature", "q": "Brocken", "near": [51.7991, 10.6156, 1200]}
+{"group": "nature", "q": "Feldberg Schwarzwald", "near": [47.8737, 8.0043, 3000]}
+{"group": "nature", "q": "Großer Arber", "near": [49.1125, 13.1361, 1500]}
+{"group": "nature", "q": "Kochelsee", "near": [47.65, 11.35, 3500]}
+{"group": "nature", "q": "Königssee", "near": [47.555, 12.9767, 5500]}
+{"group": "nature", "q": "Chiemsee", "near": [47.89, 12.46, 8000]}
+{"group": "nature", "q": "Steinhuder Meer", "near": [52.472, 9.328, 5000]}
+{"group": "nature", "q": "Rügen", "near": [54.42, 13.43, 25000]}
+{"group": "nature", "q": "Triberger Wasserfälle", "near": [48.128, 8.228, 1500]}
+{"group": "area", "q": "Müritz-Nationalpark", "near": [53.46, 12.85, 25000]}
+{"group": "area", "q": "Nationalpark Eifel", "near": [50.57, 6.42, 15000]}
+{"group": "area", "q": "Landkreis Berchtesgadener Land", "near": [47.7, 12.93, 25000]}
+{"group": "area", "q": "Landkreis Kassel", "near": [51.4, 9.4, 30000]}
+{"group": "area", "q": "Landkreis München", "near": [48.06, 11.65, 25000]}
+{"group": "area", "q": "Region Hannover", "near": [52.4, 9.75, 30000]}
+{"group": "area", "q": "Bayern", "near": [48.95, 11.4, 90000]}
+{"group": "area", "q": "Nordrhein-Westfalen", "near": [51.48, 7.55, 90000]}
+{"group": "area", "q": "Oberbayern", "near": [47.95, 11.75, 60000]}
+{"group": "postcode", "q": "83471", "near": [47.59, 12.98, 12000]}
+{"group": "postcode", "q": "25980", "near": [54.9, 8.35, 20000]}
+{"group": "postcode", "q": "80331", "near": [48.135, 11.57, 1500]}
+{"group": "postcode", "q": "99423", "near": [50.98, 11.325, 4000]}
+{"group": "coordinate", "q": "32U 691608 5334760", "near": [48.1374, 11.5755, 60], "own": true}
+{"group": "coordinate", "q": "N 47.5545 E 12.9220", "near": [47.5545, 12.922, 5], "own": true}
+{"group": "kilometre", "q": "A9 km 120", "has": ["A 9, km 120"], "own": true}
+{"group": "crossing", "q": "Königsallee / Graf-Adolf-Straße, Düsseldorf", "near": [51.2196, 6.7799, 250], "own": true}
+{"group": "areas", "at": [47.5456, 12.9725], "areas": {"postcode": "83471", "municipality": "Schönau am Königssee", "county": "Landkreis Berchtesgadener Land", "state": "DE-BY"}, "protected": "Nationalpark Berchtesgaden"}
+{"group": "areas", "at": [47.5545, 12.922], "areas": {"county": "Landkreis Berchtesgadener Land", "state": "DE-BY", "postcode": "83486"}, "protected": "Nationalpark Berchtesgaden"}
+{"group": "areas", "at": [51.7991, 10.6156], "areas": {"postcode": "38879", "municipality": "Wernigerode", "county": "Landkreis Harz", "state": "DE-ST"}, "protected": "Nationalpark Harz"}
+{"group": "areas", "at": [54.68, 13.43], "areas": {"state": "DE-MV"}}
+{"group": "areas", "at": [48.1374, 11.5755], "areas": {"postcode": "80331", "municipality": "München", "county_key": "09162", "state": "DE-BY"}}
+{"group": "areas", "at": [53.5509, 9.993], "areas": {"postcode": "20095", "municipality": "Hamburg", "municipality_key": "02000000", "state": "DE-HH"}}
+{"group": "areas", "at": [53.0759, 8.8074], "areas": {"postcode": "28195", "municipality": "Bremen", "municipality_key": "04011000", "state": "DE-HB"}}
+{"group": "areas", "at": [53.54, 8.58], "areas": {"municipality": "Bremerhaven", "state": "DE-HB"}}
+{"group": "areas", "at": [50.9413, 6.9583], "areas": {"postcode": "50667", "municipality": "Köln", "county_key": "05315", "state": "DE-NW"}}
+{"group": "areas", "at": [54.18, 7.89], "areas": {"postcode": "27498", "municipality": "Helgoland", "state": "DE-SH"}}
+{"group": "areas", "at": [54.908, 8.31], "areas": {"postcode": "25980", "county": "Kreis Nordfriesland", "state": "DE-SH"}}
+{"group": "areas", "at": [51.053, 13.738], "areas": {"postcode": "01067", "municipality": "Dresden", "state": "DE-SN"}}
+{"group": "areas", "at": [47.8737, 8.0043], "areas": {"postcode": "79868", "municipality": "Feldberg (Schwarzwald)", "state": "DE-BW"}}
+{"group": "areas", "at": [54.0, 7.0], "areas": {"municipality": null, "postcode": null}}
+{"group": "areas", "at": [48.5734, 7.7521], "areas": {"municipality": null, "state": null}, "own": true}
+{"group": "areas", "at": [47.6, 9.45], "areas": {"municipality": null, "postcode": null}}

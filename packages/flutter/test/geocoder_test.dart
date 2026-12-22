@@ -27,6 +27,17 @@ const _block =
     '{"label":"Musterstraße 7-9, 12345 Musterstadt","street":"Musterstraße","housenumbers":["7","9"],"missing":[],'
     '"range":{"from":"7","to":"9","step":2},"place":"Musterstadt","lat":52.1,"lon":13.1,"quality":"block",'
     '"score":1.0,"sources":["be"],"attribution":[]}';
+const _located =
+    '{"lat":52.5,"lon":13.2,"label":"12346, Landkreis Musterland, Brandenburg","areas":{"postcode":"12346",'
+    '"district":null,"borough":null,"municipality":null,"municipality_key":null,"county":"Landkreis Musterland",'
+    '"county_key":"12099","region":null,"state":"DE-BB","state_name":"Brandenburg","country":"DE",'
+    '"country_name":"Deutschland","protected":[{"name":"Nationalpark Musterwald","kind":"national_park",'
+    '"title":"Nationalpark"}]},"in_building":false,"address":null,"address_of_building":false,"road":{"name":null,'
+    '"number":"A 9","class":"motorway","distance":12.5,"lat":52.5,"lon":13.2,"kilometre":104.5},'
+    '"objects":[$_named],"attribution":["© OpenStreetMap contributors, ODbL 1.0"]}';
+const _area =
+    '{"label":"Landkreis Musterland, Brandenburg","lat":52.2,"lon":13.3,"quality":"area","county":"Landkreis Musterland",'
+    '"county_key":"12099","postcode_from_area":false,"bbox":[12.8,51.8,13.8,52.7],"properties":{"fibres":144}}';
 const _data =
     '{"version":"0.2.0","files":[{"name":"de.birdokulo","layout":2,"streets":2,"addresses":3}],'
     '"streets":2,"addresses":3,"sources":[{"id":"be","date":"2026-12-01","attribution":"Geoportal Berlin",'
@@ -53,6 +64,32 @@ void main() {
         response.write('{"status":"ok"}');
       } else if (request.uri.path == '/api/v1/reverse') {
         response.add(utf8.encode(_reverse));
+      } else if (request.uri.path == '/api/v1/locate') {
+        response.add(utf8.encode(_located));
+      } else if (request.uri.path == '/api/v1/batch') {
+        final asked = jsonDecode(
+          await utf8.decodeStream(request),
+        ) as Map<String, dynamic>;
+        response.add(
+          utf8.encode(
+            jsonEncode({
+              'results': [
+                for (final i in asked['items'] as List<dynamic>)
+                  (i as Map<String, dynamic>).containsKey('q')
+                      ? {
+                          'hits': jsonDecode(_hit),
+                          'located': null,
+                          'error': null,
+                        }
+                      : {
+                          'hits': null,
+                          'located': jsonDecode(_located),
+                          'error': null,
+                        },
+              ],
+            }),
+          ),
+        );
       } else if (request.uri.path == '/api/v1/data') {
         response.add(utf8.encode(_data));
       } else {
@@ -68,10 +105,52 @@ void main() {
     await server.close(force: true);
   });
 
+  test('locates a point, and many at once', () async {
+    final l = await geocoder.locate(
+      52.5,
+      13.2,
+      include: {LocatePart.areas, LocatePart.road},
+      categories: ['tourism'],
+    );
+    expect(requests.single.queryParameters, {
+      'lat': '52.5',
+      'lon': '13.2',
+      'include': 'areas,road',
+      'category': 'tourism',
+    });
+    expect(
+      (l.areas!.postcode, l.areas!.municipality, l.areas!.countyKey),
+      ('12346', null, '12099'),
+    );
+    expect(l.areas!.protected.single.kind, 'national_park');
+    expect(
+      (l.road!.number, l.road!.kilometre, l.address, l.inBuilding),
+      ('A 9', 104.5, null, false),
+    );
+    expect(l.objects.single.name, 'Café am Markt');
+    final answers = await geocoder.batch([
+      BatchItem.text('Bismarckstraße 2'),
+      BatchItem.point(52.5, 13.2),
+    ]);
+    expect(answers.first.hits!.single.street, 'Bismarckstraße');
+    expect(answers.last.located!.label, contains('Musterland'));
+    final area = Hit.fromJson(jsonDecode(_area) as Map<String, dynamic>);
+    expect(
+      (area.quality, area.bbox!.north, area.properties!['fibres']),
+      (Quality.area, 52.7, 144),
+    );
+  });
+
   test('search returns the hits, typed', () async {
-    final hits = await geocoder.search('Bismarckstraße 2 Musterstadt', limit: 2);
+    final hits = await geocoder.search(
+      'Bismarckstraße 2 Musterstadt',
+      limit: 2,
+    );
     expect(requests.single.path, '/api/v1/search');
-    expect(requests.single.queryParameters, {'q': 'Bismarckstraße 2 Musterstadt', 'limit': '2'});
+    expect(requests.single.queryParameters, {
+      'q': 'Bismarckstraße 2 Musterstadt',
+      'limit': '2',
+    });
     final hit = hits.single;
     expect(hit.label, 'Bismarckstraße 2, 12345 Musterstadt');
     expect(hit.quality, Quality.exact);
@@ -80,11 +159,20 @@ void main() {
     expect(hit.housenumbers, ['2']);
     expect(hit.district, 'Nord');
     expect(hit.attribution, hasLength(2));
-    expect((hit.municipalityKey, hit.state, hit.country), ('11000000', 'DE-BE', 'DE'));
+    expect(
+      (hit.municipalityKey, hit.state, hit.country),
+      ('11000000', 'DE-BE', 'DE'),
+    );
   });
 
   test('options, fields, health and data', () async {
-    await geocoder.search('Bismarcks', complete: true, lat: 52.5, lon: 13.4, bbox: const Bbox(13, 52, 14, 53));
+    await geocoder.search(
+      'Bismarcks',
+      complete: true,
+      lat: 52.5,
+      lon: 13.4,
+      bbox: const Bbox(13, 52, 14, 53),
+    );
     expect(requests.last.queryParameters, {
       'q': 'Bismarcks',
       'complete': 'true',
@@ -92,9 +180,16 @@ void main() {
       'lon': '13.4',
       'bbox': '13.0,52.0,14.0,53.0',
     });
-    await geocoder.searchStructured(street: 'Bismarckstraße', housenumber: '2', place: '');
+    await geocoder.searchStructured(
+      street: 'Bismarckstraße',
+      housenumber: '2',
+      place: '',
+    );
     expect(requests.last.path, '/api/v1/search/structured');
-    expect(requests.last.queryParameters, {'street': 'Bismarckstraße', 'housenumber': '2'});
+    expect(requests.last.queryParameters, {
+      'street': 'Bismarckstraße',
+      'housenumber': '2',
+    });
     expect(await geocoder.health(), isTrue);
     final data = await geocoder.data();
     expect((data.version, data.sources.single.date), ('0.2.0', '2026-12-01'));
@@ -106,7 +201,12 @@ void main() {
   test('reverse gives the nearest addresses with their distance', () async {
     final hits = await geocoder.reverse(52.1, 13.1, limit: 1, radius: 500);
     expect(requests.single.path, '/api/v1/reverse');
-    expect(requests.single.queryParameters, {'lat': '52.1', 'lon': '13.1', 'limit': '1', 'radius': '500.0'});
+    expect(requests.single.queryParameters, {
+      'lat': '52.1',
+      'lon': '13.1',
+      'limit': '1',
+      'radius': '500.0',
+    });
     expect(hits.single.housenumbers, ['1']);
     expect(hits.single.distance, 13.0);
     expect(hits.single.range, isNull);
@@ -114,10 +214,16 @@ void main() {
 
   test('named places and blocks', () {
     final named = Hit.fromJson(jsonDecode(_named) as Map<String, dynamic>);
-    expect((named.quality, named.name, named.category), (Quality.named, 'Café am Markt', 'amenity=cafe'));
+    expect(
+      (named.quality, named.name, named.category),
+      (Quality.named, 'Café am Markt', 'amenity=cafe'),
+    );
     expect(named.distance, isNull);
     final block = Hit.fromJson(jsonDecode(_block) as Map<String, dynamic>);
-    expect((block.range?.from, block.range?.to, block.range?.step), ('7', '9', 2));
+    expect(
+      (block.range?.from, block.range?.to, block.range?.step),
+      ('7', '9', 2),
+    );
   });
 
   test('a refused request throws with the server message', () async {
@@ -126,7 +232,11 @@ void main() {
       throwsA(
         isA<GeocoderException>()
             .having((e) => e.status, 'status', 422)
-            .having((e) => e.message, 'message', 'the limit must be between 1 and 50'),
+            .having(
+              (e) => e.message,
+              'message',
+              'the limit must be between 1 and 50',
+            ),
       ),
     );
   });

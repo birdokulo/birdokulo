@@ -4,6 +4,7 @@
 
 pub mod attribution;
 pub mod frozen;
+pub mod geo;
 pub mod housenumber;
 pub mod index;
 pub mod intermediate;
@@ -16,10 +17,11 @@ pub mod reverse;
 pub(crate) mod typos;
 
 pub use frozen::{Frozen, FrozenError};
+pub use geo::{Geo, GeoError};
 pub use housenumber::{HouseNumber, HouseNumbers};
 pub use index::{
-    Bbox, Coverage, Geocoder, Hit, HouseRange, Index, Meta, Options, Quality, Query, Record, Reverse, StateCoverage,
-    Structured,
+    Bbox, Coverage, Geocoder, Hit, HouseRange, Index, Meta, Nearby, Options, Quality, Query, Record, Reverse,
+    StateCoverage, Structured,
 };
 pub use layers::{Layer, Layers};
 pub use names::FORMER_NAME;

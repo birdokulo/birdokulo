@@ -120,26 +120,6 @@ pub struct FeatureCollection {
     pub features: Vec<Value>,
 }
 
-/// The German names of the states, by their ISO 3166-2 code – as Photon names them without `lang`.
-pub(crate) const STATES: [(&str, &str); 16] = [
-    ("DE-BB", "Brandenburg"),
-    ("DE-BE", "Berlin"),
-    ("DE-BW", "Baden-Württemberg"),
-    ("DE-BY", "Bayern"),
-    ("DE-HB", "Bremen"),
-    ("DE-HE", "Hessen"),
-    ("DE-HH", "Hamburg"),
-    ("DE-MV", "Mecklenburg-Vorpommern"),
-    ("DE-NI", "Niedersachsen"),
-    ("DE-NW", "Nordrhein-Westfalen"),
-    ("DE-RP", "Rheinland-Pfalz"),
-    ("DE-SH", "Schleswig-Holstein"),
-    ("DE-SL", "Saarland"),
-    ("DE-SN", "Sachsen"),
-    ("DE-ST", "Sachsen-Anhalt"),
-    ("DE-TH", "Thüringen"),
-];
-
 /// Photon's properties of one answer: `type` says what it is (`house`, `street`, `city`, `district`), `osm_key` and
 /// `osm_value` are given for named places only – for an address or a street birdokulo does not know OpenStreetMap's
 /// tag. birdokulo's own fields follow under their names: `quality`, `score`, `sources`, `attribution`, `distance`.
@@ -160,6 +140,15 @@ fn feature(hit: Hit) -> Value {
         Quality::Street => ("street", Some(hit.street.clone())),
         Quality::Place if hit.district.is_some() => ("district", hit.district.clone()),
         Quality::Place => ("city", Some(hit.place.clone())),
+        Quality::Area => match hit.category.as_deref().and_then(|c| c.strip_prefix("area=")) {
+            Some("county" | "region") => ("county", hit.name.clone()),
+            Some(kind @ ("state" | "country" | "district")) => (kind, hit.name.clone()),
+            // What a point lies in, a municipality, a postcode: a place.
+            Some("municipality" | "postcode") | None => ("city", hit.name.clone().or(Some(hit.place.clone()))),
+            Some(_) => ("other", hit.name.clone()),
+        },
+        Quality::Point => ("other", None),
+        Quality::Crossing | Quality::Kilometre => ("street", hit.name.clone()),
         _ => ("house", None),
     };
     set("type", Some(kind.to_owned()));
@@ -175,11 +164,13 @@ fn feature(hit: Hit) -> Value {
     if !(hit.quality == Quality::Place && hit.district.is_some()) {
         set("district", hit.district.clone());
     }
-    let state = hit.state.as_deref().and_then(|code| STATES.iter().find(|(c, _)| *c == code)).map(|(_, n)| *n);
+    let state = hit.state.as_deref().and_then(birdokulo_service::state_name);
+    set("county", hit.county.clone());
     set("state", state.map(str::to_owned));
     set("country", hit.country.as_deref().filter(|c| *c == "DE").map(|_| "Deutschland".to_owned()));
     set("countrycode", hit.country.clone());
-    if let Some((key, value)) = hit.category.as_deref().and_then(|c| c.split_once('=')) {
+    let area = hit.quality == Quality::Area;
+    if let Some((key, value)) = hit.category.as_deref().filter(|_| !area).and_then(|c| c.split_once('=')) {
         set("osm_key", Some(key.to_owned()));
         set("osm_value", Some(value.to_owned()));
     }
@@ -189,6 +180,10 @@ fn feature(hit: Hit) -> Value {
     p.insert("attribution".into(), json!(hit.attribution));
     if let Some(distance) = hit.distance {
         p.insert("distance".into(), json!(distance));
+    }
+    // Photon's `extent`: west, north, east, south.
+    if let Some([west, south, east, north]) = hit.bbox {
+        p.insert("extent".into(), json!([west, north, east, south]));
     }
     json!({
         "type": "Feature",

@@ -14,7 +14,7 @@ use std::{
 };
 
 use birdokulo_core::{
-    Frozen, FrozenError, Geocoder, Index, Layer, Layers,
+    Frozen, FrozenError, Geo, GeoError, Geocoder, Index, Layer, Layers,
     frozen::{LAYOUT, ReadAt, is_magic},
     intermediate::{self, FormatError},
 };
@@ -34,6 +34,9 @@ pub enum StoreError {
     /// An index file that is damaged or of another version.
     #[error("{0}: {1}")]
     Index(PathBuf, FrozenError),
+    /// A geo file that is damaged or of another version.
+    #[error("{0}: {1}")]
+    Geo(PathBuf, GeoError),
 }
 
 /// What loading found.
@@ -130,6 +133,30 @@ fn open(path: &Path, memory: Memory) -> Result<Layer, StoreError> {
     }
 }
 
+/// Opens a geo file (spec § 7.4): areas in memory, streets and buildings read from the file when needed – like an index
+/// file, it must be replaced by renaming a new one over it.
+pub fn open_geo(path: &Path) -> Result<Geo, StoreError> {
+    let io = |e| StoreError::Io(path.to_owned(), e);
+    #[cfg(any(unix, windows))]
+    let (file, len) = {
+        let file = std::fs::File::open(path).map_err(io)?;
+        let len = file.metadata().map_err(io)?.len();
+        (Box::new(OpenFile(file)), len)
+    };
+    #[cfg(not(any(unix, windows)))]
+    let (file, len) = {
+        let bytes = std::fs::read(path).map_err(io)?;
+        let len = bytes.len() as u64;
+        (Box::new(bytes), len)
+    };
+    Geo::open(file, len).map_err(|e| StoreError::Geo(path.to_owned(), e))
+}
+
+/// Writes a geo file, beside the target and then renamed; returns its bytes.
+pub fn write_geo(builder: birdokulo_core::geo::Builder, path: &Path) -> Result<u64, StoreError> {
+    renamed(path, |file| builder.write(file))
+}
+
 /// Reads files in the intermediate format into an index; official sources and OpenStreetMap may come in any order.
 pub fn read(paths: &[impl AsRef<Path>]) -> Result<(Index, Loaded), StoreError> {
     let mut index = Index::new();
@@ -206,10 +233,17 @@ pub fn load_with(paths: &[impl AsRef<Path>], memory: Memory) -> Result<(Data, Lo
 
 /// Writes an index file; it is written beside the target and then renamed, so a reader never sees half a file.
 pub fn write(index: &Index, path: &Path) -> Result<u64, StoreError> {
+    renamed(path, |file| index.write_to(file))
+}
+
+fn renamed(
+    path: &Path,
+    write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<u64>,
+) -> Result<u64, StoreError> {
     let part = path.with_extension("part");
     let io = |e| StoreError::Io(part.clone(), e);
     let mut file = std::io::BufWriter::new(std::fs::File::create(&part).map_err(io)?);
-    let bytes = index.write_to(&mut file).map_err(io)?;
+    let bytes = write(&mut file).map_err(io)?;
     file.into_inner().map_err(|e| io(e.into_error()))?.sync_all().map_err(io)?;
     std::fs::rename(&part, path).map_err(|e| StoreError::Io(path.to_owned(), e))?;
     Ok(bytes)

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-pub use crate::reverse::Reverse;
+pub use crate::reverse::{Nearby, Reverse};
 use crate::{
     housenumber::{HouseNumber, HouseNumbers},
     names::{Locality, Named, NamedView},
@@ -69,6 +69,15 @@ pub enum Quality {
     Place,
     /// A named place – a shop, a sight, an office (spec § 5.6) –, found by its name; its coordinate is the object's.
     Name,
+    /// An area of the geo file (spec § 5.8): a county, a state, a postcode, a national park – found by its name, or
+    /// what a point with no address near it lies in.
+    Area,
+    /// A point the query gave as a coordinate (spec § 5.9).
+    Point,
+    /// The crossing of two streets (spec § 5.9).
+    Crossing,
+    /// A kilometre of a motorway (spec § 5.9); `kilometre` with a marker there, else estimated between two.
+    Kilometre,
 }
 
 /// A block of house numbers asked for, machine-readable (spec § 4): its ends and which numbers between them it needs.
@@ -131,6 +140,16 @@ pub struct Hit {
     /// The former name of the street that the query named, where it found today's street by it (spec § 5.3):
     /// "Trammplatz" for Platz der Menschenrechte in Hannover.
     pub former_name: Option<String>,
+    /// The county (*Landkreis*, *kreisfreie Stadt*) it lies in, from the geo file (spec § 5.8); none without one.
+    pub county: Option<String>,
+    /// The county's official key, in Germany 5 digits.
+    pub county_key: Option<String>,
+    /// Whether `postcode` is not the source's own but that of the postcode area the coordinate lies in (spec § 5.8).
+    pub postcode_from_area: bool,
+    /// The box of an area (quality [`Quality::Area`]): west, south, east, north in degrees.
+    pub bbox: Option<[f64; 4]>,
+    /// The properties of an object the operator loaded (spec § 7.5), as JSON.
+    pub properties: Option<String>,
     /// How many addresses the place has: for ranking, not part of the answer.
     #[serde(skip)]
     pub place_size: usize,
@@ -486,6 +505,8 @@ pub(crate) trait Store {
     fn names_by_key(&self, key: &str) -> Vec<usize>;
     /// The named places whose key lies within `max` typing errors of `wanted`, with their errors.
     fn names_within(&self, wanted: &str, max: usize) -> Vec<(usize, usize)>;
+    /// The named places in a cell of the grid (spec § 5.7).
+    fn names_in_cell(&self, cell: u64) -> Vec<usize>;
     /// The named places whose key starts with `prefix`, from the first `keys` such keys.
     fn names_with_prefix(&self, prefix: &str, keys: usize) -> Vec<usize>;
 }
@@ -537,6 +558,8 @@ pub trait Geocoder {
     fn coverage(&self) -> Coverage;
     /// The addresses nearest to a point, the nearest first (spec § 5.7).
     fn reverse(&self, lat: f64, lon: f64, options: &Reverse) -> Vec<Hit>;
+    /// The named places nearest to a point, the nearest first (spec § 5.7).
+    fn nearby(&self, lat: f64, lon: f64, options: &Nearby) -> Vec<Hit>;
     /// How many named places it holds (spec § 5.6).
     fn names(&self) -> usize;
 }
@@ -559,6 +582,8 @@ pub struct Index {
     /// Named places (spec § 5.6), their keys, and what they share: categories and localities.
     pub(crate) names: Vec<Named>,
     pub(crate) by_name: HashMap<String, Vec<usize>>,
+    /// Cells of the grid → the named places in them (spec § 5.7).
+    name_cells: HashMap<u64, Vec<u32>>,
     pub(crate) categories: Vec<String>,
     category_ids: HashMap<String, u32>,
     pub(crate) localities: Vec<Locality>,
@@ -588,6 +613,12 @@ impl Index {
     pub fn add(&mut self, record: &Record) -> bool {
         let named = !record.name.trim().is_empty() && self.add_name(record);
         self.add_address(record) || named
+    }
+
+    /// Adds an operator's own object (spec § 7.5): a named place whose address, if it has one, is shown with it but is
+    /// none of the index.
+    pub fn add_object(&mut self, record: &Record) -> bool {
+        self.add_name(record)
     }
 
     /// Adds a named place (spec § 5.6).
@@ -631,6 +662,7 @@ impl Index {
         };
         let source = self.tables.source(&record.source);
         let postcode = self.tables.postcode(&record.postcode);
+        self.name_cells.entry(crate::reverse::cell(record.lat, record.lon)).or_default().push(id as u32);
         self.names.push(Named {
             name: record.name.split_whitespace().collect::<Vec<_>>().join(" "),
             category,
@@ -801,6 +833,10 @@ impl Geocoder for Index {
         crate::reverse::reverse(self, lat, lon, options)
     }
 
+    fn nearby(&self, lat: f64, lon: f64, options: &Nearby) -> Vec<Hit> {
+        crate::reverse::nearby(self, lat, lon, options)
+    }
+
     fn names(&self) -> usize {
         self.names.len()
     }
@@ -819,6 +855,10 @@ impl Geocoder for Index {
 }
 
 impl Store for Index {
+    fn names_in_cell(&self, cell: u64) -> Vec<usize> {
+        self.name_cells.get(&cell).into_iter().flatten().map(|id| *id as usize).collect()
+    }
+
     fn streets_by_key(&self, key: &str) -> Vec<usize> {
         self.by_key.get(key).cloned().unwrap_or_default()
     }
@@ -1310,7 +1350,7 @@ fn resolve(store: &impl Store, reading: &Reading, unfinished: &Unfinished) -> Ve
             Quality::PartialBlock => 0.9,
             Quality::Interpolated => 0.8,
             Quality::Street if reading.numbers.is_none() => 0.75,
-            Quality::Street | Quality::Place | Quality::Name => 0.6,
+            _ => 0.6,
         };
         let natural = if reading.natural { 0.0 } else { 0.05 };
         let errors = (errors + place_errors) as f64 * 0.05;
@@ -1348,9 +1388,13 @@ fn former(store: &impl Store, wanted: &str, among: Option<&[usize]>) -> Vec<(usi
             if among.is_some_and(|ids| ids.binary_search(&street).is_err()) || out.iter().any(|(s, _)| *s == street) {
                 continue;
             }
-            let view = store.street(street);
-            let (lon, lat) = view.centre();
-            if !same_area(view.area, named.area) || metres((lat, lon), point) > FORMER_NEAR {
+            // The municipality first, without the houses: "Bahnhofstraße" is the former name of 135 streets, whose
+            // names of today thousands of streets elsewhere bear.
+            if !same_area(store.street_head(street).area, named.area) {
+                continue;
+            }
+            let (lon, lat) = store.street(street).centre();
+            if metres((lat, lon), point) > FORMER_NEAR {
                 continue;
             }
             out.push((street, named.name.to_owned()));
@@ -1569,6 +1613,7 @@ fn places(store: &impl Store, query: &str, unfinished: bool) -> Vec<Hit> {
                     completed,
                     place_typed: errors,
                 },
+                ..Hit::default()
             };
             hit.locate(&area);
             hit.state = region::state(&main).map(str::to_owned);
@@ -1614,6 +1659,7 @@ pub(crate) fn answer(street: &StreetView, numbers: Option<&HouseNumbers>, store:
         place_size: 0,
         prominence: 0,
         matched: Matched::default(),
+        ..Hit::default()
     };
     hit.locate(street.area);
     let found: Vec<&(HouseNumber, House)> = match numbers {

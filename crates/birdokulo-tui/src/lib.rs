@@ -138,27 +138,18 @@ impl<'a> App<'a> {
     }
 
     fn search(&mut self) {
-        if let Some((lat, lon)) = point(&self.query) {
-            match self.workspace.reverse(lat, lon, LIMIT, None) {
-                Ok(hits) => {
-                    self.message = format!("{} addresses within 1 km of {lat:.5}, {lon:.5}", hits.len());
-                    self.hits = hits;
-                }
-                Err(error) => {
-                    self.message = error.to_string();
-                    self.hits.clear();
-                }
-            }
-            self.selected = (!self.hits.is_empty()).then_some(0);
-            self.follow();
-            return;
-        }
         match self.workspace.find(
             birdokulo_service::Query::Text(&self.query),
             birdokulo_service::Options { complete: true, ..birdokulo_service::Options::limit(LIMIT) },
         ) {
             Ok(hits) => {
-                self.message = format!("{} results", hits.len());
+                self.message = match hits.first() {
+                    // A point (spec § 5.9): itself, then the addresses nearest to it.
+                    Some(h) if h.quality == birdokulo_core::Quality::Point => {
+                        format!("{} addresses within 1 km of {:.5}, {:.5}", hits.len() - 1, h.lat, h.lon)
+                    }
+                    _ => format!("{} results", hits.len()),
+                };
                 self.hits = hits;
             }
             Err(error) => {
@@ -309,18 +300,6 @@ impl<'a> App<'a> {
     }
 }
 
-/// A point typed as latitude and longitude – `52.5208, 13.4094` or `52.5208 13.4094` –, if the query is one.
-fn point(query: &str) -> Option<(f64, f64)> {
-    let parts: Vec<&str> = query.split([',', ' ', ';']).filter(|p| !p.is_empty()).collect();
-    let [lat, lon] = parts[..] else { return None };
-    // A number with a decimal point each: "10115 Berlin" or "7 9" are no point.
-    if !(lat.contains('.') && lon.contains('.')) {
-        return None;
-    }
-    let (lat, lon) = (lat.parse::<f64>().ok()?, lon.parse::<f64>().ok()?);
-    ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then_some((lat, lon))
-}
-
 /// One result in one line; a result of a reverse search with its distance.
 fn row(hit: &Hit) -> String {
     let quality = quality_name(hit);
@@ -339,6 +318,10 @@ fn quality_name(hit: &Hit) -> &'static str {
         birdokulo_core::Quality::Street => "street",
         birdokulo_core::Quality::Place => "place",
         birdokulo_core::Quality::Name => "name",
+        birdokulo_core::Quality::Area => "area",
+        birdokulo_core::Quality::Point => "point",
+        birdokulo_core::Quality::Crossing => "crossing",
+        birdokulo_core::Quality::Kilometre => "kilometre",
     }
 }
 
@@ -666,10 +649,7 @@ mod tests {
             app.key(KeyCode::Char(c).into());
         }
         assert_eq!(app.hits[0].distance, Some(0.0), "{}", app.message);
-        assert_eq!(point("10115 Berlin"), None);
-        assert_eq!(point("7 9"), None);
-        assert_eq!(point("95.0, 13.0"), None);
-        assert_eq!(point("52.5;13.4"), Some((52.5, 13.4)));
+        assert_eq!(app.hits[1].distance, Some(0.0), "{:?}", app.hits[1]);
         app.key(KeyCode::Esc.into());
         assert!(app.quit);
     }

@@ -144,6 +144,11 @@ Every result carries one of:
 | `interpolated` | the number does not exist, but neighbours on the same side do; coordinate between them |
 | `street` | only the street was found; coordinate = mean of its addresses |
 | `place` | the query is only a place or district (perhaps with a postcode); coordinate = mean of its addresses |
+| `name` | a named place (§ 5.6) |
+| `area` | an area found by its name, with its box (§ 5.9); reverse, with no address near: what the point lies in (§ 5.8). 0.4 |
+| `point` | the query is a coordinate: that point (§ 5.9). 0.4 |
+| `crossing` | the crossing of two streets (§ 5.9). 0.4 |
+| `kilometre` | a kilometre of a motorway (§ 5.9). 0.4 |
 
 Results are ranked by quality – `street` and `place` as one step, ordered by score among each other: an exact place
 name scores 0.85, above a street without a house number (0.75), so "Potsdam" is the city before a street called
@@ -237,7 +242,12 @@ says what they are – `tourism`, `historic`, `amenity`, `shop`, `leisure`, `off
 but a few rarely looked for by name: benches, waste baskets, vending machines, parking spaces, post boxes …), and
 `man_made` (towers, lighthouses, mills, water towers, observatories), `railway` (stations, halts), `aeroway`
 (aerodromes, terminals) and, since 0.2.3, `landuse=recreation_ground` (a large open space for the public not tagged as
-a park – the Tempelhofer Feld is one) with the values named. The set is `CATEGORIES` in `birdokulo-sources/src/osm.rs`. Where an
+a park – the Tempelhofer Feld is one) with the values named. Since 0.4 also **nature**:
+`natural` (peaks, saddles, ridges, waters, bays, caves, springs, beaches, woods … – not trees), `waterway=waterfall`,
+`place` for islands and named spots (*Fluren*), and `landuse=forest` – read by a build of 0.4, a file built before has none.
+One outside every municipality (*gemeindefreies Gebiet*) names its county as its place. A piece of nature that
+OpenStreetMap links to neither Wikidata nor Wikipedia scores 0.1 less, below a street of its name: fields, woods and
+ponds are often called like streets. The set is `CATEGORIES` in `birdokulo-sources/src/osm.rs`. Where an
 object has several, the first in that order names its **category** (`tourism=attraction` before `man_made=tower`).
 Its place is `addr:city`, else the municipality it lies in, as for addresses (§ 7.1); its address, where it has one,
 is kept with it – and the address is an address too. Since 0.2.2 also **relations**: `type=multipolygon` (a site, a
@@ -322,6 +332,9 @@ Hauptbahnhof"; `Hauptbahnhof Frankfurt`, `Hauptbahnhof München`, `Hauptbahnhof 
 `Tempelhofer Feld` the open space; `Fernsehturm`, `Fernsehturm, Berlin`, `Brandenburger Tor`, `Kölner Dom`, `Zeche
 Zollverein`, `Schloss Neuschwanstein`, `Fernsehturm Stuttgart` as before. Search as you type with them: see § 9.
 
+**0.4, with nature** (measured 2026-12-22, extract of 2026-12-09): 1,974,091 named places; index file 1,190.9 MB with
+the same 22,303,441 addresses.
+
 ### 5.7 Reverse geocoding
 
 `GET /api/v1/reverse?lat=…&lon=…` (0.2.1) gives the addresses nearest to a point – house level, the nearest first, at
@@ -339,6 +352,63 @@ into the index file as one more key map (cell → list of streets) and read in p
 1,000 points within about 200 m of random addresses, through HTTP one after another: median 0.87 ms, 95 % under
 2.96 ms, the slowest 10.4 ms, none without an answer (`scripts/measure.py reverse`).
 
+With a geo file (§ 7.4) a reverse search with no address within the radius answers with one result of quality `area`
+at the point asked for, `distance` 0 – what the point lies in – instead of nothing (0.4); without one, or outside all
+areas, the answer stays empty.
+
+### 5.8 What lies at a point
+
+Not every point one asks about is a building: a manhole, a summit, a stretch of forest. `GET /api/v1/locate?lat=…&lon=…`
+(0.4) says of any point:
+
+- **`areas`** – postcode, locality, borough, municipality and county with their official keys, administrative region,
+  state, country, and the protected areas (national parks, nature reserves …) it lies in, computed from their boundaries,
+  not taken from the nearest address. A field is `null` where the point lies in no such area: the coastal sea belongs to
+  a state but to no municipality; Lake Constance to none (its borders are not agreed). A *kreisfreie Stadt* is its own
+  county, Berlin and Hamburg are municipality, county and state in one. Without a geo file `areas` is `null`.
+- **`address`** – the nearest address, up to 10 km away, with its distance. With a geo file that holds buildings, the
+  address of the building the point lies in comes first, though a neighbour's coordinate may be closer
+  (`address_of_building`); `in_building` says whether the point lies in one at all. A building without an address of its
+  own gives the nearest one, and `address_of_building` false.
+- **`road`** – the nearest street, road or named path up to 2 km away: name, number, OpenStreetMap's class, the distance
+  to its line, the nearest point on it, and on a motorway the kilometre, estimated between its markers.
+- **`objects`** – the nearest named places (§ 5.6) and the operator's own objects (§ 7.5), by `category`, `limit` and
+  `radius`.
+
+`include` chooses the parts; `include=areas` alone is the quick question. Measured 2026-12-22 on Germany (1,500 random
+points in its boxes, through HTTP one after another, Apple M1 Max): areas median 0.11 ms, 95 % under 0.41 ms; everything
+median 1.2 ms, 95 % under 3.3 ms (with a warm page cache 0.3 and 0.8 ms). The first question for objects after a start
+takes about 0.45 s once: the grid of the named places is made then, from the index file as it is (layout 3 unchanged).
+Of the 1,500 points 1,415 have a postcode, a municipality, a county, a state and a country; the other 85 lie in the
+sea. Reverse search on the same points without a geo file: 355 without any answer, 288 answers without a postcode.
+
+### 5.9 Queries that are no address
+
+Looked for in this order (0.4):
+
+1. **A coordinate** – decimal degrees (`52.5200, 13.4050`, `52,5200 13,4050`, `N 52.52 E 13.405`), degrees, minutes and
+   seconds (`52°31'12"N 13°24'18"E`), UTM of the northern hemisphere (`33U 391779 5820072`, ETRS89/WGS 84). Two plain
+   numbers need a decimal separator each: "10115 12" is none. The first answer is the point (`point`), then the
+   addresses nearest to it, with their distance.
+2. **A kilometre of a motorway** – `A9 km 120`, `BAB 9 Kilometer 120,5`, `km 120 A9`: `kilometre`, from OpenStreetMap's
+   markers (`highway=milestone`) at most 40 m from a motorway; between two markers interpolated, `sources` then starts
+   with `interpolated`. Where the markers have gaps there is no answer: 14,337 markers in Germany on 2026-12-09.
+3. **A crossing** – `Friedrichstraße / Unter den Linden, Berlin`, `Hauptstraße Ecke Nebenweg`, `Kreuzung A und B`:
+   `crossing`, where two streets share a node in OpenStreetMap; nodes close to each other are one crossing.
+   "Musterstraße 72/74" stays a list of house numbers. Dual carriageways whose lines do not meet: no answer.
+4. The search of §§ 5.1–5.6, and beside it
+5. **areas by name** – counties, states, regions, postcodes (`83471`), national parks and other protected areas: quality
+   `area`, category `area=<kind>`, with `bbox`. The whole name scores 0.90 (above a place, 0.85), a name without its
+   kind ("Kassel" for Landkreis Kassel, "Müritz") 0.835, just below the place of that name; a protected area under
+   10 km² or a locality 0.74, just below a street of that name; with typing errors 0.11 less
+   for each, looked for only where nothing better is found. Municipalities and localities only where the index has no
+   address of them.
+
+Every answer gets its **county** (`county`, `county_key`) from the geo file: of its municipality key, else of its
+coordinate. A house or named place without a postcode – some states publish none – gets that of the postcode area its
+coordinate lies in, with `postcode_from_area` true. This happens as it is asked, not when the index is built: the index
+stays what its sources say, and needs no new build.
+
 ## 6. API
 
 Under `/api/v1`, JSON, described in OpenAPI generated from the code (`api/openapi.json`).
@@ -354,6 +424,12 @@ Under `/api/v1`, JSON, described in OpenAPI generated from the code (`api/openap
   addresses, and the addresses per state (how many official) – what the server covers. The first call after a start
   reads every address (0.8 s for Germany); later calls answer at once. **0.2.**
 - `GET /api/v1/reverse?lat=…&lon=…&limit=5&radius=1000` – reverse geocoding (§ 5.7). **0.2.1.**
+- `GET /api/v1/locate?lat=…&lon=…&include=…&category=…&limit=5&radius=1000` – what lies at and around a point (§ 5.8).
+  **0.4.**
+- `POST /api/v1/batch` – many questions in one call, texts and points mixed: `{"items": [{"q": "…"}, {"lat": …, "lon": …}],
+  "limit": 1, "include": "areas,address"}`, at most 10,000 items and 4 MB; the answers in the order asked, an item that
+  cannot be answered with its `error`. Worked on by half the processors, four at most, one batch at a time, so that
+  single queries keep being answered. **0.4.**
 - Endpoints shaped like Photon's: `GET /api` and `GET /reverse`, GeoJSON with Photon's property names – what they
   take and what differs: [API](api.md#shaped-like-photon). **0.2.1**; Photon's defaults and errors since 0.2.2.
 - Endpoints shaped like Nominatim's: `GET /nominatim/search` and `GET /nominatim/reverse` in `json`, `jsonv2` and
@@ -489,11 +565,50 @@ layers with their source on every address** and links them only by reference, so
 database rather than one derived database (OPEN: legal review). Every answer and the documentation name the sources as
 their licences require.
 
+### 7.4 The geo file
+
+What a point lies in is no address and changes on its own: it has a file of its own beside the index (0.4), so that the
+index keeps its layout ([stability](stability.md)). `birdokulo geo --osm <extract> --out de.birdogeo [--buildings]
+[--date YYYY-MM-DD]` writes it from OpenStreetMap; `--geo` gives it to `serve`, `search`, `reverse`, `locate`, `batch`
+and `tui`. All of it is optional: without a geo file everything else answers as before.
+
+It holds **areas** – boundaries of admin levels 2, 4, 5, 6, 8 and 9 to 11, postcode areas, and protected areas
+(`boundary=national_park`, `boundary=protected_area`, `leisure=nature_reserve`) –, named or numbered **streets** as
+lines, their **crossings**, the **kilometre markers** of motorways, and with `--buildings` the **outlines of
+buildings**. Boundaries are simplified to 5 m, streets to 2 m, buildings to 0.3 m; a line two areas share is stored
+once, so that neighbours neither overlap nor leave a gap. A point closer to a boundary than that may get the
+neighbour's areas. An area whose boundary is not closed in the extract is left out and counted: cut an extract larger
+than the region wanted.
+
+The file: magic `BIRDG`, layout 1, a table of 13 sections, each checked when opened; a damaged file is refused. Areas,
+names and markers are held in memory; streets, crossings and buildings are read when a question needs them. Germany
+(extract of 2026-12-09, Apple M1 Max):
+
+| | areas and streets | with `--buildings` |
+|---|---|---|
+| file | 222 MB | 1,034 MB |
+| build | 113 s, 2.8 GB | 275 s (another build running beside it), 10.8 GB |
+| server memory beside the index | +0.12 GB | +0.12 GB |
+
+55,023 areas, 4.5 million street lines, 2.4 million crossings, 39.1 million buildings.
+
+### 7.5 Objects of one's own
+
+`--objects <file.geojson>` (0.4), once per file, adds what only the operator knows – manholes, cabinets, sites – without
+building anything: a GeoJSON `FeatureCollection` in WGS 84. A feature's name is its property `name`, else `title`, `ref`
+or `id`; its category the property `category` (default `object`); its municipality `place` or, with a geo file, the one
+it lies in. A line lies at its middle point, an area at the middle of its box. Objects are found by name like named
+places (§ 5.6) and among the `objects` of a point (§ 5.8), with `own` in `sources`, all their `properties` as in the
+file, and the collection's `attribution` where it has one. A feature without a name or geometry refuses the file, with
+its number. They are held in memory and read again on a reload; they are never written into an index. The server shows
+them to everyone who may ask it.
+
 ## 8. Quality and test corpus
 
 - `tests/corpus/bb-be.txt`: queries for Berlin and Brandenburg – public buildings and landmarks, typical German
   spellings, reversed order, blocks, abbreviations, typing errors, districts instead of places, and streets that do
   not exist in a place. Expected answers per case: OPEN (so far reviewed by hand).
+- `tests/quality/`: questions with answers known beforehand, asked by `scripts/quality.py` and in CI ([quality](quality.md); 0.4).
 - `scripts/compare.py` runs a corpus against birdokulo and – once a second, as their usage policies ask – against Photon
   and Nominatim, and reports the distance between the top answers. Their answers are OpenStreetMap data and are kept
   out of the repository.

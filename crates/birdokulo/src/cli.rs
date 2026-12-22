@@ -2,11 +2,12 @@
 //! The command line of birdokulo – `birdokulo` and its alias `birdo` run it: search, reverse geocoding, the terminal
 //! interface, the API with the web app, and the API's description.
 
-use std::path::PathBuf;
+use std::{io::Write, path::PathBuf};
 
 use clap::{Args, Parser, Subcommand};
 
-use birdokulo_service::Workspace;
+use birdokulo_http::{BatchAsked, BatchItem, HitView, LocatedView};
+use birdokulo_service::{Files, LocateOptions, Workspace};
 
 /// Free, self-hosted geocoding – official address data and OpenStreetMap, in Rust.
 #[derive(Debug, Parser)]
@@ -23,6 +24,14 @@ struct Data {
     /// § 7.2), once per file; they are searched together.
     #[arg(long = "data", required = true)]
     files: Vec<PathBuf>,
+    /// A geo file (`birdokulo geo`, docs/spec.md § 7.4): what any point lies in – postcode, municipality, county, state,
+    /// protected areas –, streets, crossings and motorway kilometres.
+    #[arg(long)]
+    geo: Option<PathBuf>,
+    /// Objects of your own as GeoJSON – manholes, cabinets, sites –, found by name and near a point beside the others
+    /// (docs/spec.md § 7.5); once per file.
+    #[arg(long)]
+    objects: Vec<PathBuf>,
     /// How index files are held: `disk` keeps all but the houses in memory and reads those from the file when a
     /// search needs them (the operating system caches them); `full` reads each file into memory whole
     /// (docs/operation.md, "Memory").
@@ -44,12 +53,28 @@ impl Data {
             MemoryArg::Disk => birdokulo_service::Memory::Disk,
             MemoryArg::Full => birdokulo_service::Memory::Full,
         };
-        let workspace = Workspace::load_with(&self.files, memory)?;
+        let workspace = Workspace::load_files(
+            Files { data: self.files.clone(), geo: self.geo.clone(), objects: self.objects.clone() },
+            memory,
+        )?;
         let (streets, addresses, skipped) = workspace.size();
         eprintln!(
             "birdokulo: {addresses} addresses in {streets} streets ({skipped} skipped) in {:.1?}",
             started.elapsed()
         );
+        let info = workspace.data();
+        if let Some((name, _, size)) = info.geo {
+            eprintln!(
+                "birdokulo: {name} – {} areas, {} crossings, {} kilometre markers{}",
+                size.areas,
+                size.crossings,
+                size.markers,
+                if size.buildings { ", with buildings" } else { "" }
+            );
+        }
+        for (name, objects) in info.objects {
+            eprintln!("birdokulo: {name} – {objects} objects of your own");
+        }
         Ok(workspace)
     }
 }
@@ -82,6 +107,23 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Writes a geo file from OpenStreetMap (docs/spec.md § 7.4): boundaries, postcode areas, protected areas, streets;
+    /// serve it with --geo beside the index.
+    Geo {
+        /// An OpenStreetMap extract (.osm.pbf); once per file.
+        #[arg(long, required = true)]
+        osm: Vec<PathBuf>,
+        /// Where to write the geo file.
+        #[arg(long)]
+        out: PathBuf,
+        /// The outlines of buildings too, so that a point in a building gets that building's address – for Germany a
+        /// much larger file and more memory while building (docs/build-data.md).
+        #[arg(long)]
+        buildings: bool,
+        /// The date of the data, `YYYY-MM-DD`, shown at /api/v1/data.
+        #[arg(long)]
+        date: Option<String>,
+    },
     /// Searches an address and prints the results as JSON.
     Search {
         /// The address as typed, e.g. "Musterstraße 7-9 Berlin".
@@ -109,6 +151,42 @@ enum Command {
         /// Only addresses at most this many metres away (default 1000, at most 10000).
         #[arg(long)]
         radius: Option<f64>,
+        #[command(flatten)]
+        data: Data,
+    },
+    /// What lies at and around a point, as JSON: postcode, municipality, county, state, the nearest address, street and
+    /// objects (docs/spec.md § 5.8).
+    Locate {
+        /// Latitude, WGS 84.
+        #[arg(allow_negative_numbers = true)]
+        lat: f64,
+        /// Longitude, WGS 84.
+        #[arg(allow_negative_numbers = true)]
+        lon: f64,
+        /// What to answer, separated by commas: areas, address, road, objects (default: all).
+        #[arg(long, default_value = "")]
+        include: String,
+        /// How many objects at most.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Only objects at most this many metres away (default 1000, at most 10000).
+        #[arg(long)]
+        radius: Option<f64>,
+        /// Only objects of this category: a key (tourism) or key and value (natural=peak); once per category.
+        #[arg(long)]
+        category: Vec<String>,
+        #[command(flatten)]
+        data: Data,
+    },
+    /// Answers many questions: reads them from standard input, one per line – an address, or a coordinate as `lat, lon` –
+    /// and prints one JSON object per line, in the same order.
+    Batch {
+        /// Results per address.
+        #[arg(long, default_value_t = 1)]
+        limit: usize,
+        /// What to say of a point, as for locate.
+        #[arg(long, default_value = "areas,address")]
+        include: String,
         #[command(flatten)]
         data: Data,
     },
@@ -198,20 +276,86 @@ pub fn main() -> anyhow::Result<()> {
             }
             eprintln!("birdokulo: wrote {} in {:.1?}", out.display(), started.elapsed());
         }
+        Command::Geo { osm, out, buildings, date } => {
+            let started = std::time::Instant::now();
+            let (size, bytes, counts) = birdokulo_service::geo(&osm, &out, buildings, date.as_deref())?;
+            for (path, c) in osm.iter().zip(counts) {
+                eprintln!(
+                    "birdokulo: {} – {} areas ({} not closed in the extract, left out), {} roads, {} kilometre markers, \
+                     {} buildings",
+                    path.display(),
+                    c.areas,
+                    c.open,
+                    c.roads,
+                    c.markers,
+                    c.buildings
+                );
+            }
+            eprintln!(
+                "birdokulo: wrote {} – {} areas, {} street names, {:.1} MB, in {:.1?}",
+                out.display(),
+                size.areas,
+                size.streets,
+                bytes as f64 / 1e6,
+                started.elapsed()
+            );
+        }
         Command::Search { query, limit, complete, data } => {
             let workspace = data.load()?;
             let started = std::time::Instant::now();
             let options = birdokulo_service::Options { complete, ..birdokulo_service::Options::limit(limit) };
             let hits = workspace.find(birdokulo_service::Query::Text(&query), options)?;
             eprintln!("birdokulo: {} results in {:.1?}", hits.len(), started.elapsed());
-            println!("{}", serde_json::to_string_pretty(&hits)?);
+            println!("{}", serde_json::to_string_pretty(&hits.into_iter().map(HitView::from).collect::<Vec<_>>())?);
         }
         Command::Reverse { lat, lon, limit, radius, data } => {
             let workspace = data.load()?;
             let started = std::time::Instant::now();
             let hits = workspace.reverse(lat, lon, limit, radius)?;
             eprintln!("birdokulo: {} results in {:.1?}", hits.len(), started.elapsed());
-            println!("{}", serde_json::to_string_pretty(&hits)?);
+            println!("{}", serde_json::to_string_pretty(&hits.into_iter().map(HitView::from).collect::<Vec<_>>())?);
+        }
+        Command::Locate { lat, lon, include, limit, radius, category, data } => {
+            let mut options = LocateOptions::include(&include)?;
+            if options.objects > 0 {
+                options.objects = limit.unwrap_or(options.objects);
+            }
+            options.radius = radius.unwrap_or(options.radius);
+            options.categories = category;
+            let workspace = data.load()?;
+            let started = std::time::Instant::now();
+            let located = workspace.locate(lat, lon, &options)?;
+            eprintln!("birdokulo: located in {:.1?}", started.elapsed());
+            println!("{}", serde_json::to_string_pretty(&LocatedView::from(located))?);
+        }
+        Command::Batch { limit, include, data } => {
+            let workspace = data.load()?;
+            let started = std::time::Instant::now();
+            let mut lines = std::io::stdin().lines();
+            let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+            let mut count = 0;
+            loop {
+                let items = lines
+                    .by_ref()
+                    .take(1000)
+                    .map(|line| {
+                        line.map(|line| match birdokulo_service::coordinate(&line) {
+                            Some((lat, lon)) => BatchItem { q: None, lat: Some(lat), lon: Some(lon) },
+                            None => BatchItem { q: Some(line), ..BatchItem::default() },
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                if items.is_empty() {
+                    break;
+                }
+                count += items.len();
+                let asked = BatchAsked { items, limit: Some(limit), include: Some(include.clone()) };
+                for answer in birdokulo_http::answer_batch(&workspace, &asked)?.results {
+                    writeln!(out, "{}", serde_json::to_string(&answer)?)?;
+                }
+            }
+            out.flush()?;
+            eprintln!("birdokulo: {count} answered in {:.1?}", started.elapsed());
         }
         Command::Tui { data, map, theme, color, glyphs, look, pixels, cell_aspect } => {
             use birdokulo_tui::map::{ColourMode, Glyphs, Look, MapView, TileSource};

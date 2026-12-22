@@ -4,24 +4,17 @@
   import type { components } from "./lib/api-types";
 
   type Hit = components["schemas"]["HitView"];
+  type Located = components["schemas"]["LocatedView"];
 
   let query = $state("");
   let hits = $state<Hit[]>([]);
+  // The point asked for, where the query is one – the server reads coordinates in every usual form: what lies there.
+  let located = $state<Located | null>(null);
   let error = $state("");
   let note = $state("");
   let asked = 0;
   // What the sources of the shown results ask to be named.
-  let attribution = $derived([...new Set(hits.flatMap((hit) => hit.attribution))]);
-
-  // A point typed as latitude and longitude – "52.5208, 13.4094" –, if the query is one: then the addresses nearest
-  // to it are shown (reverse geocoding). Each number needs a decimal point, so "10115 Berlin" stays a search.
-  function point(text: string): [number, number] | null {
-    const parts = text.split(/[,;\s]+/).filter((p) => p !== "");
-    if (parts.length !== 2 || !parts.every((p) => /^-?\d+\.\d*$/.test(p))) return null;
-    const lat = Number(parts[0]);
-    const lon = Number(parts[1]);
-    return Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? [lat, lon] : null;
-  }
+  let attribution = $derived([...new Set([...(located?.attribution ?? []), ...hits.flatMap((hit) => hit.attribution)])]);
 
   // Search as you type; an answer to an older query is dropped.
   async function search() {
@@ -29,17 +22,26 @@
     note = "";
     if (!query.trim()) {
       hits = [];
+      located = null;
       error = "";
       return;
     }
-    const at = point(query);
-    const { data, error: problem } = at
-      ? await api.GET("/api/v1/reverse", { params: { query: { lat: at[0], lon: at[1], limit: 10 } } })
-      : await api.GET("/api/v1/search", { params: { query: { q: query, limit: 10, complete: true } } });
+    const { data, error: problem } = await api.GET("/api/v1/search", {
+      params: { query: { q: query, limit: 10, complete: true } },
+    });
     if (mine !== asked) return;
-    hits = data ?? [];
+    const [first] = data ?? [];
     error = problem?.error ?? "";
-    if (at && !error) note = hits.length ? "nearest addresses, within 1 km" : "no address within 1 km";
+    if (first?.quality !== "point") {
+      located = null;
+      hits = data ?? [];
+      return;
+    }
+    const at = await api.GET("/api/v1/locate", { params: { query: { lat: first.lat, lon: first.lon, limit: 8 } } });
+    if (mine !== asked) return;
+    located = at.data ?? null;
+    hits = (data ?? []).slice(1);
+    note = hits.length ? "nearest addresses, within 1 km" : "no address within 1 km";
   }
 
   // The addresses near a result, or near the device – the browser asks before it tells where it is.
@@ -73,6 +75,41 @@
     <button type="button" onclick={nearMe} title="The addresses nearest to this device">near me</button>
   </div>
   {#if error}<p class="error">{error}</p>{/if}
+  {#if located}
+    {@const areas = located.areas}
+    <section class="located">
+      <strong>{located.label || `${located.lat.toFixed(5)}, ${located.lon.toFixed(5)}`}</strong>
+      <dl>
+        {#if areas}
+          {#each [["postcode", areas.postcode], ["district", areas.district], ["municipality", areas.municipality], ["county", areas.county], ["state", areas.state_name], ["country", areas.country_name]] as [what, value] (what)}
+            {#if value}<dt>{what}</dt><dd>{value}</dd>{/if}
+          {/each}
+          {#if areas.protected.length}
+            <dt>protected</dt><dd>{areas.protected.map((p) => p.name).join(", ")}</dd>
+          {/if}
+        {/if}
+        {#if located.address_of_building && located.address}
+          <dt>building</dt><dd>{located.address.label}</dd>
+        {/if}
+        {#if located.road}
+          {@const road = located.road}
+          <dt>street</dt>
+          <dd>
+            {[road.name, road.number].filter(Boolean).join(", ") || road.class}{#if road.kilometre != null}, km {road.kilometre}{/if}
+            <span class="quality">{Math.round(road.distance)} m</span>
+          </dd>
+        {/if}
+        {#if located.objects.length}
+          <dt>nearby</dt>
+          <dd>
+            {#each located.objects as object, i (i)}
+              <div>{object.name} <span class="quality">{Math.round(object.distance ?? 0)} m</span></div>
+            {/each}
+          </dd>
+        {/if}
+      </dl>
+    </section>
+  {/if}
   {#if note}<p class="note">{note}</p>{/if}
   <ol>
     {#each hits as hit, i (i)}
@@ -84,7 +121,7 @@
           <span class="quality">{hit.quality.replace("_", " ")}</span>
         {/if}
         <small>
-          {hit.lat.toFixed(5)}, {hit.lon.toFixed(5)}{#if hit.state}&nbsp;· {hit.state}{/if} · {hit.sources.join(", ")}
+          {hit.lat.toFixed(5)}, {hit.lon.toFixed(5)}{#if hit.state}&nbsp;· {hit.state}{/if}{#if hit.county && hit.county !== hit.place}&nbsp;· {hit.county}{/if} · {hit.sources.join(", ")}
           {#if hit.missing.length}· missing: {hit.missing.join(", ")}{/if}
           {#if hit.distance == null}
             · <button type="button" class="link" onclick={() => nearby(hit.lat, hit.lon)}>nearby</button>

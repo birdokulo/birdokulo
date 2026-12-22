@@ -46,6 +46,8 @@ fn the_description_names_every_route() {
         "/api/v1/search",
         "/api/v1/search/structured",
         "/api/v1/reverse",
+        "/api/v1/locate",
+        "/api/v1/batch",
         "/api/v1/health",
         "/api/v1/data",
         "HitView",
@@ -258,4 +260,72 @@ fn no_logging() {
     for crate_name in ["tracing", "log ", "log=", "tower-http", "env_logger"] {
         assert!(!manifest.contains(crate_name), "{crate_name}: read spec § 9 first");
     }
+}
+
+fn with_geo() -> Workspace {
+    let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures"));
+    let files = birdokulo_service::Files {
+        data: vec![dir.join("musterstadt.csv")],
+        geo: Some(dir.join("musterstadt.birdogeo")),
+        objects: Vec::new(),
+    };
+    Workspace::load_files(files, birdokulo_service::Memory::Disk).unwrap()
+}
+
+#[tokio::test]
+async fn locate_through_the_api() {
+    let router = router(with_geo(), true);
+    let (status, body) = get(&router, "/api/v1/locate?lat=52.5&lon=13.2").await;
+    assert_eq!(status, StatusCode::OK);
+    let l: LocatedView = serde_json::from_str(&body).unwrap();
+    assert_eq!(l.label, "12346, Landkreis Musterland, Brandenburg");
+    assert_eq!(l.areas.unwrap().protected[0].name, "Nationalpark Musterwald");
+    assert!(body.contains(r#""municipality":null"#), "{body}");
+    let (_, body) = get(&router, "/api/v1/locate?lat=52.1&lon=13.1&include=areas").await;
+    let l: LocatedView = serde_json::from_str(&body).unwrap();
+    assert!(l.address.is_none() && l.road.is_none() && l.areas.is_some());
+    for bad in ["lat=95&lon=13", "lat=52&lon=13&include=x", "lat=52&lon=13&radius=0", "lat=52&lon=13&limit=51"] {
+        assert_eq!(get(&router, &format!("/api/v1/locate?{bad}")).await.0, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+    }
+    let (_, body) = get(&router, "/api/v1/data").await;
+    assert!(body.contains(r#""name":"musterstadt.birdogeo""#), "{body}");
+    // Photon and Nominatim: an area where no address is near, the county, the box.
+    let (_, body) = get(&router, "/reverse?lat=52.5&lon=13.2&radius=1").await;
+    assert!(body.contains(r#""county":"Landkreis Musterland""#), "{body}");
+    let (_, body) = get(&router, "/api?q=Landkreis%20Musterland").await;
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let p = &json["features"][0]["properties"];
+    assert_eq!((p["type"].as_str(), p["name"].as_str()), (Some("county"), Some("Landkreis Musterland")));
+    assert_eq!(p["extent"][1], 52.7);
+    let (_, body) = get(&router, "/nominatim/search?q=Landkreis%20Musterland&format=jsonv2&addressdetails=1").await;
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json[0]["address"]["county"], "Landkreis Musterland");
+    assert_eq!(json[0]["boundingbox"][1], "52.7000000");
+}
+
+#[tokio::test]
+async fn a_batch_through_the_api() {
+    let router = router(with_geo(), true);
+    let ask = async |body: String| {
+        let request = Request::post("/api/v1/batch").header("content-type", "application/json");
+        let response = router.clone().oneshot(request.body(Body::from(body)).unwrap()).await.unwrap();
+        let status = response.status();
+        (status, response.into_body().collect().await.unwrap().to_bytes())
+    };
+    let items = r#"{"items": [{"q": "Bismarckstraße 27"}, {"lat": 52.5, "lon": 13.2}, {"q": " "}, {"lat": 1}]}"#;
+    let (status, body) = ask(items.to_owned()).await;
+    assert_eq!(status, StatusCode::OK);
+    let r = serde_json::from_slice::<BatchAnswers>(&body).unwrap().results;
+    assert_eq!(r.len(), 4);
+    assert_eq!(r[0].hits.as_ref().unwrap()[0].housenumbers, ["27"]);
+    assert_eq!(r[1].located.as_ref().unwrap().label, "12346, Landkreis Musterland, Brandenburg");
+    assert!(r[2].error.is_some() && r[3].error.is_some());
+    // Many, in the order asked.
+    let many: Vec<_> = (0..BATCH_MAX).map(|i| format!(r#"{{"q": "Bismarckstraße {}"}}"#, i % 9 + 1)).collect();
+    let (_, body) = ask(format!(r#"{{"items": [{}]}}"#, many.join(","))).await;
+    let r = serde_json::from_slice::<BatchAnswers>(&body).unwrap().results;
+    assert!(r.iter().enumerate().all(|(i, a)| a.hits.as_ref().unwrap()[0].housenumbers == [(i % 9 + 1).to_string()]));
+    let one_more = vec!["{}"; BATCH_MAX + 1].join(",");
+    assert_eq!(ask(format!(r#"{{"items": [{one_more}]}}"#)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(ask("{".into()).await.0, StatusCode::BAD_REQUEST);
 }

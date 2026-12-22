@@ -99,6 +99,9 @@ mv de.birdokulo.new /var/lib/birdokulo/de.birdokulo    # on the same file system
 systemctl reload birdokulo                             # with ExecReload=/bin/kill -HUP $MAINPID in the unit
 ```
 
+The geo file (`--geo`) and one's own objects (`--objects`) are loaded again with them, all or none (since 0.4); the geo
+file too must be replaced by renaming.
+
 **Rename, never overwrite in place.** Since 0.2.2 the server keeps its index files open and reads a street's houses
 from them when a search needs them (`--memory disk`, the default; § *Memory*). A file moved over the old one is a new
 file: on Unix the server keeps reading the old one through the handle it holds – the old data stays whole until the
@@ -159,6 +162,9 @@ typing-error automata, up to 40 MB each. Since 0.2.3 typing errors are found wit
 it needs while it runs: with `--memory disk` 0.29 GB after the start, 0.36 GB after 10,000 and 0.39 GB after 100,000 to
 300,000 mixed queries on 4 threads ([spec § 9](spec.md#9-operation), 2026-12-13). The minimum is a VM with 2 vCPU and 4 GB. Building index
 files needs more memory and time – you build them yourself, on another machine if you like ([building the data](build-data.md)).
+
+A **geo file** (`--geo`, 0.4) adds about 0.12 GB for Germany, with or without buildings: areas are held in memory,
+streets and buildings read when needed. The first question for objects near a point adds a few tens of MB once.
 
 ## Logs
 
