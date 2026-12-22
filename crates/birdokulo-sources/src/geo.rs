@@ -13,7 +13,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use birdokulo_core::geo::{AreaKind, Builder, CLASSES, Fixed, NewArea, fixed, simplify};
+use birdokulo_core::geo::{AreaKind, Builder, CLASSES, Fixed, NewArea, cos_of, fixed, simplify};
 use osmpbf::{Element, ElementReader, RelMemberType};
 
 use crate::osm::OsmError;
@@ -527,7 +527,7 @@ const MARKER: f64 = 40.0;
 /// Metres from a point to a segment, on a plane.
 fn metres_to(p: Fixed, a: Fixed, b: Fixed) -> f64 {
     let m = 111_195.0 / 1e7;
-    let mx = m * (f64::from(p.0) / 1e7).to_radians().cos();
+    let mx = m * cos_of(f64::from(p.0) / 1e7);
     let xy = |q: Fixed| (f64::from(q.1 - p.1) * mx, f64::from(q.0 - p.0) * m);
     let (a, b) = (xy(a), xy(b));
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);

@@ -933,13 +933,22 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// The cosine of a latitude in degrees, for what decides the bytes of the file: `f64::cos` is the platform's, and its
+/// last digit differs between macOS and Linux – enough to move a rounded centroid. Sums and products round the same
+/// everywhere, so the same data gives the same file.
+pub fn cos_of(lat: f64) -> f64 {
+    let x = lat * (std::f64::consts::PI / 180.0);
+    // Its Taylor series to x^24, from the last term inwards; the rest is below 1e-20 up to the poles.
+    (1..=12).rev().fold(1.0, |sum, k| 1.0 - x * x / f64::from((2 * k - 1) * (2 * k)) * sum)
+}
+
 /// Leaves out the points of a line that lie within `tolerance` metres of the line without them (Douglas–Peucker);
 /// its ends stay, so that lines that meet still meet.
 pub fn simplify(points: &[Fixed], tolerance: f64) -> Vec<Fixed> {
     if points.len() < 3 {
         return points.to_vec();
     }
-    let mx = degrees(points[0]).0.to_radians().cos();
+    let mx = cos_of(degrees(points[0]).0);
     let to = tolerance / 111_195.0 * 1e7;
     let xy = |p: Fixed| (f64::from(p.1) * mx, f64::from(p.0));
     let mut keep = vec![false; points.len()];
@@ -1269,7 +1278,7 @@ fn shape(ring: &[Fixed]) -> Option<(f64, Fixed)> {
     if ring.len() < 4 {
         return None;
     }
-    let mx = degrees(first).0.to_radians().cos();
+    let mx = cos_of(degrees(first).0);
     let (mut twice, mut cx, mut cy) = (0.0, 0.0, 0.0);
     let xy = |p: Fixed| (f64::from(p.1 - first.1) * mx, f64::from(p.0 - first.0));
     for w in ring.windows(2) {
@@ -1439,6 +1448,19 @@ mod tests {
                 let _ = (geo.areas_at(52.05, 13.05).len(), geo.road(52.05, 13.05, 500.0, None));
             }
         }
+    }
+
+    #[test]
+    fn the_cosine_is_right_and_everywhere_the_same() {
+        for i in -900..=900 {
+            let lat = f64::from(i) / 10.0;
+            assert!((cos_of(lat) - lat.to_radians().cos()).abs() < 1e-15, "{lat}");
+        }
+        // The bits themselves: a platform that rounds otherwise shows here.
+        assert_eq!(
+            [47.5, 52.1, 54.9].map(|v| cos_of(v).to_bits()),
+            [0x3fe59e6f5ae6a0a7, 0x3fe3a8396f9aefd6, 0x3fe266716a11bb57]
+        );
     }
 
     #[test]
