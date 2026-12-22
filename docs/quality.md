@@ -32,11 +32,11 @@ scripts/quality.py --set tests/quality/berlin.jsonl --data be.birdokulo --geo be
 
 `--show` lists what was answered wrong. With `--baseline tests/quality/berlin-baseline.json` the script fails where a group
 has fewer right answers than recorded; `.github/workflows/quality.yml` does that weekly and for changes to the search
-(first run: **OPEN**).
+(first run 2026-12-22, with Geofabrik's extract of that day: all 38 questions right).
 
 ## Results
 
-Measured 2026-12-22: birdokulo's development version (OpenStreetMap of 2026-12-09; for Germany with the official
+Measured 2026-12-22: birdokulo 0.4.0 (OpenStreetMap of 2026-12-09; for Germany with the official
 addresses), Photon and Nominatim as their public servers answered that day, one question a second. Right answers of
 all asked:
 

@@ -16,7 +16,7 @@ where no interface breaks: a new option and its default, a default that changes 
 [stability](stability.md#rules-before-10)), behaviour that differs, data to rebuild. `Nothing changes for hosts.`
 where nothing does. `scripts/release-version.py` refuses a release whose section lacks it.
 
-## [Unreleased]
+## [0.4.0] – 2026-12-22
 
 Any point in Germany says where it lies – postcode, municipality, county, state, protected areas –, whether a building
 stands there or not; peaks, lakes, counties, postcodes, coordinates, crossings and motorway kilometres are found; one's
@@ -73,6 +73,7 @@ Data:
 
 Release:
 
+- **The same geo file on every platform:** macOS and Linux write the same bytes from the same extract.
 - **One approval per release:** the job `approve` (environment `release`) waits once every build is done; crates.io,
   npm, the draft release, the container images and pub.dev follow it without approvals of their own. npm's staged
   version still goes public with a maintainer's 2FA on npmjs.com.
