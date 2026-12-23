@@ -195,14 +195,14 @@ archives are `birdokulo-<version>-<target>.tar.gz`, `.zip` on Windows; targets: 
 `aarch64-unknown-linux-musl`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`):
 
 ```sh
-V=0.4.0                                  # the release whose index you want; 0.3.1 is the first that writes .meta.json
+V=0.4.1                                  # the release whose index you want; 0.3.1 is the first that writes .meta.json
 T=x86_64-unknown-linux-musl
 base=https://github.com/birdokulo/birdokulo/releases/download/v$V
 curl -fLO "$base/birdokulo-$V-$T.tar.gz" && curl -fLO "$base/SHA256SUMS"
 sha256sum -c SHA256SUMS --ignore-missing
 gh attestation verify "birdokulo-$V-$T.tar.gz" --repo birdokulo/birdokulo   # optional: built by the release run
 tar -xzf "birdokulo-$V-$T.tar.gz" && B="$PWD/birdokulo-$V-$T/birdokulo"
-"$B" --version                           # birdokulo 0.4.0
+"$B" --version                           # birdokulo 0.4.1
 ```
 
 Or `cargo install birdokulo --version "$V" --locked` – the same code, built on your machine (the bytes of the program

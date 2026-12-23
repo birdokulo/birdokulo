@@ -16,7 +16,7 @@ where no interface breaks: a new option and its default, a default that changes 
 [stability](stability.md#rules-before-10)), behaviour that differs, data to rebuild. `Nothing changes for hosts.`
 where nothing does. `scripts/release-version.py` refuses a release whose section lacks it.
 
-## [Unreleased]
+## [0.4.1] – 2026-12-23
 
 Kilometres on most motorways, and two known wrong answers put right.
 
@@ -24,8 +24,8 @@ For hosts:
 
 - **Build the geo file again for the kilometres** (`birdokulo geo`): its layout stays 1, 0.4.0's files keep working, and
   0.4.0 reads a new one. Index files stay as they are.
-- **A kilometre that does not exist gives no answer** (`A7 km 500` – the count jumps from 367 to 524), where the search
-  went on and found an address that only looked alike.
+- **A kilometre that does not exist or is not known gives no answer** (`A7 km 500` – the count jumps from 367 to 524),
+  where the search went on and found an address that only looked alike.
 - **The geo file's format does not change before 2027-04-01**, as the index's and the tiles'
   ([stability](stability.md#how-long-the-file-formats-stay-valid)).
 
