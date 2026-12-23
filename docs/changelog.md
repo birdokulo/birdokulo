@@ -16,6 +16,28 @@ where no interface breaks: a new option and its default, a default that changes 
 [stability](stability.md#rules-before-10)), behaviour that differs, data to rebuild. `Nothing changes for hosts.`
 where nothing does. `scripts/release-version.py` refuses a release whose section lacks it.
 
+## [Unreleased]
+
+Kilometres on most motorways, and two known wrong answers put right.
+
+For hosts:
+
+- **Build the geo file again for the kilometres** (`birdokulo geo`): its layout stays 1, 0.4.0's files keep working, and
+  0.4.0 reads a new one. Index files stay as they are.
+- **A kilometre that does not exist gives no answer** (`A7 km 500` – the count jumps from 367 to 524), where the search
+  went on and found an address that only looked alike.
+- **The geo file's format does not change before 2027-04-01**, as the index's and the tiles'
+  ([stability](stability.md#how-long-the-file-formats-stay-valid)).
+
+Geocoder:
+
+- **Motorway kilometres where no marker stands:** measured along the road between markers up to 80 km apart and up to
+  20 km beyond the last. 70 % of Germany's motorways have a kilometre, 41 % before; 99 % within 0.1 km where checked
+  against markers left out ([spec § 7.4](spec.md#74-the-geo-file)). Still `interpolated`.
+- **"Rostok" is Rostock**, not a monument with that word in its name: a rare word one typing error from a town of 10,000
+  addresses.
+- **"Feldberg Schwarzwald" is the mountain**; "Feldberg (Schwarzwald)" and "Feldberg" stay the municipality.
+
 ## [0.4.0] – 2026-12-22
 
 Any point in Germany says where it lies – postcode, municipality, county, state, protected areas –, whether a building

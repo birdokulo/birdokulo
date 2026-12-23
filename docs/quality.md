@@ -70,8 +70,9 @@ Read this with care:
 - Photon's misses among the areas are points without a postcode in its answer; it answers with the nearest object, not
   with the areas.
 
-Known wrong answers of birdokulo: `Rostok` finds a monument of that exact name before Rostock; `Feldberg Schwarzwald`
-the municipality, not the peak.
+0.4.0 answered two of its questions wrong: `Rostok` with a monument in Wilthen before Rostock, and `Feldberg
+Schwarzwald` with the municipality, not the peak. Both are right since 0.4.1
+([specification § 5.4](spec.md#54-quality)); the table above is 0.4.0's.
 
 ## Against the version before
 
@@ -80,3 +81,9 @@ places taken from the data were therefore asked with the index of 0.3.0 and with
 answer stayed the same place or street (moved by 55 m at most) in all but 12; most of these were already a named place before, and in three a wood or a
 peak now comes before a street ("Alte Harth"). The first try had moved about 50; since then nature that OpenStreetMap links to
 neither Wikidata nor Wikipedia ranks below streets ([specification § 5.6](spec.md#56-named-places)).
+
+The two corrections after 0.4.0 were checked the same way (2026-12-23, the same index and the same 3,000 queries): three
+first answers changed, each from a business holding the word to the street called exactly that. With a typing error
+in the name of the 200 largest places (`scripts/measure.py typos`, 376 queries) the place comes first 349 times, 339
+before. A word of a name that is one letter from a town can now find the town: "Sagen" gives Hagen, where it gave the
+"Harz-Sagen-Halle".

@@ -177,6 +177,18 @@ without a typing error, starts of 60 addresses typed) gave a different first ans
 street rather than a school in Brehmweg, and two-letter starts such as "Am " a place one letter away instead of a
 motorway.
 
+**A word of a little-known name, or a town typed with an error** (0.4.1). A word typed exactly in a longer name (0.78
+to 0.82) came before a town one typing error away: "Rostok" gave the "Rostok-Denkmal" in Wilthen. Where the query is
+one typing error from a place with 10,000 addresses or more, named places found by only a part of their name, with a
+prominence (§ 5.6) under 50, now score 0.01 less than that place – unless more than five names hold the word: then it
+is a word people use ("Türen", "Kerzen", a first name). A name typed in full, a street typed exactly and a prominent
+named place keep their rank. The thresholds are a judgement; measured in [quality](quality.md#against-the-version-before).
+
+**A mountain by its landscape** (0.4.1). "Feldberg Schwarzwald" is the mountain, "Feldberg (Schwarzwald)" the
+municipality, whose name is written so. A named place of nature (`natural=*`, `tourism=viewpoint`) with an importance of
+40 or more, called like its place without the brackets, scores 0.86 – above the place – when the words in the
+brackets are typed after it without brackets. "Feldberg" alone stays the place.
+
 **A place typed with an error beside a street or a name** (0.3.1, G-1). A place typed with an error is more likely the
 big place than a village one letter away. Among the answers whose place was typed with errors – in the place words,
 or in the part of a named place's name that is its place's name ("Rathaus Kassl" for "Rathaus Kastl") – those in a
@@ -392,7 +404,10 @@ Looked for in this order (0.4):
    addresses nearest to it, with their distance.
 2. **A kilometre of a motorway** – `A9 km 120`, `BAB 9 Kilometer 120,5`, `km 120 A9`: `kilometre`, from OpenStreetMap's
    markers (`highway=milestone`) at most 40 m from a motorway; between two markers interpolated, `sources` then starts
-   with `interpolated`. Where the markers have gaps there is no answer: 14,337 markers in Germany on 2026-12-09.
+   with `interpolated`. Where the markers have gaps – 14,337 markers in Germany on 2026-12-09, none on some motorways –
+   the kilometres measured along the road when the geo file was built answer (§ 7.4), `interpolated` too. A
+   kilometre that is neither gives no answer, not an address that looks alike: some do not exist (the count of the A 7
+   jumps from 367 to 524).
 3. **A crossing** – `Friedrichstraße / Unter den Linden, Berlin`, `Hauptstraße Ecke Nebenweg`, `Kreuzung A und B`:
    `crossing`, where two streets share a node in OpenStreetMap; nodes close to each other are one crossing.
    "Musterstraße 72/74" stays a list of house numbers. Dual carriageways whose lines do not meet: no answer.
@@ -574,11 +589,21 @@ and `tui`. All of it is optional: without a geo file everything else answers as 
 
 It holds **areas** – boundaries of admin levels 2, 4, 5, 6, 8 and 9 to 11, postcode areas, and protected areas
 (`boundary=national_park`, `boundary=protected_area`, `leisure=nature_reserve`) –, named or numbered **streets** as
-lines, their **crossings**, the **kilometre markers** of motorways, and with `--buildings` the **outlines of
+lines, their **crossings**, the **kilometre markers** of motorways with the kilometres estimated between them, and with `--buildings` the **outlines of
 buildings**. Boundaries are simplified to 5 m, streets to 2 m, buildings to 0.3 m; a line two areas share is stored
 once, so that neighbours neither overlap nor leave a gap. A point closer to a boundary than that may get the
 neighbour's areas. An area whose boundary is not closed in the extract is left out and counted: cut an extract larger
 than the region wanted.
+
+**Kilometres where no marker stands** (0.4.1). Between two markers up to 80 km apart whose kilometres agree with the
+length of the road between them – within 250 m and one percent –, every half kilometre is measured along the
+carriageway; at most three markers that do not fit are passed over. Beyond the last marker the count goes on for up to
+20 km, to the end of the road or the next marker. A motorway whose markers are missing altogether gets none. Measured
+2026-12-23 on Germany (extract of 2026-12-09): 30,510 kilometres estimated; of 3,000 random points on motorways 69.6 %
+have a kilometre (0.4.0: 41.1 %). Accuracy: a file built with a random tenth of the markers was asked for the kilometre
+at 4,000 of those left out: 3,773 answered, 99 % within 0.1 km, 9 off by more than 1 km
+(some markers in the data are wrong themselves; not looked into one by one). The estimated kilometres are kept as markers of a name of their own
+(`A 9 estimated`), so that layout 1 is unchanged: 0.4.0 reads the file and passes them over.
 
 The file: magic `BIRDG`, layout 1, a table of 13 sections, each checked when opened; a damaged file is refused. Areas,
 names and markers are held in memory; streets, crossings and buildings are read when a question needs them. Germany

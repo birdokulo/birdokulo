@@ -651,9 +651,9 @@ impl Workspace {
                 .collect();
             hits.retain(|h| options.bbox.is_none_or(|b| b.contains(h.lat, h.lon)));
             hits.truncate(options.limit);
-            if !hits.is_empty() {
-                return Ok(hits);
-            }
+            // None there is an answer too: the count of the A 7 jumps from 367 to 524. A search for the words would
+            // find a street and a house number that only look alike.
+            return Ok(hits);
         }
         let mut hits = current.index.find(&query, &options);
         let beside = current.beside(text, &options, &hits);
@@ -980,6 +980,7 @@ mod tests {
         assert_eq!((hit.quality, hit.sources[0].as_str()), (Quality::Kilometre, "interpolated"));
         assert_eq!(hit.county.as_deref(), Some("Landkreis Musterland"));
         assert_eq!(first("BAB 9 km 104").sources, ["osm"]);
+        assert!(w.search("A9 km 700", 5).unwrap().is_empty(), "no such kilometre: nothing rather than an address");
         let hit = first("Nebenweg / Bismarckstr., Musterstadt");
         assert_eq!((hit.quality, hit.lon), (Quality::Crossing, 13.105));
         assert!(

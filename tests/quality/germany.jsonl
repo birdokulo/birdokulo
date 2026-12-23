@@ -40,6 +40,7 @@
 {"group": "coordinate", "q": "32U 691608 5334760", "near": [48.1374, 11.5755, 60], "own": true}
 {"group": "coordinate", "q": "N 47.5545 E 12.9220", "near": [47.5545, 12.922, 5], "own": true}
 {"group": "kilometre", "q": "A9 km 120", "has": ["A 9, km 120"], "own": true}
+{"group": "kilometre", "q": "A7 km 250", "has": ["A 7, km 250"], "own": true}
 {"group": "crossing", "q": "Königsallee / Graf-Adolf-Straße, Düsseldorf", "near": [51.2196, 6.7799, 250], "own": true}
 {"group": "areas", "at": [47.5456, 12.9725], "areas": {"postcode": "83471", "municipality": "Schönau am Königssee", "county": "Landkreis Berchtesgadener Land", "state": "DE-BY"}, "protected": "Nationalpark Berchtesgaden"}
 {"group": "areas", "at": [47.5545, 12.922], "areas": {"county": "Landkreis Berchtesgadener Land", "state": "DE-BY", "postcode": "83486"}, "protected": "Nationalpark Berchtesgaden"}

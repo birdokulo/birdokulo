@@ -675,6 +675,45 @@ fn a_place_typed_with_an_error_comes_before_named_places_in_it() {
     }
 }
 
+/// A rare word one typing error from a town is the town, not a little-known name holding the word; and a mountain asked
+/// for by its landscape is the mountain, with the brackets typed its municipality.
+#[test]
+fn a_town_before_a_rare_word_and_a_mountain_by_its_landscape() {
+    let mut index = Index::new();
+    let mut name = |place: &str, name: &str, category: &str, importance: u8| {
+        let mut r = record("", "", place, "");
+        (r.lon, r.lat, r.name, r.category, r.importance) = (14.0, 51.0, name.into(), category.into(), importance);
+        assert!(index.add(&r), "{r:?}");
+    };
+    name("Wilthen", "Rostok-Denkmal", "historic=memorial", 0);
+    name("Kleinstadt", "Bahnhof Rostak", "railway=station", 60);
+    name("Feldberg (Schwarzwald)", "Feldberg", "tourism=viewpoint", 60);
+    name("Feldberg (Schwarzwald)", "Hotel Feldberg", "tourism=hotel", 0);
+    name("Altenberg (Harz)", "Altenberg", "natural=peak", 0);
+    for (place, houses) in [("Rostock", 10_000), ("Feldberg (Schwarzwald)", 3), ("Altenberg (Harz)", 3)] {
+        for n in 1..=houses {
+            assert!(index.add(&record("Lange Straße", &n.to_string(), place, "")));
+        }
+    }
+    let frozen = crate::frozen::Frozen::open(index.to_bytes()).unwrap();
+    for store in [&index as &dyn Geocoder, &frozen] {
+        let first = |query: &str| {
+            let hit = store.search(query, 5).into_iter().next().unwrap();
+            (hit.quality, hit.name.unwrap_or(hit.place))
+        };
+        assert_eq!(first("Rostok"), (Quality::Place, "Rostock".into()));
+        assert_eq!(first("Rostak"), (Quality::Name, "Bahnhof Rostak".into()), "a prominent name keeps its rank");
+        assert_eq!(first("Rostok-Denkmal").0, Quality::Name);
+        for query in ["Feldberg Schwarzwald", "Feldberg, Schwarzwald"] {
+            assert_eq!(first(query), (Quality::Name, "Feldberg".into()), "{query}");
+        }
+        for query in ["Feldberg", "Feldberg (Schwarzwald)"] {
+            assert_eq!(first(query), (Quality::Place, "Feldberg (Schwarzwald)".into()), "{query}");
+        }
+        assert_eq!(first("Altenberg Harz").0, Quality::Place, "a hill without an entry in Wikidata");
+    }
+}
+
 #[test]
 fn sights_before_stations_and_the_biggest_main_station() {
     let index = with_sights_and_stations();

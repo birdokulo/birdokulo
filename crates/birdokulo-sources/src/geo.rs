@@ -8,7 +8,7 @@
 //! `admin_level=7` (*Verbandsgemeinde*, *Samtgemeinde*) is not read; "Küstengewässer" are no municipality and no county.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -16,7 +16,7 @@ use std::{
 use birdokulo_core::geo::{AreaKind, Builder, CLASSES, Fixed, NewArea, cos_of, fixed, simplify};
 use osmpbf::{Element, ElementReader, RelMemberType};
 
-use crate::osm::OsmError;
+use crate::{kilometres::Motorway, osm::OsmError};
 
 /// How far a simplified boundary, a street and a building may lie from the one mapped, in metres.
 const BOUNDARY: f64 = 5.0;
@@ -34,6 +34,8 @@ pub struct Counts {
     pub roads: usize,
     /// Kilometre markers that stand at a motorway.
     pub markers: usize,
+    /// Kilometres estimated along the road where no marker stands.
+    pub estimated: usize,
     /// Buildings.
     pub buildings: usize,
 }
@@ -447,6 +449,7 @@ fn roads(ways: &[Way], nodes: &Nodes, stones: &[(i64, f32, Fixed)], to: &mut Bui
     // Motorways by cells of 0.01°, for the markers beside them.
     let cell = |p: Fixed| (p.0.div_euclid(100_000), p.1.div_euclid(100_000));
     let mut motorways: HashMap<(i32, i32), Vec<Piece>> = HashMap::new();
+    let mut measured: BTreeMap<u32, Motorway> = BTreeMap::new();
     for w in ways {
         // Several numbers on one road ("A 9;A 72"): the first names it.
         let number = w.number.split(';').next().unwrap_or("").trim();
@@ -455,6 +458,8 @@ fn roads(ways: &[Way], nodes: &Nodes, stones: &[(i64, f32, Fixed)], to: &mut Bui
         ids.push([name, number]);
         let line = nodes.line(&w.refs);
         if let (0, Some(number)) = (w.class, number) {
+            let points: Vec<(i64, Fixed)> = w.refs.iter().filter_map(|n| Some((*n, nodes.get(*n)?))).collect();
+            measured.entry(number).or_default().line(&points);
             for s in line.windows(2) {
                 let (a, b) = (cell(s[0]), cell(s[1]));
                 for y in a.0.min(b.0)..=a.0.max(b.0) {
@@ -517,6 +522,15 @@ fn roads(ways: &[Way], nodes: &Nodes, stones: &[(i64, f32, Fixed)], to: &mut Bui
         if let Some((_, number)) = best.filter(|(d, _)| *d <= MARKER) {
             to.marker(number, *km, *p);
             counts.markers += 1;
+            if let Some(road) = measured.get_mut(&number) {
+                road.marker(f64::from(*km), *p);
+            }
+        }
+    }
+    for (number, road) in &measured {
+        for (km, p) in road.estimated() {
+            to.estimated(*number, km as f32, p);
+            counts.estimated += 1;
         }
     }
 }

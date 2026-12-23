@@ -5,6 +5,7 @@
 pub mod geo;
 pub mod gml;
 pub mod hk;
+mod kilometres;
 pub mod osm;
 pub mod shape;
 pub mod utm;

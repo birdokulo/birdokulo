@@ -328,6 +328,8 @@ pub(crate) struct Matched {
     /// Typing errors in the name of the place the answer lies in, wherever they were typed: in the place, or in a
     /// named place's name beside it ("Rathaus Kassl" for "Rathaus Kastl"). Only for ranking (G-1).
     pub(crate) place_typed: usize,
+    /// A named place found by only a part of its name, with no place asked for (spec § 5.4, "a word of a name").
+    pub(crate) part: bool,
 }
 
 /// One house of a street: a coordinate and its sources. Postcodes and sources are kept once in [`Tables`] and named
@@ -1239,9 +1241,32 @@ fn search(store: &impl Store, query: &str, complete: bool) -> Vec<Hit> {
     let mut hits: Vec<Hit> = hits.into_iter().chain(named).map(|(hit, _)| hit).collect();
     prefer_big_places(hits.iter_mut());
     if unfinished.postcode.is_none() {
-        hits.extend(places(store, &query, unfinished.word.is_some()));
+        let places = places(store, &query, unfinished.word.is_some());
+        prefer_towns(&mut hits, &places);
+        hits.extend(places);
     }
     hits
+}
+
+/// From how many addresses on a place typed with an error comes before little-known names holding the word typed.
+const TOWN: usize = 10_000;
+/// How prominent a named place is that keeps its rank all the same (spec § 5.6).
+const KNOWN: u8 = 50;
+/// A word in more names than this is a word people use – "Türen", "Kerzen", "Karen" –, not a town typed with an error.
+const RARE: usize = 5;
+
+/// A word that is one typing error from a town is more likely the town than a word in the name of something few look
+/// for: "Rostok" is Rostock, not the "Rostok-Denkmal" in Wilthen. What is called exactly that, streets typed exactly
+/// and prominent named places keep their rank.
+fn prefer_towns(hits: &mut [Hit], places: &[Hit]) {
+    let towns = places.iter().filter(|p| p.matched.place_errors > 0 && !p.matched.completed && p.place_size >= TOWN);
+    let Some(best) = towns.map(|p| p.score).max_by(f64::total_cmp) else { return };
+    if hits.iter().filter(|h| h.matched.part).count() > RARE {
+        return;
+    }
+    for hit in hits.iter_mut().filter(|h| h.matched.part && h.prominence < KNOWN) {
+        hit.score = hit.score.min(((best - 0.01) * 100.0).round() / 100.0);
+    }
 }
 
 /// Where the street and place answers stand: one step, ordered by score among each other – "Potsdam" is the city
@@ -1612,6 +1637,7 @@ fn places(store: &impl Store, query: &str, unfinished: bool) -> Vec<Hit> {
                     street_errors: 0,
                     completed,
                     place_typed: errors,
+                    part: false,
                 },
                 ..Hit::default()
             };

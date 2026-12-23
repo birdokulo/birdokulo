@@ -271,6 +271,10 @@ pub struct Kilometre {
     pub exact: bool,
 }
 
+/// What follows a road's number in the name its estimated kilometres are kept under: beside the markers and not among
+/// them, so that 0.4.0, which knows only markers, reads the file and passes them over (layout 1 unchanged).
+const ESTIMATED: &str = " estimated";
+
 #[derive(Debug, Clone, Copy)]
 struct Marker {
     name: u32,
@@ -536,7 +540,7 @@ impl Geo {
             areas: self.areas.len(),
             streets: self.names.len(),
             crossings: self.crossings.1 as usize,
-            markers: self.markers.len(),
+            markers: self.markers.iter().filter(|m| !self.name(m.name).ends_with(ESTIMATED)).count(),
             buildings: !self.buildings.0.is_empty(),
         }
     }
@@ -689,15 +693,21 @@ impl Geo {
         Some(Road { name: text(name), number, class, distance: (d * 10.0).round() / 10.0, at, kilometre })
     }
 
-    fn markers_of(&self, number: &str) -> Vec<Marker> {
+    /// The markers of a road, and those with the kilometres estimated between them; both by kilometre.
+    fn markers_of(&self, number: &str) -> (Vec<Marker>, Vec<Marker>) {
         let ids = self.names_of(&key(number));
-        self.markers.iter().filter(|m| ids.contains(&m.name)).copied().collect()
+        let estimated = self.names_of(&key(&format!("{number}{ESTIMATED}")));
+        let mut all: Vec<Marker> =
+            self.markers.iter().filter(|m| ids.contains(&m.name) || estimated.contains(&m.name)).copied().collect();
+        all.sort_by(|a, b| a.kilometre.total_cmp(&b.kilometre));
+        (all.iter().filter(|m| ids.contains(&m.name)).copied().collect(), all)
     }
 
     /// The kilometre at a point of a motorway: between the nearest marker and the next one beyond the point.
     fn kilometre_at(&self, number: &str, at: (f64, f64)) -> Option<f64> {
         let mut near: Vec<(f64, Marker)> = self
             .markers_of(number)
+            .1
             .into_iter()
             .map(|m| (metres(at, degrees(m.at)), m))
             .filter(|(d, _)| *d <= 3000.0)
@@ -721,8 +731,8 @@ impl Geo {
     /// Where a kilometre of a motorway lies: at its marker, or between two; more than one place where the road counts
     /// more than once.
     pub fn kilometre(&self, number: &str, kilometre: f64) -> Vec<Kilometre> {
-        let markers = self.markers_of(number);
-        let Some(first) = markers.first() else { return Vec::new() };
+        let (standing, markers) = self.markers_of(number);
+        let Some(first) = standing.first() else { return Vec::new() };
         let number = self.name(first.name).to_owned();
         let mut found: Vec<Kilometre> = Vec::new();
         let mut add = |at: (f64, f64), exact: bool| {
@@ -730,8 +740,10 @@ impl Geo {
                 found.push(Kilometre { number: number.clone(), kilometre, at, exact });
             }
         };
-        for m in markers.iter().filter(|m| (f64::from(m.kilometre) - kilometre).abs() < 0.05) {
-            add(degrees(m.at), true);
+        for (of, exact) in [(&standing, true), (&markers, false)] {
+            for m in of.iter().filter(|m| (f64::from(m.kilometre) - kilometre).abs() < 0.05) {
+                add(degrees(m.at), exact);
+            }
         }
         // Between a marker below and the closest above it that belongs to the same count.
         let below = markers.iter().rev().filter(|m| (kilometre - 5.0..kilometre).contains(&f64::from(m.kilometre)));
@@ -1112,6 +1124,13 @@ impl Builder {
         self.markers.push(Marker { name: number, kilometre, at });
     }
 
+    /// Adds a kilometre estimated where no marker stands, on the road.
+    pub fn estimated(&mut self, number: u32, kilometre: f32, at: Fixed) {
+        let name = format!("{}{ESTIMATED}", self.names[number as usize]);
+        let name = self.name(&name);
+        self.marker(name, kilometre, at);
+    }
+
     /// Adds a building: a closed ring.
     pub fn building(&mut self, points: &[Fixed]) {
         let b = box_of(points);
@@ -1413,6 +1432,20 @@ mod tests {
         assert!((km[0].at.0 - (52.0 + 4.5 / 111.195)).abs() < 1e-4, "{:?}", km[0]);
         assert!(geo.kilometre("A 9", 40.0).is_empty());
         assert!(geo.kilometre("A 10", 3.0).is_empty());
+        // Estimated kilometres are found, but do not pass for markers.
+        let mut b = Builder::new();
+        let a9 = b.name("A 9");
+        b.road(None, Some(a9), 0, vec![fixed(52.0, 13.0), fixed(52.2, 13.0)]);
+        b.marker(a9, 10.0, fixed(52.0, 13.0));
+        for i in 21..=30 {
+            b.estimated(a9, i as f32 / 2.0, fixed(52.0 + f64::from(i - 20) * 0.5 / 111.195, 13.0));
+        }
+        let geo = open(b);
+        assert_eq!(geo.size().markers, 1);
+        let km = geo.kilometre("A9", 14.0);
+        assert_eq!((km.len(), km[0].exact, km[0].number.as_str()), (1, false, "A 9"));
+        assert!(geo.kilometre("A9", 10.0)[0].exact);
+        assert_eq!(geo.road(52.0 + 3.2 / 111.195, 13.0, 50.0, None).unwrap().kilometre, Some(13.2));
     }
 
     #[test]

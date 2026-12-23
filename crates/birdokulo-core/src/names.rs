@@ -236,6 +236,28 @@ fn name_and_place(name: &str, wanted: &str, named: &NamedView) -> bool {
         .any(|k| rest.starts_with(*k) && rest.len() <= k.len() + 6)
 }
 
+/// The score of a sight of nature asked for by its landscape: above the place named after both (0.85).
+const LANDSCAPE: f64 = 0.86;
+
+/// Whether a reading names a summit or another known piece of nature and the landscape in the brackets of its place's
+/// name: "Feldberg Schwarzwald" is the mountain in Feldberg (Schwarzwald). With the brackets typed it is the
+/// municipality, whose name is written so. Only where the place is named after it, and only nature OpenStreetMap links
+/// to Wikidata or Wikipedia (importance 40): every other name keeps the order of § 5.4.
+fn by_landscape(named: &NamedView, name: &str, reading: &Reading, wanted: &str, place: &str) -> bool {
+    let (category, importance) = split_category(named.category);
+    let nature = category == "tourism=viewpoint" || category.starts_with("natural=");
+    nature
+        && importance >= 40
+        && name == wanted
+        && named.short_key == wanted
+        && !reading.place.contains('(')
+        && named
+            .place
+            .split_once('(')
+            .and_then(|(_, rest)| rest.split_once(')'))
+            .is_some_and(|(landscape, _)| !place.is_empty() && key(landscape) == place)
+}
+
 /// The named places one reading of a query names, with the street their name stands in (the query's street words)
 /// and the place they lie in. `unfinished` is the last word where it may be unfinished (spec § 5.5).
 pub(crate) fn find(store: &impl Store, reading: &Reading, unfinished: Option<&str>) -> Vec<(Hit, usize)> {
@@ -289,8 +311,10 @@ pub(crate) fn find(store: &impl Store, reading: &Reading, unfinished: Option<&st
         if postcode.is_some_and(|p| !named.postcode.is_empty() && named.postcode != p) {
             continue;
         }
-        let Some((place_errors, place_completed)) = in_place(&named, &place, place_unfinished) else { continue };
         let name = key(named.name);
+        let landscape = errors == 0 && !completed && by_landscape(&named, &name, reading, &wanted, &place);
+        let in_place = if landscape { Some((0, false)) } else { in_place(&named, &place, place_unfinished) };
+        let Some((place_errors, place_completed)) = in_place else { continue };
         let whole = name == wanted
             || (completed && name.starts_with(&wanted))
             || (errors == 0 && name_and_place(&name, &wanted, &named));
@@ -315,7 +339,7 @@ pub(crate) fn find(store: &impl Store, reading: &Reading, unfinished: Option<&st
             - if obscure_nature(named.category) { OBSCURE } else { 0.0 };
         let mut hit = answer(&named, store);
         let most = if errors > 0 && !completed { TYPED_MOST } else { 0.84 };
-        hit.score = (score * 100.0).round().clamp(0.0, most * 100.0) / 100.0;
+        hit.score = if landscape { LANDSCAPE } else { (score * 100.0).round().clamp(0.0, most * 100.0) / 100.0 };
         hit.prominence = prominence;
         // While its name is being typed, a named place ranks with the completions: an abbreviation like "Hamb." or a
         // shop called "Frankf" must not hide the place the typed letters start (§ 5.5, § 5.6).
@@ -327,7 +351,14 @@ pub(crate) fn find(store: &impl Store, reading: &Reading, unfinished: Option<&st
             } else {
                 place_errors
             };
-        hit.matched = Matched { reading: 0, place_errors, street_errors: errors, completed, place_typed };
+        hit.matched = Matched {
+            reading: 0,
+            place_errors,
+            street_errors: errors,
+            completed,
+            place_typed,
+            part: errors == 0 && !whole && place.is_empty() && postcode.is_none(),
+        };
         out.push((hit, id));
     }
     out

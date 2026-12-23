@@ -65,15 +65,15 @@ From 1.0 on: [semantic versioning](https://semver.org/) for everything listed ab
 
 ## How long the file formats stay valid
 
-Decided by the maintainer, 2026-12-18.
+Decided by the maintainer, 2026-12-18; the geo file 2026-12-23.
 
 The formats of 0.3 are **tile format 8** (`.bmt`, `.bmap`; since 0.2.0) and **index layout 3** (`.birdokulo`; since
 0.2.1). For them and their successors before 1.0:
 
 - **Not before 2027-04-01:** tile format 8 and index layout 3 do not change before 2027-04-01 – at the earliest in the
   first minor release after that date.
-- **The geo file** (layout 1, new in 0.4) follows the same rules from its first release on; whether it gets a date of its
-  own before which it does not change: OPEN (maintainer).
+- **The geo file** (`.birdogeo`, layout 1, new in 0.4) follows the same rules, the date included: it does not change
+  before 2027-04-01 (decided by the maintainer, 2026-12-23).
 - **Only in a minor release, announced one minor release ahead:** a new tile format or index layout comes only in a
   minor release (0.x.0), and "For hosts" of the minor release before it says that it will come and what it changes.
   So a host always has at least one minor release's time between the notice and the change.

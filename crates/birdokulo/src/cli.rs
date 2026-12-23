@@ -281,13 +281,14 @@ pub fn main() -> anyhow::Result<()> {
             let (size, bytes, counts) = birdokulo_service::geo(&osm, &out, buildings, date.as_deref())?;
             for (path, c) in osm.iter().zip(counts) {
                 eprintln!(
-                    "birdokulo: {} – {} areas ({} not closed in the extract, left out), {} roads, {} kilometre markers, \
-                     {} buildings",
+                    "birdokulo: {} – {} areas ({} not closed in the extract, left out), {} roads, {} kilometre markers \
+                     ({} kilometres estimated between and beyond them), {} buildings",
                     path.display(),
                     c.areas,
                     c.open,
                     c.roads,
                     c.markers,
+                    c.estimated,
                     c.buildings
                 );
             }
