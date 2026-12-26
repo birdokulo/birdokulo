@@ -2,7 +2,7 @@
 # Format, lints and tests on Linux and macOS (required; add more targets where the core must run), the index store's
 # tests on Windows; the web app with its types from api/openapi.json; api/openapi.json up to date; dependencies
 # (cargo deny). The licence check (REUSE)
-# and a sign-off (DCO) on every commit of a pull request come from falkoss/starterpack, pinned by commit. Actions are
+# and a sign-off (DCO) on every commit come from falkoss/starterpack, pinned by commit. Actions are
 # pinned by commit, with the version as a comment.
 name: CI
 
@@ -20,9 +20,9 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
-  # GitHub's macOS runner or the project's own, whichever is there.
+  # Which Mac the macOS jobs take: the organisation's own if it is online, else GitHub's.
   macos:
-    uses: ./.github/workflows/macos-runner.yml
+    uses: falkoss/starterpack/.github/workflows/macos-runner.yml@ecd773ca4e2203c50e1a99ce29de24acbc12ec79
     secrets:
       RUNNERS_TOKEN: ${{ secrets.RUNNERS_TOKEN }}
   rust:
@@ -30,20 +30,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON(needs.macos.outputs.runner) || matrix.os }}
+        os: [linux, macos]
+    runs-on: ${{ matrix.os == 'macos' && fromJSON(needs.macos.outputs.runner) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The web app first: birdokulo-api embeds its build (crates/birdokulo-api/web/).
       # pnpm/action-setup needs npm, which only GitHub's runners bring.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: runner.environment == 'self-hosted'
         with:
           node-version: 26
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: web/package.json
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: pnpm
@@ -56,7 +56,7 @@ jobs:
           git diff --exit-code src/lib/api-types.ts
           pnpm check
           pnpm build
-      - uses: ./.github/actions/rustup
+      - uses: falkoss/starterpack/.github/actions/rustup@ecd773ca4e2203c50e1a99ce29de24acbc12ec79
       - name: Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
@@ -101,15 +101,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check
       - name: One version everywhere (crates, Flutter package, TypeScript SDK)
         run: python3 scripts/release-version.py
   licences:
-    uses: falkoss/starterpack/.github/workflows/reuse.yml@e87c505ba17066f3b7b6180c8a2890358d86904f
+    uses: falkoss/starterpack/.github/workflows/reuse.yml@ecd773ca4e2203c50e1a99ce29de24acbc12ec79
   sign-off:
-    uses: falkoss/starterpack/.github/workflows/dco.yml@e87c505ba17066f3b7b6180c8a2890358d86904f
+    uses: falkoss/starterpack/.github/workflows/dco.yml@ecd773ca4e2203c50e1a99ce29de24acbc12ec79
   # The ready-to-run programs for every platform – as the release builds them.
   programs:
     needs: macos

@@ -13,7 +13,7 @@ on:
   workflow_call:
     inputs:
       macos:
-        description: The macOS runner's label or labels as JSON (macos-runner.yml); a release takes GitHub's.
+        description: The macOS runner's label or labels as JSON – the answer of falkoss/starterpack's macos-runner.yml; a release takes GitHub's.
         type: string
         default: '"macos-latest"'
 
@@ -26,17 +26,17 @@ env:
 jobs:
   build:
     name: ${{ matrix.platform }}
-    runs-on: ${{ matrix.runner == 'macos-latest' && fromJSON(inputs.macos) || matrix.runner }}
+    runs-on: ${{ matrix.runner == 'macos' && fromJSON(inputs.macos) || matrix.runner }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         # `ndk`: the NDK's clang for the target (Android only); `pages`: check 16 KB page alignment (64-bit Android).
         include:
-          - { platform: macos-arm64, runner: macos-latest, triple: aarch64-apple-darwin, file: libbirdokulo_map_ffi.dylib, ext: dylib }
-          - { platform: macos-x64, runner: macos-latest, triple: x86_64-apple-darwin, file: libbirdokulo_map_ffi.dylib, ext: dylib }
-          - { platform: ios-arm64, runner: macos-latest, triple: aarch64-apple-ios, file: libbirdokulo_map_ffi.dylib, ext: dylib }
-          - { platform: ios-sim-arm64, runner: macos-latest, triple: aarch64-apple-ios-sim, file: libbirdokulo_map_ffi.dylib, ext: dylib }
+          - { platform: macos-arm64, runner: macos, triple: aarch64-apple-darwin, file: libbirdokulo_map_ffi.dylib, ext: dylib }
+          - { platform: macos-x64, runner: macos, triple: x86_64-apple-darwin, file: libbirdokulo_map_ffi.dylib, ext: dylib }
+          - { platform: ios-arm64, runner: macos, triple: aarch64-apple-ios, file: libbirdokulo_map_ffi.dylib, ext: dylib }
+          - { platform: ios-sim-arm64, runner: macos, triple: aarch64-apple-ios-sim, file: libbirdokulo_map_ffi.dylib, ext: dylib }
           - { platform: android-arm64, runner: ubuntu-latest, triple: aarch64-linux-android, file: libbirdokulo_map_ffi.so, ext: so, ndk: aarch64-linux-android33-clang, pages: true }
           - { platform: android-x64, runner: ubuntu-latest, triple: x86_64-linux-android, file: libbirdokulo_map_ffi.so, ext: so, ndk: x86_64-linux-android33-clang, pages: true }
           - { platform: android-armv7, runner: ubuntu-latest, triple: armv7-linux-androideabi, file: libbirdokulo_map_ffi.so, ext: so, ndk: armv7a-linux-androideabi33-clang }
@@ -47,7 +47,7 @@ jobs:
           - { platform: linux-arm64, runner: ubuntu-24.04-arm, triple: aarch64-unknown-linux-gnu, file: libbirdokulo_map_ffi.so, ext: so }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/rustup
+      - uses: falkoss/starterpack/.github/actions/rustup@ecd773ca4e2203c50e1a99ce29de24acbc12ec79
       - name: Rust toolchain from rust-toolchain.toml, with the target
         shell: bash
         run: |
@@ -109,7 +109,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/rustup
+      - uses: falkoss/starterpack/.github/actions/rustup@ecd773ca4e2203c50e1a99ce29de24acbc12ec79
       - name: Rust toolchain from rust-toolchain.toml, with the Apple targets
         run: |
           rustup toolchain install
