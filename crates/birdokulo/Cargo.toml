@@ -27,7 +27,7 @@ pkg-fmt = "zip"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-birdokulo-http.workspace = true
+birdokulo-api.workspace = true
 birdokulo-service.workspace = true
 birdokulo-tui.workspace = true
 serde_json.workspace = true

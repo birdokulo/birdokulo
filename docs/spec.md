@@ -726,7 +726,7 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
 - No connection anywhere except what the operator configures; no telemetry.
 - **Logs:** the server logs nothing about a query – no query text, no coordinate, no header, no client address; only
   its start line. If access logs ever come, they hold route, status and duration only. A test keeps logging crates out
-  of `birdokulo-http` until then.
+  of `birdokulo-api` until then.
 - **Memory, explained** (2026-12-12; Germany, layout 2, 600 random addresses "street number, place", eight at a
   time): the server starts at 0.95 GB – the index file, read whole – and grows with the first queries, then stays.
   Two causes, measured: (1) each thread keeps the last typing-error automata, and one for two errors takes megabytes:

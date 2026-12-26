@@ -17,7 +17,7 @@ comments. Prototype: the index is built in memory from files in the intermediate
 | `crates/birdokulo-sources` | the source modules: official house coordinates (HK-DE), OpenStreetMap (`.osm.pbf`, with municipal boundaries), UTM → WGS 84; `geo`: boundaries, streets and buildings → the geo file |
 | `crates/birdokulo-store` | where the data comes from: files in the intermediate format, or index files – all but the houses in memory, those read from the file when needed (`--memory disk`, positional reads, no `unsafe`), or read whole (`--memory full`) |
 | `crates/birdokulo-service` | the workspace: every command and query; the **only** layer the interfaces use |
-| `crates/birdokulo-http` | HTTP/JSON with axum, described in OpenAPI by utoipa; serves the embedded web app |
+| `crates/birdokulo-api` | HTTP/JSON with axum, described in OpenAPI by utoipa; serves the embedded web app |
 | `crates/birdokulo-tui` | the terminal interface (ratatui) – keyboard and mouse; `map/`: the map in character cells, on the CPU (`docs/tui.md`) |
 | `crates/birdokulo` | the command line: `search`, `serve`, `tui`, `openapi` – each with `--data` |
 | `web/` | the web app: Vite, Svelte 5, TypeScript; types from `api/openapi.json` (openapi-typescript, openapi-fetch) |

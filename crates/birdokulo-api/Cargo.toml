@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 [package]
-name = "birdokulo-http"
+name = "birdokulo-api"
 description = "The open API of birdokulo: HTTP and JSON, described in OpenAPI, and the embedded web app"
 version.workspace = true
 edition.workspace = true

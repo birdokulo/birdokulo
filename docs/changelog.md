@@ -16,6 +16,18 @@ where no interface breaks: a new option and its default, a default that changes 
 [stability](stability.md#rules-before-10)), behaviour that differs, data to rebuild. `Nothing changes for hosts.`
 where nothing does. `scripts/release-version.py` refuses a release whose section lacks it.
 
+## [Unreleased]
+
+For hosts:
+
+- Nothing changes for hosts: routes, answers and commands stay as they are.
+
+Crates:
+
+- **Breaking** for programs that build on the crate: **`birdokulo-http` is now `birdokulo-api`**, as the HTTP interface
+  is called in every falkOSS project. Name `birdokulo-api` in `Cargo.toml` and `birdokulo_api` in the code; nothing in
+  it changed. The versions of `birdokulo-http` up to 0.4.1 stay on crates.io.
+
 ## [0.4.1] – 2026-12-23
 
 Kilometres on most motorways, and two known wrong answers put right.

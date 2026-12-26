@@ -50,7 +50,7 @@ jobs:
           - { target: aarch64-unknown-linux-gnu, runner: ubuntu-22.04-arm, ext: "", features: "birdokulo-map-prep/raster", geocoder: false, glibc: "2.35" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # birdokulo-http embeds the web app's build (crates/birdokulo-http/web/).
+      # birdokulo-api embeds the web app's build (crates/birdokulo-api/web/).
       # pnpm/action-setup needs npm, which only GitHub's runners bring.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: matrix.geocoder && runner.environment == 'self-hosted'
@@ -71,7 +71,7 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm build
-          test -f ../crates/birdokulo-http/web/index.html
+          test -f ../crates/birdokulo-api/web/index.html
       - uses: ./.github/actions/rustup
       - name: Rust toolchain from rust-toolchain.toml, with the target
         shell: bash

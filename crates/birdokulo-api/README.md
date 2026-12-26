@@ -1,4 +1,4 @@
-# birdokulo-http
+# birdokulo-api
 
 The open API of birdokulo: HTTP and JSON, described in OpenAPI, and the embedded web app.
 
@@ -9,7 +9,7 @@ A building block of the `birdokulo` command; its API follows birdokulo's needs a
 
 ```toml
 [dependencies]
-birdokulo-http = "0.1"
+birdokulo-api = "0.4"
 ```
 
 Documentation: https://birdokulo.dev/ · Source: https://github.com/birdokulo/birdokulo ·

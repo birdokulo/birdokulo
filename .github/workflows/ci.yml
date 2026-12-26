@@ -34,7 +34,7 @@ jobs:
     runs-on: ${{ matrix.os == 'macos-latest' && fromJSON(needs.macos.outputs.runner) || matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The web app first: birdokulo-http embeds its build (crates/birdokulo-http/web/).
+      # The web app first: birdokulo-api embeds its build (crates/birdokulo-api/web/).
       # pnpm/action-setup needs npm, which only GitHub's runners bring.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: runner.environment == 'self-hosted'
@@ -80,8 +80,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo package --locked --workspace --exclude birdokulo-map-ffi --exclude birdokulo-map-wasm
-          cargo package --list --locked -p birdokulo-http | grep -qx web/index.html \
-            || { echo "::error::birdokulo-http is packed without its web app"; exit 1; }
+          cargo package --list --locked -p birdokulo-api | grep -qx web/index.html \
+            || { echo "::error::birdokulo-api is packed without its web app"; exit 1; }
 
   # Windows: the index store's reads at positions (`seek_read`) and a new index file renamed over one the server holds
   # open (docs/operation.md, "Changing the data") – the store and the core it reads with, not the whole workspace.

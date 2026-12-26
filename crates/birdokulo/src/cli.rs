@@ -6,7 +6,7 @@ use std::{io::Write, path::PathBuf};
 
 use clap::{Args, Parser, Subcommand};
 
-use birdokulo_http::{BatchAsked, BatchItem, HitView, LocatedView};
+use birdokulo_api::{BatchAsked, BatchItem, HitView, LocatedView};
 use birdokulo_service::{Files, LocateOptions, Workspace};
 
 /// Free, self-hosted geocoding – official address data and OpenStreetMap, in Rust.
@@ -351,7 +351,7 @@ pub fn main() -> anyhow::Result<()> {
                 }
                 count += items.len();
                 let asked = BatchAsked { items, limit: Some(limit), include: Some(include.clone()) };
-                for answer in birdokulo_http::answer_batch(&workspace, &asked)?.results {
+                for answer in birdokulo_api::answer_batch(&workspace, &asked)?.results {
                     writeln!(out, "{}", serde_json::to_string(&answer)?)?;
                 }
             }
@@ -403,9 +403,9 @@ pub fn main() -> anyhow::Result<()> {
                 .worker_threads(threads)
                 .enable_all()
                 .build()?
-                .block_on(birdokulo_http::serve(workspace, address, !no_web, ready))?;
+                .block_on(birdokulo_api::serve(workspace, address, !no_web, ready))?;
         }
-        Command::Openapi => println!("{}", birdokulo_http::openapi()),
+        Command::Openapi => println!("{}", birdokulo_api::openapi()),
     }
     Ok(())
 }

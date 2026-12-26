@@ -34,7 +34,7 @@ birdokulo tui --data bb-be.birdokulo         # or search in the terminal (--map 
 
 | Path | What |
 |---|---|
-| [crates/](crates/) | the Rust core: `birdokulo-core` (the domain), `-store`, `-service` (the one layer every interface uses), `-http` (HTTP/JSON), `-tui` (terminal), `birdokulo` (the command line) |
+| [crates/](crates/) | the Rust core: `birdokulo-core` (the domain), `-store`, `-service` (the one layer every interface uses), `-api` (HTTP/JSON), `-tui` (terminal), `birdokulo` (the command line) |
 | [crates/](crates/) `birdokulo-map*` | the map engine: tile format, preparation and tile server, the wgpu renderer, its C ABI and WebAssembly binding – [docs/map.md](docs/map.md) |
 | [packages/](packages/) | the SDKs for apps – the geocoder's client and the map: the Flutter package `birdokulo_sdk` and the TypeScript SDK `@birdokulo/sdk`, each with its example |
 | [web/](web/) | the web app – Svelte and TypeScript, embedded into the binary |

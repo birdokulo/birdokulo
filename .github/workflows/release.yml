@@ -20,7 +20,7 @@
 #     packaging/Containerfile.raster: the glibc program with Mesa's lavapipe) with its attestation, its digest appended
 #     to the release notes,
 #   – the Flutter package on pub.dev (automated publishing, environment `pub-dev`).
-# No test or lint runs here; only what a package ships built is built again: the web app (birdokulo-http packs it) and
+# No test or lint runs here; only what a package ships built is built again: the web app (birdokulo-api packs it) and
 # the SDK with its WASM core. The container's attestation failed in 0.2.1 (Docker's credentials were missing; fixed
 # since, OPEN until the next release).
 # One approval for everything that publishes (since 0.3.1): the job `approve` waits in the environment `release`, whose
@@ -133,7 +133,7 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # birdokulo-http packs the web app's build (crates/birdokulo-http/web/), so it is built first – as in CI.
+      # birdokulo-api packs the web app's build (crates/birdokulo-api/web/), so it is built first – as in CI.
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
         with:
           package_json_file: web/package.json
@@ -145,7 +145,7 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm build
-          test -f ../crates/birdokulo-http/web/index.html
+          test -f ../crates/birdokulo-api/web/index.html
       - name: Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install
       - uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18 # v1.0.5
@@ -160,7 +160,7 @@ jobs:
               "https://crates.io/api/v1/crates/$1/$VERSION" >/dev/null 2>&1
           }
           # The map crates before birdokulo-tui, which draws with birdokulo-map (since 0.2.5).
-          for name in birdokulo-core birdokulo-store birdokulo-sources birdokulo-service birdokulo-http \
+          for name in birdokulo-core birdokulo-store birdokulo-sources birdokulo-service birdokulo-api \
                       birdokulo-map-format birdokulo-map birdokulo-tui birdokulo birdokulo-map-prep; do
             if there "$name"; then echo "$name $VERSION is on crates.io already"; continue; fi
             cargo publish --locked --no-verify -p "$name"

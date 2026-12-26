@@ -13,7 +13,7 @@ homepage = "https://birdokulo.dev/"
 
 # Exact versions, each the newest that is at least 14 days old (scripts/check-age.py).
 [workspace.dependencies]
-birdokulo-http = { path = "crates/birdokulo-http", version = "0.4.1" }
+birdokulo-api = { path = "crates/birdokulo-api", version = "0.4.1" }
 birdokulo-service = { path = "crates/birdokulo-service", version = "0.4.1" }
 birdokulo-core = { path = "crates/birdokulo-core", version = "0.4.1" }
 # Without the renderer by default (feature `gpu`): the crates that draw on the GPU ask for it.
