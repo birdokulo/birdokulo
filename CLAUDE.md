@@ -51,6 +51,7 @@ repository of their own.
 - **MIT** for what other apps embed: `birdokulo-map`, `-map-format`, `-map-ffi`, `-map-wasm`, `packages/flutter`,
   `packages/ts` (the examples stay AGPL) – decided by the partners (2026-12-12). The label font (Noto Sans)
   is OFL-1.1.
+- **MIT** for the API's description, too (`api/openapi.json`, its `info.license`); **CC BY 4.0** for the text in `docs/`.
 - `docs/assets/`
   and `web/public/favicon.svg`
   are copies from `birdokulo/brand` under CC BY-ND 4.0 – update them by copying, never edit them here.

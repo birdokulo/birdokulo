@@ -26,7 +26,8 @@ use birdokulo_service::{AppError, LocateOptions, Options, Quality, Query as Aske
 #[openapi(
     info(
         title = "birdokulo",
-        description = "The open API of birdokulo: free, self-hosted geocoding – official address data and OpenStreetMap, in Rust."
+        description = "The open API of birdokulo: free, self-hosted geocoding – official address data and OpenStreetMap, in Rust.",
+        license(name = "MIT", identifier = "MIT")
     ),
     paths(
         search,
