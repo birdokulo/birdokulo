@@ -21,9 +21,10 @@ scripts/check-age.py                                                  # after ch
 
 - **One core, many interfaces:** the terminal interface, the API and the command line work through `birdokulo-service`
   only; the web app and the apps use the API.
-- **Dependencies:** exact versions (`=` in `Cargo.toml`, no `^` in `package.json`), the newest that is at least 14
-  days old – `scripts/check-age.py` for Cargo, `minimumReleaseAge` in `web/pnpm-workspace.yaml` for pnpm; a fix for
-  a security advisory may be younger.
+- **Dependencies:** open ranges in `Cargo.toml` (`"1.0.228"`, not `"=1.0.228"`), pinned by `Cargo.lock` – only
+  `birdokulo-map-ffi` and `-map-wasm`, which are not on crates.io, name exact versions; exact versions in
+  `package.json`. Each the newest that is at least 14 days old – `scripts/check-age.py` for Cargo, `minimumReleaseAge`
+  in `web/pnpm-workspace.yaml` for pnpm; a fix for a security advisory and falkOSS's own packages may be younger.
 - **The TUI** can be used with the keyboard alone and with the mouse: a click does what the key does.
 - **Changelog:** a change others notice gets a line under `## [Unreleased]` in `docs/changelog.md`; what an app
   embedding the map or a server's operator sees change goes under **For hosts:** – a release without that part is

@@ -19,7 +19,7 @@ birdokulo-map.workspace = true
 birdokulo-map-format.workspace = true
 ratatui.workspace = true
 thiserror.workspace = true
-unicode-width = "=0.2.2"
+unicode-width = "0.2.2"
 
 [lints]
 workspace = true
