@@ -29,7 +29,7 @@ interface's keys – may change in any release.
 ## Rules before 1.0
 
 - **A breaking change only in a minor release** (0.2 → 0.3), never in a patch release (0.2.0 → 0.2.1). Each is named
-  in the [changelog](changelog.md) with what to do.
+  in the [changelog](https://birdokulo.dev/changelog.html) with what to do.
 - **No backward compatibility before 1.0:** a release may change the HTTP API, the C ABI, the SDKs and the file
   formats; what changed and what to do is in the changelog. Clients ignore fields they do not know; a field that may
   be empty is always there, `null` where empty.
@@ -59,7 +59,7 @@ interface's keys – may change in any release.
 - **"For hosts" in every release:** each release's notes have a section "For hosts" – what an app embedding the map
   or a server operator sees change, even where no interface breaks: new options and their defaults, defaults that
   change, behaviour that differs, formats a host must rebuild data for, what to do. "Nothing changes for hosts." where
-  nothing does ([changelog](changelog.md), how sections are written).
+  nothing does ([changelog](https://birdokulo.dev/changelog.html), how sections are written).
 
 From 1.0 on: [semantic versioning](https://semver.org/) for everything listed above.
 
@@ -90,7 +90,7 @@ The formats of 0.3 are **tile format 8** (`.bmt`, `.bmap`; since 0.2.0) and **in
 ## The way to 1.0
 
 **(rough plan, OPEN: maintainer)** – derived from the [spec](spec.md) (§ 1 order of work, § 11 open points) and the
-open points of the [changelog](changelog.md); no dates.
+open points of the [changelog](https://birdokulo.dev/changelog.html); no dates.
 
 1. **Interfaces settled:** the HTTP API `/api/v1`, the command line, the C ABI and WASM exports, the SDKs, the tile
    format and the index layout reviewed once more and frozen – what 1.0 keeps under semantic versioning.

@@ -1,6 +1,6 @@
 # Changelog
 
-The changes of all of birdokulo, this package's among them: [docs/changelog.md](https://github.com/birdokulo/birdokulo/blob/main/docs/changelog.md).
+The changes of all of birdokulo, this package's among them: [CHANGELOG.md](https://github.com/birdokulo/birdokulo/blob/main/CHANGELOG.md).
 
 ## 0.1.2
 

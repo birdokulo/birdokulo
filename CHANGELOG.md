@@ -1,32 +1,44 @@
----
-title: Changelog
-nav_order: 10
----
-
 # Changelog
 
 What changed from release to release – newest first. A release (`.github/workflows/release.yml`) takes its notes from
 its section here: a heading `## [x.y.z] – YYYY-MM-DD` with the version the code has (`scripts/release-version.py`).
-Changes collect under `## [Unreleased]` until the release renames it.
+Changes collect under `## [Unreleased]` until the release renames it. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), with the project's own parts; the page
+[birdokulo.dev/changelog.html](https://birdokulo.dev/changelog.html) is made from this file.
 
 How a section is written: a sentence or two on what the release brings, then the changes by part (`Map engine:`,
 `Geocoder:`, `Map preparation:`, `Release:` …), breaking changes marked **Breaking** with what to do. Since 0.3.1
 every section has a part **`For hosts:`** – what an app that embeds the map, or a server's operator, sees change even
 where no interface breaks: a new option and its default, a default that changes (announced a minor release ahead,
-[stability](stability.md#rules-before-10)), behaviour that differs, data to rebuild. `Nothing changes for hosts.`
+[stability](https://birdokulo.dev/stability.html#rules-before-10)), behaviour that differs, data to rebuild. `Nothing changes for hosts.`
 where nothing does. `scripts/release-version.py` refuses a release whose section lacks it.
 
 ## [Unreleased]
 
 For hosts:
 
-- Nothing changes for hosts: routes, answers and commands stay as they are.
+- Routes, answers and commands stay as they are.
+- **The API's description is MIT** (`api/openapi.json`, `info.license`): every client may generate code from it.
 
 Crates:
 
 - **Breaking** for programs that build on the crate: **`birdokulo-http` is now `birdokulo-api`**, as the HTTP interface
   is called in every falkOSS project. Name `birdokulo-api` in `Cargo.toml` and `birdokulo_api` in the code; nothing in
-  it changed. The versions of `birdokulo-http` up to 0.4.1 stay on crates.io.
+  it changed. The published versions of `birdokulo-http` stay on crates.io.
+- **The crates name open ranges** of what they depend on (`"1.0.228"`, not `"=1.0.228"`), so that other programs can
+  build them in. The programs are built with the versions of `Cargo.lock`, as before.
+
+Documentation:
+
+- **The text of the documentation is CC BY 4.0**, free to move into other texts.
+- The changelog is `CHANGELOG.md` in the repository's root; its page stays
+  [birdokulo.dev/changelog.html](https://birdokulo.dev/changelog.html).
+
+Release:
+
+- A release before 1.0 is marked as a pre-release on GitHub. It stops before anything is published if crates.io does not
+  know a crate, or if nobody is named to approve it.
+- The advisories for the locked dependencies are checked every day.
 
 ## [0.4.1] – 2026-12-23
 
@@ -39,13 +51,13 @@ For hosts:
 - **A kilometre that does not exist or is not known gives no answer** (`A7 km 500` – the count jumps from 367 to 524),
   where the search went on and found an address that only looked alike.
 - **The geo file's format does not change before 2027-04-01**, as the index's and the tiles'
-  ([stability](stability.md#how-long-the-file-formats-stay-valid)).
+  ([stability](https://birdokulo.dev/stability.html#how-long-the-file-formats-stay-valid)).
 
 Geocoder:
 
 - **Motorway kilometres where no marker stands:** measured along the road between markers up to 80 km apart and up to
   20 km beyond the last. 70 % of Germany's motorways have a kilometre, 41 % before; 99 % within 0.1 km where checked
-  against markers left out ([spec § 7.4](spec.md#74-the-geo-file)). Still `interpolated`.
+  against markers left out ([spec § 7.4](https://birdokulo.dev/spec.html#74-the-geo-file)). Still `interpolated`.
 - **"Rostok" is Rostock**, not a monument with that word in its name: a rare word one typing error from a town of 10,000
   addresses.
 - **"Feldberg Schwarzwald" is the mountain**; "Feldberg (Schwarzwald)" and "Feldberg" stay the municipality.
@@ -59,7 +71,7 @@ own objects are searched with the rest; thousands of questions go in one call.
 For hosts:
 
 - **Everything new needs a new file or a new build, nothing old does:** the areas come from a geo file (`birdokulo geo`,
-  `--geo`; [building the data](build-data.md#the-geo-file)) beside the index; index files of 0.2.1 to 0.3.1 stay valid
+  `--geo`; [building the data](https://birdokulo.dev/build-data.html#the-geo-file)) beside the index; index files of 0.2.1 to 0.3.1 stay valid
   (layout 3). Without `--geo` answers stay as they were – but for coordinates typed into the search (next point).
 - **New values of `quality`:** `area`, `crossing` and `kilometre` (only with a geo file) and `point`: a coordinate as
   query of `/api/v1/search` was answered with nothing, now with that point and the addresses nearest to it. A client
@@ -75,16 +87,16 @@ For hosts:
 Geocoder:
 
 - **`GET /api/v1/locate`** and `birdokulo locate`: areas, nearest address, street and objects of a point;
-  `include=areas` is the quick question ([spec § 5.8](spec.md#58-what-lies-at-a-point)).
+  `include=areas` is the quick question ([spec § 5.8](https://birdokulo.dev/spec.html#58-what-lies-at-a-point)).
 - **The building's address:** with a geo file built with `--buildings`, a point in a building gets that building's
   address, not the nearest one.
 - **`POST /api/v1/batch`** and `birdokulo batch`: up to 10,000 texts and points in one call.
 - **Queries that are no address:** coordinates (decimal, degrees, UTM), crossings, motorway kilometres, counties, states,
-  postcodes, national parks ([spec § 5.9](spec.md#59-queries-that-are-no-address)).
+  postcodes, national parks ([spec § 5.9](https://birdokulo.dev/spec.html#59-queries-that-are-no-address)).
 - **Nature:** peaks, waters, islands, woods and named spots among the named places
-  ([spec § 5.6](spec.md#56-named-places)).
+  ([spec § 5.6](https://birdokulo.dev/spec.html#56-named-places)).
 - **Missing postcodes** of houses and named places come from the postcode areas, marked `postcode_from_area`.
-- **Objects of one's own** from GeoJSON, `--objects` ([spec § 7.5](spec.md#75-objects-of-ones-own)).
+- **Objects of one's own** from GeoJSON, `--objects` ([spec § 7.5](https://birdokulo.dev/spec.html#75-objects-of-ones-own)).
 
 SDKs and web app:
 
@@ -98,12 +110,12 @@ Fixed:
 
 Quality:
 
-- A test set with known answers, asked in CI ([quality](quality.md)).
+- A test set with known answers, asked in CI ([quality](https://birdokulo.dev/quality.html)).
 
 Data:
 
 - **Berlin test data published:** [`testdata-berlin-2026-12`](https://github.com/birdokulo/birdokulo/releases/tag/testdata-berlin-2026-12)
-  – index and 2D base map of Berlin under the ODbL 1.0, built with 0.3.1 ([building the data](build-data.md#test-data-berlin)).
+  – index and 2D base map of Berlin under the ODbL 1.0, built with 0.3.1 ([building the data](https://birdokulo.dev/build-data.html#test-data-berlin)).
 
 Release:
 
@@ -183,7 +195,7 @@ Geocoder:
   `state: null`). It now has the `state` and `country` of the key with the most addresses, and `municipality_key`
   stays `null` where the keys differ. Germany (index of 0.3.0): place answers without a state for 842 place names,
   244 of 1,163 before, 2 now (Hallein and Riehen, across the border). `null` remains only where no address of a place
-  has a key (docs: [API](api.md)).
+  has a key (docs: [API](https://birdokulo.dev/api.html)).
 - **A typing error in the place beside a street or a name** "Kassl Rathaus" is the town hall of Kassel, no
   longer "Rathaus Kastl". Among answers whose place was typed with an error, those in a place less than a tenth the
   size of the biggest one at the same distance count the error twice (spec § 5.4). Germany (index of 0.3.0, new
@@ -199,7 +211,7 @@ Data:
 
 - **Map tiles every month:** the workflow *Map data* runs on the 4th of each month into a draft release
   `map-YYYY-MM` that a maintainer publishes; a run finding the month's release stops before building. The notes and
-  [building the data](build-data.md#published-tile-sets) state that published tile sets are under the ODbL 1.0.
+  [building the data](https://birdokulo.dev/build-data.html#published-tile-sets) state that published tile sets are under the ODbL 1.0.
 - **Build metadata** (above) in both preparation programs; the workflow *Data* attaches each index file's
   `.meta.json`.
 - **Building the data** has a fixed, reproducible guide for the index (pinned release, exact commands, sources and
@@ -211,9 +223,9 @@ Release:
 
 - **"For hosts"** in every release's notes, checked by `scripts/release-version.py`; until 1.0 new visible behaviour
   of the map engine comes as an option first and becomes the default in a later minor release
-  ([stability](stability.md#rules-before-10)). How long tile format 8 and index layout 3 stay valid: not
+  ([stability](https://birdokulo.dev/stability.html#rules-before-10)). How long tile format 8 and index layout 3 stay valid: not
   changed before 2027-04-01, a change announced a minor release ahead, the previous tile format served and built
-  for 6 months after it ([stability](stability.md#how-long-the-file-formats-stay-valid)); a rough plan to 1.0
+  for 6 months after it ([stability](https://birdokulo.dev/stability.html#how-long-the-file-formats-stay-valid)); a rough plan to 1.0
   (OPEN: maintainer).
 
 ## [0.3.0] – 2026-12-17
@@ -237,12 +249,12 @@ Map engine:
 - **World wrap:** `Camera::wrap` and `MapState::set_wrap` – the centre goes round the world at 180°, flights take the
   shorter way across it.
 - **Labels in cells:** `cell_labels::place` and `MapState::place_cell_labels` place the map's labels on a grid of
-  character cells, GPU-free, without fading ([map](map.md#labels-in-cells)).
+  character cells, GPU-free, without fading ([map](https://birdokulo.dev/map.html#labels-in-cells)).
 - **Breaking (Rust API):** `Camera` has the fields `pixel_aspect` and `wrap`; `format::LabelView` is the same type
   as `format::Label`. The C ABI and WASM are unchanged.
 - **Host lines and polygons draped on the terrain:** in 3D they are cut along the terrain's grid where the ground
   departs from a straight edge or a flat triangle by more than 2 m, so a long edge over a hill follows the ground
-  instead of running through it; 2D is unchanged. See [Host layers](map.md#host-layers), "Draped on the terrain".
+  instead of running through it; 2D is unchanged. See [Host layers](https://birdokulo.dev/map.html#host-layers), "Draped on the terrain".
 - **Clusters on the GPU:** the points and clusters of a level a layer clusters at live in buffers of their own, the
   counts as glyphs, projected in the vertex shader as unclustered points since 0.2.6; only points with labels are
   still projected on the CPU (their labels collide with the map's there).
@@ -258,7 +270,7 @@ Map preparation:
   way; house numbers on ways are delta-coded in blocks, and a house number takes 16 bytes instead of 24; the batches
   of node ids reuse one buffer. Germany with buildings (`--buildings --building-bands 16 --water`): peak RSS 2.8 GB on
   Linux (3.2 GB with the nine neighbours' context); on macOS peak footprint 4.2 GB (0.2.6: 5.3 GB), with the nine neighbours' context 4.9 GB (0.2.6: 5.6 GB) –
-  [map: memory of the preparation, 0.3.0](map.md#memory-of-the-preparation-030-2026-12-16).
+  [map: memory of the preparation, 0.3.0](https://birdokulo.dev/map.html#memory-of-the-preparation-030-2026-12-16).
 - The tiles are unchanged: byte for byte those of 0.2.6, with and without the neighbours' context.
 
 Release:
@@ -293,19 +305,19 @@ Terminal interface:
 
 - **The engine's tile cache:** decoded tiles stay in `birdokulo_map::TileCache` – the same cache and eviction as the
   GPU map's (64 MB, at most 4096 tiles, least recently used out first); frames are unchanged. Camera and names stay
-  the terminal's own (**OPEN**, see [TUI](tui.md)).
+  the terminal's own (**OPEN**, see [TUI](https://birdokulo.dev/tui.html)).
 
-See [TUI](tui.md); what was not tried in a terminal is marked **OPEN** there.
+See [TUI](https://birdokulo.dev/tui.html); what was not tried in a terminal is marked **OPEN** there.
 
 Map engine:
 
 - **Host layers test depth in 3D:** hills hide points, lines, polygons and raster layers of the host behind them
   (and buildings more than 60 m in front of a point); a cluster's count goes with its disc, a host label is left out
   where its point is hidden. `"depth_test": false` in a layer's style draws it as before; 2D is unchanged. See
-  [Host layers](map.md#host-layers), "Depth".
+  [Host layers](https://birdokulo.dev/map.html#host-layers), "Depth".
 - **Points projected on the GPU:** points of a layer that are not clustered at the current zoom live in buffers of
   their own and are projected in the vertex shader – 50 000 points cost about a third of the CPU time per frame they
-  did (measured with the `layers` example; numbers in [Host layers](map.md#host-layers)).
+  did (measured with the `layers` example; numbers in [Host layers](https://birdokulo.dev/map.html#host-layers)).
 - **Labels fade** in and out across frames (200 ms by default, `set_label_fade`; 0: as before). Jumps and the
   first frame show labels at once, so snapshots and raster tiles are unchanged. C ABI **1.5**:
   `birdokulo_map_set_label_fade`, `_label_fade`; WASM, the TypeScript SDK (`labelFade`, `setLabelFade`) and the
@@ -314,7 +326,7 @@ Map engine:
 - **`MapState`: the map without wgpu.** Camera state and animations, tile selection, the tile cache (`TileCache`,
   generic over `CachedTile`) and label placement with fading moved out of `Map` into `MapState`, which builds without
   the feature `gpu`; `Map` owns one and adds only what draws. `Map`'s API, the C ABI (still 1.5) and WASM are
-  unchanged; the snapshot views are byte-identical. See [Architecture](map.md#architecture).
+  unchanged; the snapshot views are byte-identical. See [Architecture](https://birdokulo.dev/map.html#architecture).
 - The SwapChainPanel host program (Windows, XAML island) makes its C++/WinRT projection from the SDK's union
   metadata, which holds the XAML hosting classes – it did not compile before (OPEN until the next CI run).
 
@@ -324,8 +336,8 @@ Map preparation:
   6.1 GB RSS (0.2.5: 7.6–8.5 GB, 8.5–8.8 GB); with the nine neighbours as `--context` 5.6 / 6.6 GB (9.2 / 9.3 GB) –
   so it should fit a machine with 8 GB (not tried on one: **OPEN**). Node ids, node positions and the points of
   lines, areas and label lines are kept delta-coded; lines are joined before the node pass; the extract is read in
-  chunks of blocks, in the order of the file. See [build the data](build-data.md#2d-base) and
-  [map](map.md#memory-of-the-preparation-026-2026-12-16).
+  chunks of blocks, in the order of the file. See [build the data](https://birdokulo.dev/build-data.html#2d-base) and
+  [map](https://birdokulo.dev/map.html#memory-of-the-preparation-026-2026-12-16).
 - **Deterministic:** the same extract gives the same tiles, byte for byte (the line joining varied by a few hundred
   lines between runs before).
 - `--strips` applies to every zoom level (it halved level by level, which made z11 and z12 the peak).
@@ -352,7 +364,7 @@ Terminal interface:
   marked on it and a selected one centred; Tab focuses it (arrows or `hjkl` move, `+`/`-` and the wheel zoom, drag
   moves), a click searches the addresses near that point, F4 hides it; in a window narrower than 100 columns it sits
   below the results (from 32 rows) or is hidden. The attribution of the tile set is shown below it. See
-  [TUI](tui.md).
+  [TUI](https://birdokulo.dev/tui.html).
 - **Three looks** (`--look`, `v`):
   - *blocks*: everything into a raster of 2 × 4 dots per cell – areas, buildings, roads as wide as the theme makes
     them with their casings, dashed railways and paths – and each cell becomes the block character for its two

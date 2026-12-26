@@ -34,5 +34,5 @@ The project publishes no index files for now – build your own index file and m
 map tiles of Germany are built monthly into a draft release a maintainer publishes, and a small Berlin set serves
 for tests.
 Where the data comes from: [Sources](sources.md). How well it answers: [Quality](quality.md). The API: [API](api.md). The design: [Specification](spec.md).
-The map: [Map](map.md). What changed: [Changelog](changelog.md). The code:
+The map: [Map](map.md). What changed: [Changelog](https://birdokulo.dev/changelog.html). The code:
 [github.com/birdokulo/birdokulo](https://github.com/birdokulo/birdokulo).
