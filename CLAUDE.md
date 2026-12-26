@@ -78,3 +78,8 @@ cargo fmt --check && cargo clippy --all-targets && cargo test && cargo deny chec
 
 Shaders: naga (in `cargo test`) does not check uniformity, browsers do – after changing `map.wgsl`, open the web
 example once (WebGPU and `?gl`).
+
+## Deviations from falkOSS practices
+
+- `macos-runner`: jobs that need an iOS simulator (`map-hosts.yml`, `map.yml`) name GitHub's Mac; the project's own
+  has none.
