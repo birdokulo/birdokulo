@@ -5,3 +5,7 @@ packages:
   - examples/*
 savePrefix: ""
 minimumReleaseAge: 20160
+# parse5 below 8.1.1 has a denial of service (GHSA-wp8c-jm64-5g84); the Solid example's JSX compiler still asks for 7.
+# Used only while building. To be dropped once babel-plugin-jsx-dom-expressions names a fixed version.
+overrides:
+  parse5: 8.1.1
