@@ -15,6 +15,9 @@
 
 pub mod archive;
 pub mod drape;
+mod triangulate;
+
+pub use triangulate::triangulate;
 
 use std::fmt;
 use std::ops::Range;

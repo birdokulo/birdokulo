@@ -986,7 +986,7 @@ refuses more than 64 MiB of output (`MAX_TILE_LEN`), so a hostile tile cannot ex
 
 - **Coordinates** are tile-local, `0..4096` (`EXTENT`), `i16`, so geometry may reach outside the tile (lines carry a
   buffer of 192 units so joins at the edge are right; the client clips each tile to its square with a scissor).
-- **Fill vertex** (8 bytes): `x: i16, y: i16, class: u16, reserved: u16`. Fills are triangulated (earcut).
+- **Fill vertex** (8 bytes): `x: i16, y: i16, class: u16, reserved: u16`. Fills are triangulated (by cutting off ears, as earcut does).
 - **Line vertex** (8 bytes): `x: i16, y: i16, ex: i8, ey: i8, class: u8, reserved: u8`. Every point of a line is
   stored twice, with the extrusion vector (miter, clamped to 2, × 63) pointing to either side; the vertex shader
   moves it by half the line width in **pixels**, so widths stay constant while zooming. Two triangles per segment.
@@ -1151,7 +1151,7 @@ the z14 tiles (reading each tile back with `Tile::decode`, or creating it).
 - **Roofs** (`roofs.rs`, `roof:shape`, `roof:height`/`roof:levels`, `roof:orientation`, `roof:direction`):
   skillion, gabled, hipped, half-hipped, gambrel, mansard and round are the lowest of a few planes over the
   footprint's oriented bounding box (round: tangent planes), so they work on any footprint: the footprint is clipped
-  per plane (Sutherland–Hodgman) and each region triangulated (earcut); walls get extra points where the lowest
+  per plane (Sutherland–Hodgman) and each region triangulated; walls get extra points where the lowest
   plane changes. Pyramidal and cone are fans to the centroid, dome and onion rings drawn in towards it.
   `building:shape=sphere` is an ellipsoid between `min_height` and `height` (the Fernsehturm's ball),
   `building:shape=cone|pyramid` makes the whole part roof. Without `roof:height`: dome = radius, onion = 1.5 ×,
@@ -1192,7 +1192,7 @@ the z14 tiles (reading each tile back with `Tile::decode`, or creating it).
   `bu-core3d` (GML 3.2, EPSG:7423) and sells the CityGML; Thüringen's downloads were off from 2026-11-20 to 2026-12-14.
   `birdokulo-map-prep lod2-check --lod2 …` only reads and counts. UTM → lon/lat with the Krüger series on GRS80 (zone 32 or 33 from `srsName`); checked against PROJ (`cs2cs`,
   7 points in zones 32 and 33, within 1e-8°, test `utm_inverse`).
-  Each surface gets its Newell normal and is triangulated with earcut in the plane of its two largest axes; roofs
+  Each surface gets its Newell normal and is triangulated in the plane of its two largest axes; roofs
   are turned to face up, walls away from the building's centre. Heights are relative to the lowest ground surface;
   on terrain see below. Where a LoD2 building exists, every OSM building with a point inside its footprint is
   dropped (grid index; three points inside the OSM outline – `geom::interior_points`, the middle of the widest
@@ -1961,7 +1961,7 @@ pick a colour from the layer's table and, for points, a symbol, so changing the 
 data again. Limits: 65 536 tokens; labels at most 64 characters.
 
 **Drawing.** Features are bucketed by z10 tiles (by the centre of their box) in f32 tile units – no precision loss
-at any zoom –, polygons triangulated with earcutr. Lines and outlines are segments widened on the screen (so their
+at any zoom –, polygons triangulated as in the tiles. Lines and outlines are segments widened on the screen (so their
 width is in pixels at every pitch). Points are discs, rings or symbols drawn as quads of a fixed pixel size; since
 0.2.6 they are bucketed by z10 tiles too, written into buffers of their own (again when the points, their look, the
 symbols or the terrain change) and projected in the vertex shader – a frame does no work per point on the CPU.

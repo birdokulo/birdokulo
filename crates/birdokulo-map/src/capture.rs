@@ -106,7 +106,7 @@ impl Capture {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn wait(&self, device: &wgpu::Device) -> Result<Vec<u8>, MapError> {
         device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| MapError::Frame(e.to_string()))?;
-        pollster::block_on(self.rgba())
+        crate::block_on(self.rgba())
     }
 
     /// The PNG of the pixels once they are back.

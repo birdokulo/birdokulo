@@ -29,6 +29,9 @@ Crates:
   build them in. The programs are built with the versions of `Cargo.lock`, as before.
 - The command line and its errors are `kernoid-runtime`'s, no longer clap's and anyhow's: the same commands, options,
   defaults and exit codes.
+- `birdokulo-map-format` has `triangulate`: polygons with holes into triangles, by the method of
+  [earcut](https://github.com/mapbox/earcut). The engine and the map preparation use it in place of `earcutr`; tiles and
+  pictures stay the same. `pollster` gave way to a few lines of the engine's own.
 
 Documentation:
 

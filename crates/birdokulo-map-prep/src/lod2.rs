@@ -155,7 +155,9 @@ fn triangulate(rings: &[Vec<[f64; 3]>], normal: [f64; 3]) -> Vec<u32> {
             coords.push(p[v]);
         }
     }
-    earcutr::earcut(&coords, &holes, 2).map(|t| t.into_iter().map(|i| i as u32).collect()).unwrap_or_default()
+    birdokulo_map_format::triangulate(&coords, &holes)
+        .map(|t| t.into_iter().map(|i| i as u32).collect())
+        .unwrap_or_default()
 }
 
 /// Where a CityGML document is: a file, an entry of a ZIP file, or – for a ZIP inside a ZIP (Bremen) – every

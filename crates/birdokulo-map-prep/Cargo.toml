@@ -25,17 +25,15 @@ pkg-fmt = "zip"
 
 [features]
 # `serve --raster`: raster images drawn on the server by the map engine (wgpu; a GPU or a software adapter).
-raster = ["dep:birdokulo-map", "dep:png", "dep:pollster"]
+raster = ["dep:birdokulo-map", "dep:png"]
 
 [dependencies]
 birdokulo-map = { workspace = true, optional = true, features = ["gpu"] }
-earcutr = "0.5.0"
 flate2 = "1.1.11"
 birdokulo-map-format.workspace = true
 kernoid-runtime = { workspace = true, features = ["cli", "error"] }
 osmpbf.workspace = true
 png = { version = "0.18.1", optional = true }
-pollster = { version = "1.0.1", optional = true }
 rayon = "1.12.0"
 serde_json.workspace = true
 

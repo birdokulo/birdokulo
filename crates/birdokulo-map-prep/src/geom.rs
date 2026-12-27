@@ -542,7 +542,7 @@ pub fn push_line(tile: &mut Tile, class: u8, pts: &[Q]) {
     }
 }
 
-/// Triangulates a polygon (outer ring and holes, tile-local) with earcut and appends it; with a terrain grid and a
+/// Triangulates a polygon (outer ring and holes, tile-local) and appends it; with a terrain grid and a
 /// tolerance (metres), cut along the grid where the terrain under it bends (see `birdokulo_map_format::drape`).
 pub fn push_polygon(tile: &mut Tile, class: Class, rings: &[Vec<Q>], terrain: Option<(&TerrainGrid, f64)>) {
     let mut coords: Vec<f64> = Vec::new();
@@ -566,7 +566,7 @@ pub fn push_polygon(tile: &mut Tile, class: Class, rings: &[Vec<Q>], terrain: Op
             coords.push(q[1] as f64);
         }
     }
-    let Ok(triangles) = earcutr::earcut(&coords, &holes, 2) else { return };
+    let Some(triangles) = birdokulo_map_format::triangulate(&coords, &holes) else { return };
     if triangles.is_empty() {
         return;
     }
@@ -707,7 +707,7 @@ mod tests {
             })
             .sum();
         assert!((area - 512.0 * 256.0).abs() < 1e-6);
-        // Flat ground: the two triangles of earcut stay.
+        // Flat ground: the two triangles stay.
         let flat = TerrainGrid::from_metres(&vec![3.0; TERRAIN_SIZE * TERRAIN_SIZE]).unwrap();
         let mut tile = Tile::default();
         push_polygon(&mut tile, Class::Water, &[vec![[0, 0], [512, 0], [512, 256], [0, 256]]], Some((&flat, 0.1)));

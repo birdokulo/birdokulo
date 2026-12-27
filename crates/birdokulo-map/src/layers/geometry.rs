@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Lines and polygons of a host layer, cut into buckets (the tile of level [`BUCKET_ZOOM`] under the middle of each
 //! feature's box): coordinates relative to the bucket in its tile units (`f32`, exact enough at every zoom, and the
-//! camera's matrix for that tile is built in `f64`), polygons triangulated (earcut, holes included), lines and
+//! camera's matrix for that tile is built in `f64`), polygons triangulated (holes included), lines and
 //! outlines as segments the shader widens on the screen.
 //!
 //! In 3D a bucket is draped on the terrain (since 0.3.0, [`Bucket::drape`]): its triangles and segments are cut
@@ -443,7 +443,7 @@ pub fn build(features: &[Feature], xy: &[f64], ends: &[u32], polygons: bool) -> 
                 for part in parts(f, ends) {
                     let pts = &xy[part.start as usize * 2..part.end as usize * 2];
                     let mut count = pts.len() / 2;
-                    // A closed ring repeats its first point; earcut and the outline do not need it.
+                    // A closed ring repeats its first point; the triangles and the outline do not need it.
                     if polygons && count > 1 && pts[0] == pts[pts.len() - 2] && pts[1] == pts[pts.len() - 1] {
                         count -= 1;
                     }
@@ -466,7 +466,7 @@ pub fn build(features: &[Feature], xy: &[f64], ends: &[u32], polygons: bool) -> 
                 }
                 if polygons && flat.len() >= 6 {
                     // Triangulated in tile units relative to the bucket (f64): the same numbers the shader gets.
-                    if let Ok(tri) = earcutr::earcut(&flat, &holes, 2) {
+                    if let Some(tri) = birdokulo_map_format::triangulate(&flat, &holes) {
                         let base = bucket.fill.len() as u32;
                         bucket.fill.extend(flat.as_chunks::<2>().0.iter().map(|p| [p[0] as f32, p[1] as f32]));
                         bucket.fill_feature.extend(std::iter::repeat_n(fi, flat.len() / 2));

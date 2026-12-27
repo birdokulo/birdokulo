@@ -201,7 +201,7 @@ fn device(software: bool) -> Result<(wgpu::Device, wgpu::Queue, String)> {
         if software && !fallback {
             continue;
         }
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        let adapter = birdokulo_map::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: fallback,
             compatible_surface: None,
@@ -211,7 +211,7 @@ fn device(software: bool) -> Result<(wgpu::Device, wgpu::Queue, String)> {
             Ok(adapter) => {
                 let info = adapter.get_info();
                 let name = format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
-                match pollster::block_on(birdokulo_map::request_device(&adapter)) {
+                match birdokulo_map::block_on(birdokulo_map::request_device(&adapter)) {
                     Ok((device, queue)) => return Ok((device, queue, name)),
                     Err(e) => errors.push(format!("{name}: {e}")),
                 }

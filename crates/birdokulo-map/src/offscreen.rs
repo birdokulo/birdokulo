@@ -13,7 +13,7 @@ pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// why there is none ([`MapError::NoAdapter`], [`MapError::Limits`], [`MapError::Device`]).
 pub fn device() -> Result<(wgpu::Device, wgpu::Queue, String), MapError> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+    let adapter = crate::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         force_fallback_adapter: false,
         compatible_surface: None,
@@ -21,7 +21,7 @@ pub fn device() -> Result<(wgpu::Device, wgpu::Queue, String), MapError> {
     }))
     .map_err(|e| MapError::NoAdapter(e.to_string()))?;
     let name = format!("{} ({:?})", adapter.get_info().name, adapter.get_info().backend);
-    let (device, queue) = pollster::block_on(crate::request_device(&adapter))?;
+    let (device, queue) = crate::block_on(crate::request_device(&adapter))?;
     Ok((device, queue, name))
 }
 

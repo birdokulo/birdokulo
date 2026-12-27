@@ -137,7 +137,7 @@ impl Mesh {
             }
             coords.extend(r.iter().flat_map(|p| *p));
         }
-        let Ok(t) = earcutr::earcut(&coords, &holes, 2) else { return };
+        let Some(t) = birdokulo_map_format::triangulate(&coords, &holes) else { return };
         let base = self.points.len() as u32;
         for r in rings {
             for p in r {
@@ -153,7 +153,7 @@ impl Mesh {
             return;
         }
         let coords: Vec<f64> = ring.iter().flat_map(|p| *p).collect();
-        let Ok(t) = earcutr::earcut(&coords, &[], 2) else { return };
+        let Some(t) = birdokulo_map_format::triangulate(&coords, &[]) else { return };
         let base = self.points.len() as u32;
         for p in ring {
             self.point(*p, h(*p));

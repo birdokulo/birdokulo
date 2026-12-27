@@ -183,12 +183,10 @@ name = "birdokulo-map"
 version = "0.4.1"
 dependencies = [
  "birdokulo-map-format",
- "earcutr",
  "fontdue",
  "miniz_oxide 0.9.1",
  "naga",
  "png",
- "pollster",
  "wgpu",
 ]
 
@@ -216,12 +214,10 @@ version = "0.4.1"
 dependencies = [
  "birdokulo-map",
  "birdokulo-map-format",
- "earcutr",
  "flate2",
  "kernoid-runtime",
  "osmpbf",
  "png",
- "pollster",
  "rayon",
  "serde_json",
 ]
@@ -708,16 +704,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
 dependencies = [
  "litrs",
-]
-
-[[package]]
-name = "earcutr"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "afc28d89ac6cb489f679fcf51aaa62b4667bb0fb73a30f1d4d23949069707c07"
-dependencies = [
- "itertools",
- "num-traits",
 ]
 
 [[package]]
@@ -1849,12 +1835,6 @@ dependencies = [
  "flate2",
  "miniz_oxide 0.8.9",
 ]
-
-[[package]]
-name = "pollster"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc6355899e1c9462875b6757c79f3caa011a1fdae12bbb1a2e72dd1f234f8336"
 
 [[package]]
 name = "portable-atomic"

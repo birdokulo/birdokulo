@@ -6,6 +6,12 @@
 //! and pixel ratio).
 
 use std::sync::{Arc, OnceLock};
+#[cfg(not(target_arch = "wasm32"))]
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    task::{Context, Poll, Wake, Waker},
+    thread::Thread,
+};
 
 use crate::error::Fault;
 use crate::{Map, MapError};
@@ -35,12 +41,12 @@ impl MapContext {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new() -> Result<MapContext, MapError> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             ..Default::default()
         }))
         .map_err(|e| MapError::NoAdapter(e.to_string()))?;
-        pollster::block_on(MapContext::on(instance, adapter))
+        block_on(MapContext::on(instance, adapter))
     }
 
     /// Name and backend of the adapter.
@@ -73,12 +79,64 @@ impl MapContext {
 /// Runs a future to its end on this thread (natively; for hosts and bindings without an executor).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
-    pollster::block_on(future)
+    /// Set before the thread is woken: it may be parked for something else inside the future.
+    struct Woken(AtomicBool, Thread);
+
+    impl Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Release);
+            self.1.unpark();
+        }
+    }
+
+    let woken = Arc::new(Woken(AtomicBool::new(false), std::thread::current()));
+    let waker = Waker::from(woken.clone());
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut Context::from_waker(&waker)) {
+            return output;
+        }
+        while !woken.0.swap(false, Ordering::Acquire) {
+            std::thread::park();
+        }
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    /// A future is polled again when it is woken, from its own thread or another, and not lost in one within it.
+    #[test]
+    fn futures_run_to_their_end() {
+        assert_eq!(block_on(async { 1 }), 1);
+        let (mut polls, mut done) = (0, None);
+        let output = block_on(std::future::poll_fn(|context| {
+            polls += 1;
+            match polls {
+                1 => {
+                    context.waker().wake_by_ref();
+                    // Parks and wakes this thread in between.
+                    let mut first = true;
+                    block_on(std::future::poll_fn(|inner| {
+                        inner.waker().wake_by_ref();
+                        if std::mem::take(&mut first) { Poll::Pending } else { Poll::Ready(()) }
+                    }));
+                    Poll::Pending
+                }
+                2 => {
+                    let waker = context.waker().clone();
+                    done = Some(std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        waker.wake();
+                    }));
+                    Poll::Pending
+                }
+                _ => Poll::Ready(done.take().map(|thread| thread.join().is_ok())),
+            }
+        }));
+        assert_eq!((output, polls), (Some(true), 3));
+    }
 
     /// Maps of a context draw with one shadow map (not counted per map); a map on the device without the context
     /// has its own.
