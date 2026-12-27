@@ -5,7 +5,8 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result, bail, ensure};
+use kernoid_runtime::error::{Context, Result};
+use kernoid_runtime::{bail, ensure};
 
 use birdokulo_map_format::{TERRAIN_SIZE, TerrainGrid, world_to_lon_lat};
 

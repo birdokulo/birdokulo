@@ -63,6 +63,8 @@ repository of their own.
 - No personal data in tracked files (names, paths like `/Users/…`, hostnames, keys).
 - Claims need a source; unverified statements are marked **OPEN**.
 - No externally loaded fonts or scripts in anything web-based.
+- What birdokulo takes from outside the falkOSS stack stands in `dependencies.toml` with its reason; the command line and
+  its errors are `kernoid-runtime`'s.
 - Dependencies pinned by the lock files, open ranges in `Cargo.toml`, at least 14 days old (CONTRIBUTING.md); Rust edition 2024, the toolchain in
   `rust-toolchain.toml`; TypeScript 6 until Svelte supports 7, Node 26, pnpm.
 - After changing the API: `cargo run -q -p birdokulo -- openapi > api/openapi.json` and `pnpm --dir web api`.

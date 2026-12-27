@@ -18,179 +18,257 @@ mod tiles;
 mod water;
 mod zip;
 
+use std::ffi::OsString;
+use std::fmt;
 use std::fs;
 use std::path::PathBuf;
+use std::str::FromStr;
 use std::time::Instant;
 
-use anyhow::{Context, Result, bail};
 use birdokulo_map_format::{
     OPENSTREETMAP, OSM_WATER_POLYGONS, SOURCE_INFO, SOURCE_LOD2_BY, SOURCE_TERRAIN, Source, VERSION, world_to_lon_lat,
 };
-use clap::{Parser, Subcommand};
+use kernoid_runtime::cli::Stop;
+use kernoid_runtime::error::{Context, Error, Result};
+use kernoid_runtime::{bail, commands};
 use rayon::prelude::*;
 
 /// The store of points while a build runs, in its output directory ([`geom::PointStore`]).
 const POINTS_FILE: &str = "points.tmp";
 
-#[derive(Debug, Parser)]
-#[command(version, about = "Prepares and serves tiles for the birdokulo map engine")]
-struct Cli {
-    #[command(subcommand)]
-    command: Command,
+commands! {
+    /// Prepares and serves tiles for the birdokulo map engine
+    struct Cli {
+        #[arg(command)]
+        command: Command,
+    }
 }
 
-// Parsed once from the command line: the size of the largest variant does not matter.
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug, Subcommand)]
-enum Command {
-    /// Reads an .osm.pbf file and writes tiles (`<out>/<z>/<x>/<y>.bmt`) and `<out>/meta.json`.
-    Build {
-        /// The OpenStreetMap extract.
-        #[arg(long)]
-        input: PathBuf,
-        /// The directory to write; it must be empty or not exist, or hold an earlier build (`meta.json`).
-        #[arg(long)]
-        out: PathBuf,
-        /// The highest zoom level with its own tiles; the client draws higher levels from these.
-        #[arg(long, default_value_t = 14)]
-        max_zoom: u8,
-        /// Adds 3D buildings (OpenStreetMap outlines and parts, extruded) to the tiles of the highest zoom level.
-        #[arg(long)]
-        buildings: bool,
-        /// Only the buildings inside this box (`west,south,east,north` in degrees; repeatable; implies
-        /// `--buildings`).
-        #[arg(long = "buildings-bbox", value_parser = parse_bbox)]
-        buildings_bbox: Vec<[f64; 4]>,
-        /// Strips of longitude the buildings are read in: more strips, less memory, one more pass over the nodes
-        /// and ways each.
-        #[arg(long, default_value_t = 8)]
-        building_bands: usize,
-        /// LoD2 models of a state: `<state>=<path>` (`by`, `nw` …; a CityGML 1.0 file or a directory searched for
-        /// `.gml` and `.xml` files, unpacked); they replace the OpenStreetMap buildings they cover (repeatable).
-        #[arg(long = "lod2", value_parser = parse_lod2)]
-        lod2: Vec<(u32, PathBuf)>,
-        /// The same as `--lod2 by=<path>`.
-        #[arg(long = "lod2-by")]
-        lod2_by: Vec<PathBuf>,
-        /// An elevation model (GeoTIFF in ETRS89 / UTM, such as the BKG DGM200): every tile gets a terrain grid,
-        /// fills and lines are cut along it, buildings stand on it.
-        #[arg(long)]
-        terrain: Option<PathBuf>,
-        /// The language of the labels (an OSM language code such as `de` or `en`): `name:<lang>` where a feature
-        /// has it, else `name`. Without it, `name` (the local name).
-        #[arg(long)]
-        lang: Option<String>,
-        /// Leaves out the sea as an area (assembled from the coastline; without it only the coastline is drawn).
-        #[arg(long)]
-        no_sea: bool,
-        /// Draws the sea even when the ends where the extract cuts the coast do not pair up along its box (a
-        /// country's extract cut along its polygon, as Geofabrik's are): the sea is then a guess and mostly wrong.
-        /// Without it such a sea is left out, with a warning.
-        #[arg(long)]
-        sea_guess: bool,
-        /// The sea from ready-made water polygons instead of the extract's coastline: the directory
-        /// `water-polygons-split-4326.zip` from osmdata.openstreetmap.de unpacks into (or its `water_polygons.shp`),
-        /// clipped to the extract's box. A country's extract cut along its border works then (the coastline alone
-        /// does not close).
-        #[arg(long)]
-        water: Option<PathBuf>,
-        /// Adds power lines (`power=line` from z12, `power=minor_line` z14) and pipelines (`man_made=pipeline`,
-        /// z13) as line classes of their own. Tiles with them need an engine of 0.2.1 or later.
-        #[arg(long)]
-        utilities: bool,
-        /// Another extract drawn around the main one at low zoom levels only (repeatable): land and sea, water,
-        /// forest, major roads, railways, borders, cities, towns and villages – what the main extract has (by OSM
-        /// id) left out.
-        #[arg(long)]
-        context: Vec<PathBuf>,
-        /// The highest zoom level with features from `--context` extracts.
-        #[arg(long, default_value_t = 10)]
-        context_max_zoom: u8,
-        /// A GeoJSON file (WGS 84) drawn as lines of a class of its own at high zoom levels: `<file>:<class>`
-        /// with class `parcel` or `overlay` (also `power_line`, `power_minor_line`, `pipeline`); polygons as
-        /// their outlines (repeatable). Tiles with them need an engine of 0.2.1 or later.
-        #[arg(long, value_parser = overlay::parse_arg)]
-        overlay: Vec<(PathBuf, u8)>,
-        /// Builds the 3D add-on of a base map (0.2.2) instead of a tile set of its own: only the terrain grids
-        /// (`--terrain`, every tile in the base's bounds) and the buildings (`--buildings`, `--lod2`) standing on
-        /// them, no roads, areas or labels. The engine lays it over the base (`Map::add_addon`): its terrain
-        /// replaces the base's flat ground, its buildings replace the base's in every tile it has. The value is the
-        /// base's `meta.json` (or its directory), for bounds, zoom levels and the data date; build both from the
-        /// same extract.
-        #[arg(long)]
-        addon_of: Option<PathBuf>,
-        /// Strips of columns each zoom level is built in, one after the other (at most one a column): more strips,
-        /// less memory (the pieces of one strip at a time), a little more time.
-        #[arg(long, default_value_t = 8)]
-        strips: u32,
-    },
-    /// Reads an elevation model (GeoTIFF in ETRS89 / UTM, such as the BKG DGM200) and prints its height at points.
-    TerrainCheck {
-        #[arg(long)]
-        terrain: PathBuf,
-        /// `lon,lat` (repeatable).
-        #[arg(long = "at")]
-        at: Vec<String>,
-    },
-    /// Reads LoD2 models (`--lod2 <state>=<path>`) and reports how many buildings each file holds, without building
-    /// tiles.
-    Lod2Check {
-        #[arg(long = "lod2", value_parser = parse_lod2, required = true)]
-        lod2: Vec<(u32, PathBuf)>,
-    },
-    /// Packs a tile directory into one archive file (`.bmap`: directories, `meta.json`, tiles; identical tiles
-    /// once), for range requests from a static host.
-    Pack {
-        #[arg(long)]
-        dir: PathBuf,
-        #[arg(long)]
-        out: PathBuf,
-    },
-    /// Serves tile directories or archives over HTTP (CORS open for any origin): `/meta.json`, `/z/x/y.bmt`,
-    /// and for an archive the file itself as `/archive.bmap` (with range requests); every set also under
-    /// `/v<format>/…`. An archive replaced on disk (renamed over) is opened again.
-    Serve {
-        /// A tile directory: `<path>` or `v<format>=<path>` (repeatable, one per format).
-        #[arg(long, value_parser = serve::parse_set, required_unless_present = "archive")]
-        dir: Vec<(Option<u16>, PathBuf)>,
-        /// An archive: `<path>` or `v<format>=<path>` (repeatable, one per format). The paths without a version
-        /// serve the set given without one, else the one of the highest format.
-        #[arg(long, value_parser = serve::parse_set)]
-        archive: Vec<(Option<u16>, PathBuf)>,
-        #[arg(long, default_value_t = 18098)]
-        port: u16,
-        /// Address to listen on.
-        #[arg(long, default_value = "127.0.0.1")]
-        host: String,
-        /// `Cache-Control: max-age` of tiles and raster images, in seconds (`meta.json` and the archive are
-        /// revalidated every time).
-        #[arg(long, default_value_t = 3600)]
-        max_age: u32,
+commands! {
+    enum Command {
+        /// Reads an .osm.pbf file and writes tiles (`<out>/<z>/<x>/<y>.bmt`) and `<out>/meta.json`.
+        Build {
+            /// The OpenStreetMap extract.
+            #[arg(long)]
+            input: PathBuf,
+            /// The directory to write; it must be empty or not exist, or hold an earlier build (`meta.json`).
+            #[arg(long)]
+            out: PathBuf,
+            /// The highest zoom level with its own tiles; the client draws higher levels from these.
+            #[arg(long, default = "14")]
+            max_zoom: u8,
+            /// Adds 3D buildings (OpenStreetMap outlines and parts, extruded) to the tiles of the highest zoom level.
+            #[arg(long)]
+            buildings: bool,
+            /// Only the buildings inside this box (`west,south,east,north` in degrees; repeatable; implies
+            /// `--buildings`).
+            #[arg(long = "buildings-bbox")]
+            buildings_bbox: Vec<Bbox>,
+            /// Strips of longitude the buildings are read in: more strips, less memory, one more pass over the nodes
+            /// and ways each.
+            #[arg(long, default = "8")]
+            building_bands: usize,
+            /// LoD2 models of a state: `<state>=<path>` (`by`, `nw` …; a CityGML 1.0 file or a directory searched for
+            /// `.gml` and `.xml` files, unpacked); they replace the OpenStreetMap buildings they cover (repeatable).
+            #[arg(long = "lod2")]
+            lod2: Vec<Lod2>,
+            /// The same as `--lod2 by=<path>`.
+            #[arg(long = "lod2-by")]
+            lod2_by: Vec<PathBuf>,
+            /// An elevation model (GeoTIFF in ETRS89 / UTM, such as the BKG DGM200): every tile gets a terrain grid,
+            /// fills and lines are cut along it, buildings stand on it.
+            #[arg(long)]
+            terrain: Option<PathBuf>,
+            /// The language of the labels (an OSM language code such as `de` or `en`): `name:<lang>` where a feature
+            /// has it, else `name`. Without it, `name` (the local name).
+            #[arg(long)]
+            lang: Option<String>,
+            /// Leaves out the sea as an area (assembled from the coastline; without it only the coastline is drawn).
+            #[arg(long)]
+            no_sea: bool,
+            /// Draws the sea even when the ends where the extract cuts the coast do not pair up along its box (a
+            /// country's extract cut along its polygon, as Geofabrik's are): the sea is then a guess and mostly wrong.
+            /// Without it such a sea is left out, with a warning.
+            #[arg(long)]
+            sea_guess: bool,
+            /// The sea from ready-made water polygons instead of the extract's coastline: the directory
+            /// `water-polygons-split-4326.zip` from osmdata.openstreetmap.de unpacks into (or its `water_polygons.shp`),
+            /// clipped to the extract's box. A country's extract cut along its border works then (the coastline alone
+            /// does not close).
+            #[arg(long)]
+            water: Option<PathBuf>,
+            /// Adds power lines (`power=line` from z12, `power=minor_line` z14) and pipelines (`man_made=pipeline`,
+            /// z13) as line classes of their own. Tiles with them need an engine of 0.2.1 or later.
+            #[arg(long)]
+            utilities: bool,
+            /// Another extract drawn around the main one at low zoom levels only (repeatable): land and sea, water,
+            /// forest, major roads, railways, borders, cities, towns and villages – what the main extract has (by OSM
+            /// id) left out.
+            #[arg(long)]
+            context: Vec<PathBuf>,
+            /// The highest zoom level with features from `--context` extracts.
+            #[arg(long, default = "10")]
+            context_max_zoom: u8,
+            /// A GeoJSON file (WGS 84) drawn as lines of a class of its own at high zoom levels: `<file>:<class>`
+            /// with class `parcel` or `overlay` (also `power_line`, `power_minor_line`, `pipeline`); polygons as
+            /// their outlines (repeatable). Tiles with them need an engine of 0.2.1 or later.
+            #[arg(long)]
+            overlay: Vec<Overlay>,
+            /// Builds the 3D add-on of a base map (0.2.2) instead of a tile set of its own: only the terrain grids
+            /// (`--terrain`, every tile in the base's bounds) and the buildings (`--buildings`, `--lod2`) standing on
+            /// them, no roads, areas or labels. The engine lays it over the base (`Map::add_addon`): its terrain
+            /// replaces the base's flat ground, its buildings replace the base's in every tile it has. The value is the
+            /// base's `meta.json` (or its directory), for bounds, zoom levels and the data date; build both from the
+            /// same extract.
+            #[arg(long)]
+            addon_of: Option<PathBuf>,
+            /// Strips of columns each zoom level is built in, one after the other (at most one a column): more strips,
+            /// less memory (the pieces of one strip at a time), a little more time.
+            #[arg(long, default = "8")]
+            strips: u32,
+        },
+        /// Reads an elevation model (GeoTIFF in ETRS89 / UTM, such as the BKG DGM200) and prints its height at points.
+        TerrainCheck {
+            #[arg(long)]
+            terrain: PathBuf,
+            /// `lon,lat` (repeatable).
+            #[arg(long = "at")]
+            at: Vec<String>,
+        },
+        /// Reads LoD2 models (`--lod2 <state>=<path>`) and reports how many buildings each file holds, without building
+        /// tiles.
+        Lod2Check {
+            #[arg(long = "lod2", required)]
+            lod2: Vec<Lod2>,
+        },
+        /// Packs a tile directory into one archive file (`.bmap`: directories, `meta.json`, tiles; identical tiles
+        /// once), for range requests from a static host.
+        Pack {
+            #[arg(long)]
+            dir: PathBuf,
+            #[arg(long)]
+            out: PathBuf,
+        },
+        /// Serves tile directories or archives over HTTP (CORS open for any origin): `/meta.json`, `/z/x/y.bmt`,
+        /// and for an archive the file itself as `/archive.bmap` (with range requests); every set also under
+        /// `/v<format>/…`. An archive replaced on disk (renamed over) is opened again.
+        Serve {
+            /// A tile directory: `<path>` or `v<format>=<path>` (repeatable, one per format).
+            #[arg(long)]
+            dir: Vec<Set>,
+            /// An archive: `<path>` or `v<format>=<path>` (repeatable, one per format). The paths without a version
+            /// serve the set given without one, else the one of the highest format.
+            #[arg(long)]
+            archive: Vec<Set>,
+            #[arg(long, default = "18098")]
+            port: u16,
+            /// Address to listen on.
+            #[arg(long, default = "127.0.0.1")]
+            host: String,
+            /// `Cache-Control: max-age` of tiles and raster images, in seconds (`meta.json` and the archive are
+            /// revalidated every time).
+            #[arg(long, default = "3600")]
+            max_age: u32,
+            #[arg(flatten)]
+            raster: RasterArgs,
+        },
+    }
+}
+
+#[cfg(feature = "raster")]
+commands! {
+    /// Raster images drawn on the server.
+    struct RasterArgs {
         /// Also draws raster images on the server with the engine (needs a GPU, or a software adapter such as
         /// lavapipe): `/raster/{z}/{x}/{y}.png` (256 px, `@2x`), `/raster/512/{z}/{x}/{y}.png`, and
         /// `/static?lon=&lat=&zoom=&w=&h=&ratio=&theme=`.
-        #[cfg(feature = "raster")]
         #[arg(long)]
         raster: bool,
         /// A theme of one's own for raster images (a style JSON as for the engine's `add_style`): `<file.json>`,
         /// served as `theme=<its id>`, or `<name>=<file.json>`, served as `theme=<name>` (repeatable; `extends` may
         /// name a built-in theme or a style given before). Checked at start; read once – restart to change one.
-        #[cfg(feature = "raster")]
-        #[arg(long = "style", value_name = "[NAME=]FILE", value_parser = raster::parse_style, requires = "raster")]
-        styles: Vec<(Option<String>, PathBuf)>,
+        #[arg(long = "style", requires = "raster")]
+        styles: Vec<Style>,
         /// Megabytes of raster images kept in memory.
-        #[cfg(feature = "raster")]
-        #[arg(long, default_value_t = 256)]
+        #[arg(long, default = "256")]
         raster_cache_mb: usize,
         /// Draws raster images on wgpu's fallback (software) adapter even where a GPU is there.
-        #[cfg(feature = "raster")]
         #[arg(long)]
         raster_software: bool,
-    },
+    }
+}
+
+#[cfg(not(feature = "raster"))]
+commands! {
+    /// Built without raster images.
+    struct RasterArgs {}
+}
+
+/// What an option's value is read into, by the function given.
+macro_rules! value {
+    ($(#[$about:meta])* $name:ident($value:ty) = $read:path) => {
+        $(#[$about])*
+        struct $name($value);
+
+        impl FromStr for $name {
+            type Err = String;
+
+            fn from_str(text: &str) -> Result<Self, String> {
+                $read(text).map($name)
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+    };
+}
+
+value!(
+    /// West, south, east, north in degrees.
+    Bbox([f64; 4]) = parse_bbox
+);
+value!(
+    /// A state and where its models are.
+    Lod2((u32, PathBuf)) = parse_lod2
+);
+value!(
+    /// A GeoJSON file and the class of its lines.
+    Overlay((PathBuf, u8)) = overlay::parse_arg
+);
+value!(
+    /// Tiles, of a format if it is said.
+    Set((Option<u16>, PathBuf)) = serve::parse_set
+);
+#[cfg(feature = "raster")]
+value!(
+    /// A style, under a name of its own if it has one.
+    Style((Option<String>, PathBuf)) = raster::parse_style
+);
+
+fn read(arguments: impl IntoIterator<Item = OsString>) -> Result<Cli, Stop> {
+    let (name, version) = ("birdokulo-map-prep", env!("CARGO_PKG_VERSION"));
+    let cli: Cli = kernoid_runtime::cli::read(name, version, arguments, |name| std::env::var_os(name))?;
+    if let Command::Serve { dir, archive, .. } = &cli.command
+        && dir.is_empty()
+        && archive.is_empty()
+    {
+        let text = format!(
+            "error: tiles are required: '--dir <DIR>' or '--archive <ARCHIVE>'\n\nFor more information, try '{name} serve --help'.\n"
+        );
+        return Err(Stop { text, code: 2 });
+    }
+    Ok(cli)
 }
 
 fn main() -> Result<()> {
-    match Cli::parse().command {
+    let cli = read(std::env::args_os().skip(1)).unwrap_or_else(|stop| {
+        stop.print();
+        std::process::exit(stop.code.into())
+    });
+    match cli.command {
         Command::Build {
             input,
             out,
@@ -198,7 +276,7 @@ fn main() -> Result<()> {
             buildings,
             buildings_bbox,
             building_bands,
-            mut lod2,
+            lod2,
             lod2_by,
             terrain,
             lang,
@@ -213,8 +291,11 @@ fn main() -> Result<()> {
             strips,
         } => {
             if let Some(lang) = &lang {
-                labels::set_language(lang).map_err(anyhow::Error::msg)?;
+                labels::set_language(lang).map_err(Error::msg)?;
             }
+            let buildings_bbox: Vec<[f64; 4]> = buildings_bbox.into_iter().map(|b| b.0).collect();
+            let overlay: Vec<(PathBuf, u8)> = overlay.into_iter().map(|o| o.0).collect();
+            let mut lod2: Vec<(u32, PathBuf)> = lod2.into_iter().map(|l| l.0).collect();
             let buildings = (buildings || !buildings_bbox.is_empty()).then_some((buildings_bbox, building_bands));
             lod2.extend(lod2_by.into_iter().map(|p| (SOURCE_LOD2_BY, p)));
             let args = BuildArgs {
@@ -262,7 +343,7 @@ fn main() -> Result<()> {
         Command::Lod2Check { lod2 } => {
             let t = Instant::now();
             let mut total = 0;
-            for (source, path) in &lod2 {
+            for Lod2((source, path)) in &lod2 {
                 total += lod2::read_all(path, *source)?.len();
             }
             eprintln!("{total} LoD2 buildings in {:.1?}", t.elapsed());
@@ -275,22 +356,19 @@ fn main() -> Result<()> {
             port,
             host,
             max_age,
-            #[cfg(feature = "raster")]
+            #[cfg_attr(not(feature = "raster"), allow(unused_variables))]
             raster,
-            #[cfg(feature = "raster")]
-            raster_cache_mb,
-            #[cfg(feature = "raster")]
-            raster_software,
-            #[cfg(feature = "raster")]
-            styles,
         } => {
+            let sets = dir.into_iter().chain(archive).map(|set| set.0).collect();
             #[allow(unused_mut)]
-            let mut server = serve::Server::new(dir.into_iter().chain(archive).collect(), max_age)?;
+            let mut server = serve::Server::new(sets, max_age)?;
             #[cfg(feature = "raster")]
-            if raster {
+            if raster.raster {
                 // The styles first: a wrong one stops the server before it looks for an adapter.
+                let styles: Vec<_> = raster.styles.into_iter().map(|style| style.0).collect();
                 let themes = raster::Themes::load(&styles)?;
-                server.raster = Some(raster::Raster::start(raster_cache_mb << 20, raster_software, themes)?);
+                let cache = raster.raster_cache_mb << 20;
+                server.raster = Some(raster::Raster::start(cache, raster.raster_software, themes)?);
             }
             serve::run(server, &host, port)
         }
@@ -804,6 +882,26 @@ fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every command, option and default is there and read as it was written down; the cases are what
+    /// birdokulo-map-prep 0.4.1, built with clap, read – the options of `raster` were not yet held together.
+    #[test]
+    fn reads_its_arguments() {
+        #[cfg(feature = "raster")]
+        let (outline, cases) = (include_str!("testdata/outline-raster.txt"), include_str!("testdata/cases-raster.txt"));
+        #[cfg(not(feature = "raster"))]
+        let (outline, cases) = (include_str!("testdata/outline.txt"), include_str!("testdata/cases.txt"));
+        let outline = kernoid_runtime::cli::differences::<Cli>("birdokulo-map-prep", outline, "");
+        assert!(outline.is_empty(), "{}", outline.join("\n"));
+        for line in cases.lines().filter(|line| !line.starts_with('#')) {
+            let (arguments, expected) = line.split_once('\t').unwrap();
+            let read = match read(arguments.split(' ').filter(|a| !a.is_empty()).map(OsString::from)) {
+                Ok(cli) => format!("{cli:?}"),
+                Err(stop) => format!("exit {}", stop.code),
+            };
+            assert_eq!(read, expected, "{line}");
+        }
+    }
 
     #[test]
     fn build_args_carry_no_directories() {

@@ -25,11 +25,10 @@ pkg-fmt = "tgz"
 pkg-fmt = "zip"
 
 [dependencies]
-anyhow.workspace = true
-clap.workspace = true
 birdokulo-api.workspace = true
 birdokulo-service.workspace = true
 birdokulo-tui.workspace = true
+kernoid-runtime = { workspace = true, features = ["cli", "error"] }
 serde_json.workspace = true
 tokio.workspace = true
 

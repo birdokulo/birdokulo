@@ -3,6 +3,6 @@
 
 mod cli;
 
-fn main() -> anyhow::Result<()> {
+fn main() -> kernoid_runtime::error::Result<()> {
     cli::main()
 }

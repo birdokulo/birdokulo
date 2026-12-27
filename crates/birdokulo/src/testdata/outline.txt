@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+(program)
+index
+  --data required repeated
+  --out required
+  --date repeated
+build
+  --hk repeated
+  --osm repeated
+  --out required
+geo
+  --osm required repeated
+  --out required
+  --buildings switch
+  --date
+search
+  <query> required
+  --limit default=5
+  --complete switch
+  --data required repeated
+  --geo
+  --objects repeated
+  --memory default=disk
+reverse
+  <lat> required
+  <lon> required
+  --limit default=5
+  --radius
+  --data required repeated
+  --geo
+  --objects repeated
+  --memory default=disk
+locate
+  <lat> required
+  <lon> required
+  --include default=
+  --limit
+  --radius
+  --category repeated
+  --data required repeated
+  --geo
+  --objects repeated
+  --memory default=disk
+batch
+  --limit default=1
+  --include default=areas,address
+  --data required repeated
+  --geo
+  --objects repeated
+  --memory default=disk
+tui
+  --data required repeated
+  --geo
+  --objects repeated
+  --memory default=disk
+  --map
+  --theme default=cigno
+  --color
+  --glyphs default=auto
+  --look default=blocks
+  --pixels default=auto
+  --cell-aspect
+serve
+  --port default=18095
+  --listen
+  --no-web switch
+  --threads
+  --data required repeated
+  --geo
+  --objects repeated
+  --memory default=disk
+openapi

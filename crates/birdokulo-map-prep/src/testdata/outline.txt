@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+(program)
+build
+  --input required
+  --out required
+  --max-zoom default=14
+  --buildings switch
+  --buildings-bbox repeated
+  --building-bands default=8
+  --lod2 repeated
+  --lod2-by repeated
+  --terrain
+  --lang
+  --no-sea switch
+  --sea-guess switch
+  --water
+  --utilities switch
+  --context repeated
+  --context-max-zoom default=10
+  --overlay repeated
+  --addon-of
+  --strips default=8
+terrain-check
+  --terrain required
+  --at repeated
+lod2-check
+  --lod2 required repeated
+pack
+  --dir required
+  --out required
+serve
+  --dir repeated
+  --archive repeated
+  --port default=18098
+  --host default=127.0.0.1
+  --max-age default=3600

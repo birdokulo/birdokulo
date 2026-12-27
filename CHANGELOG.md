@@ -17,7 +17,7 @@ where nothing does. `scripts/release-version.py` refuses a release whose section
 
 For hosts:
 
-- Routes, answers and commands stay as they are.
+- Routes, answers and commands stay as they are. Help and error messages of the command line are worded differently.
 - **The API's description is MIT** (`api/openapi.json`, `info.license`): every client may generate code from it.
 
 Crates:
@@ -27,6 +27,8 @@ Crates:
   it changed. The published versions of `birdokulo-http` stay on crates.io.
 - **The crates name open ranges** of what they depend on (`"1.0.228"`, not `"=1.0.228"`), so that other programs can
   build them in. The programs are built with the versions of `Cargo.lock`, as before.
+- The command line and its errors are `kernoid-runtime`'s, no longer clap's and anyhow's: the same commands, options,
+  defaults and exit codes.
 
 Documentation:
 

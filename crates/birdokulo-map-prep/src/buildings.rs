@@ -10,8 +10,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Instant;
 
-use anyhow::{Context, Result};
 use birdokulo_map_format::{BuildingVertex, Class, NO_COLOUR, Tile, TileId, lon_lat_to_world, palette_index};
+use kernoid_runtime::error::{Context, Result};
 use osmpbf::{BlobDecode, BlobReader, Element, RelMemberType};
 use rayon::prelude::*;
 

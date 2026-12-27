@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Arguments, a tab, and what they are read as, or `exit` and the code.
+	exit 2
+help	exit 0
+help search	exit 0
+help nothing	exit 2
+--help	exit 0
+-h	exit 0
+--version	exit 0
+-V	exit 0
+search --help	exit 0
+search -h	exit 0
+serv	exit 2
+--data x	exit 2
+index --data a.csv --data b.csv --out x.idx	Cli { command: Index { data: ["a.csv", "b.csv"], out: "x.idx", dates: [] } }
+index --data=a.csv --out=x.idx --date osm=2026-12-01 --date hk=2026-11-01	Cli { command: Index { data: ["a.csv"], out: "x.idx", dates: ["osm=2026-12-01", "hk=2026-11-01"] } }
+index --out x.idx	exit 2
+index --data a.csv	exit 2
+index --data a.csv --out x --out y	exit 2
+index --data a.csv --out x extra	exit 2
+index --data --out x	exit 2
+build --out x	Cli { command: Build { hk: [], osm: [], out: "x" } }
+build --hk a.txt --hk b.shp --osm c.osm.pbf --out x	Cli { command: Build { hk: ["a.txt", "b.shp"], osm: ["c.osm.pbf"], out: "x" } }
+build	exit 2
+geo --osm a.osm.pbf --out x	Cli { command: Geo { osm: ["a.osm.pbf"], out: "x", buildings: false, date: None } }
+geo --osm a --osm b --out x --buildings --date 2026-12-01	Cli { command: Geo { osm: ["a", "b"], out: "x", buildings: true, date: Some("2026-12-01") } }
+geo --out x	exit 2
+geo --osm a --out x --buildings=true	exit 2
+geo --osm a --out x --building	exit 2
+search Berlin --data a	Cli { command: Search { query: "Berlin", limit: 5, complete: false, data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+search --data a Berlin	Cli { command: Search { query: "Berlin", limit: 5, complete: false, data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+search Berlin	exit 2
+search --data a	exit 2
+search Berlin Mitte --data a	exit 2
+search '' --data a	Cli { command: Search { query: "", limit: 5, complete: false, data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+search Berlin --data a --data b --geo g --objects o --objects p --memory full --limit 3 --complete	Cli { command: Search { query: "Berlin", limit: 3, complete: true, data: Data { files: ["a", "b"], geo: Some("g"), objects: ["o", "p"], memory: Full } } }
+search Berlin --data a --memory disk	Cli { command: Search { query: "Berlin", limit: 5, complete: false, data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+search Berlin --data a --memory Full	exit 2
+search Berlin --data a --memory half	exit 2
+search Berlin --data a --memory	exit 2
+search Berlin --data a --limit x	exit 2
+search Berlin --data a --limit -1	exit 2
+search Berlin --data a --limit=0	Cli { command: Search { query: "Berlin", limit: 0, complete: false, data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+search Berlin --data a --geo g --geo h	exit 2
+search Berlin --data a -l 3	exit 2
+search --data a -- --Berlin	Cli { command: Search { query: "--Berlin", limit: 5, complete: false, data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+search --data a -Berlin	exit 2
+search --data a -5	exit 2
+search --data a -	Cli { command: Search { query: "-", limit: 5, complete: false, data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+reverse 52.5 13.4 --data a	Cli { command: Reverse { lat: 52.5, lon: 13.4, limit: 5, radius: None, data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+reverse 52.5 13.4 --data a --limit 7 --radius 250.5	Cli { command: Reverse { lat: 52.5, lon: 13.4, limit: 7, radius: Some(250.5), data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+reverse -33.9 151.2 --data a	Cli { command: Reverse { lat: -33.9, lon: 151.2, limit: 5, radius: None, data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+reverse 33.9 -151.2 --data a	Cli { command: Reverse { lat: 33.9, lon: -151.2, limit: 5, radius: None, data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+reverse -33.9 -151.2 --data a	Cli { command: Reverse { lat: -33.9, lon: -151.2, limit: 5, radius: None, data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+reverse --data a -33.9 -151.2	Cli { command: Reverse { lat: -33.9, lon: -151.2, limit: 5, radius: None, data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+reverse --data a -- -33.9 -151.2	Cli { command: Reverse { lat: -33.9, lon: -151.2, limit: 5, radius: None, data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+reverse --limit 3 -33.9 --data a -0.5	Cli { command: Reverse { lat: -33.9, lon: -0.5, limit: 3, radius: None, data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+reverse --limit=3 -33 --data=a -1e1	Cli { command: Reverse { lat: -33.0, lon: -10.0, limit: 3, radius: None, data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+reverse -.5 -5. --data a	exit 2
+reverse -33.9x 1 --data a	exit 2
+reverse -x 1 --data a	exit 2
+reverse -- -33.9x 1 --data a	exit 2
+reverse -inf 1 --data a	exit 2
+reverse inf nan --data a	Cli { command: Reverse { lat: inf, lon: NaN, limit: 5, radius: None, data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+reverse +1 1 --data a	Cli { command: Reverse { lat: 1.0, lon: 1.0, limit: 5, radius: None, data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+reverse 52,5 13.4 --data a	exit 2
+reverse 52.5 --data a	exit 2
+reverse 52.5 13.4 1 --data a	exit 2
+reverse 52.5 -13.4 -1 --data a	exit 2
+reverse 52.5 13.4	exit 2
+reverse 52.5 13.4 --data a --radius x	exit 2
+reverse 52.5 13.4 --data a --radius -5	exit 2
+reverse 52.5 13.4 --data a --radius=-5	Cli { command: Reverse { lat: 52.5, lon: 13.4, limit: 5, radius: Some(-5.0), data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+reverse 52.5 --radius -5 --data a	exit 2
+reverse 52.5 13.4 --data -5	exit 2
+reverse 52.5 13.4 --data a --limit -5	exit 2
+reverse --help -5	exit 0
+locate 52.5 13.4 --data a	Cli { command: Locate { lat: 52.5, lon: 13.4, include: "", limit: None, radius: None, category: [], data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+locate -33.9 -151.2 --data a --include areas,road --limit 3 --radius 10 --category tourism --category natural=peak	Cli { command: Locate { lat: -33.9, lon: -151.2, include: "areas,road", limit: Some(3), radius: Some(10.0), category: ["tourism", "natural=peak"], data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+locate -33.9 -151.2 --data a --include=	Cli { command: Locate { lat: -33.9, lon: -151.2, include: "", limit: None, radius: None, category: [], data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+locate -33.9 -151.2 --data a --include ''	Cli { command: Locate { lat: -33.9, lon: -151.2, include: "", limit: None, radius: None, category: [], data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+locate -33.9 -151.2 --data a --include -5	exit 2
+locate 1 2 --data a --category	exit 2
+locate --geo g -1 -2 --data a	Cli { command: Locate { lat: -1.0, lon: -2.0, include: "", limit: None, radius: None, category: [], data: Data { files: ["a"], geo: Some("g"), objects: [], memory: Disk } } }
+locate	exit 2
+batch --data a	Cli { command: Batch { limit: 1, include: "areas,address", data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+batch --data a --limit 2 --include address	Cli { command: Batch { limit: 2, include: "address", data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+batch --data a x	exit 2
+tui --data a	Cli { command: Tui { data: Data { files: ["a"], geo: None, objects: [], memory: Disk }, map: None, theme: "cigno", color: None, glyphs: "auto", look: "blocks", pixels: "auto", cell_aspect: None } }
+tui --data a --map m --theme korvo --color 16 --glyphs octants --look text --pixels sixel --cell-aspect 2.1	Cli { command: Tui { data: Data { files: ["a"], geo: None, objects: [], memory: Disk }, map: Some("m"), theme: "korvo", color: Some("16"), glyphs: "octants", look: "text", pixels: "sixel", cell_aspect: Some(2.1) } }
+tui --data a --cell-aspect x	exit 2
+tui --data a --cell-aspect -1	exit 2
+tui --data a --cell-aspect=-1	Cli { command: Tui { data: Data { files: ["a"], geo: None, objects: [], memory: Disk }, map: None, theme: "cigno", color: None, glyphs: "auto", look: "blocks", pixels: "auto", cell_aspect: Some(-1.0) } }
+tui --map m	exit 2
+serve --data a	Cli { command: Serve { port: 18095, listen: None, no_web: false, threads: None, data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+serve --data a --port 8080	Cli { command: Serve { port: 8080, listen: None, no_web: false, threads: None, data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+serve --data a --port 65536	exit 2
+serve --data a --port 0	Cli { command: Serve { port: 0, listen: None, no_web: false, threads: None, data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+serve --data a --listen 127.0.0.1:8080	Cli { command: Serve { port: 18095, listen: Some(127.0.0.1:8080), no_web: false, threads: None, data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+serve --data a --listen [::1]:8080	Cli { command: Serve { port: 18095, listen: Some([::1]:8080), no_web: false, threads: None, data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+serve --data a --listen localhost:8080	exit 2
+serve --data a --listen 127.0.0.1:8080 --port 80	exit 2
+serve --data a --port 80 --listen 127.0.0.1:8080	exit 2
+serve --data a --no-web --threads 1	Cli { command: Serve { port: 18095, listen: None, no_web: true, threads: Some(1), data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+serve --data a --threads 256	Cli { command: Serve { port: 18095, listen: None, no_web: false, threads: Some(256), data: Data { files: ["a"], geo: None, objects: [], memory: Disk } } }
+serve --data a --threads 0	exit 2
+serve --data a --threads 257	exit 2
+serve --data a --threads x	exit 2
+serve --data a --threads 70000	exit 2
+serve --data a --no-web --no-web	exit 2
+serve	exit 2
+openapi	Cli { command: Openapi }
+openapi x	exit 2
+openapi --data a	exit 2
+openapi --help	exit 0

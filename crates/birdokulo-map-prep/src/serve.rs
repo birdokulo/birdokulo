@@ -21,9 +21,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::{Context, Result, bail};
 use birdokulo_map_format::TileId;
 use birdokulo_map_format::archive::{Archive, FIRST_FETCH, Lookup};
+use kernoid_runtime::bail;
+use kernoid_runtime::error::{Context, Result};
 
 /// Reads `buf.len()` bytes at `offset` without moving a shared cursor (threads read the same file at once).
 #[cfg(unix)]
@@ -129,17 +130,21 @@ impl Source {
             Ok(buf)
         };
         let start = read(0, (FIRST_FETCH as u64).min(len) as usize)?;
-        let header = birdokulo_map_format::archive::Header::parse(&start).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let header =
+            birdokulo_map_format::archive::Header::parse(&start).map_err(|e| kernoid_runtime::format_err!("{e}"))?;
         let root = read(header.root.0, header.root.1 as usize)?;
-        let mut archive = Archive::new(header, &root).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut archive = Archive::new(header, &root).map_err(|e| kernoid_runtime::format_err!("{e}"))?;
         // Every leaf directory.
         let mut leaves = std::collections::HashSet::new();
-        let entries = birdokulo_map_format::archive::parse_directory(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let entries =
+            birdokulo_map_format::archive::parse_directory(&root).map_err(|e| kernoid_runtime::format_err!("{e}"))?;
         for e in entries.iter().filter(|e| e.key >> 63 == 1) {
             leaves.insert((e.offset, e.len));
         }
         for (offset, n) in leaves {
-            archive.add_directory(offset, &read(offset, n as usize)?).map_err(|e| anyhow::anyhow!("{e}"))?;
+            archive
+                .add_directory(offset, &read(offset, n as usize)?)
+                .map_err(|e| kernoid_runtime::format_err!("{e}"))?;
         }
         Ok(Source::Archive { file, archive, len })
     }

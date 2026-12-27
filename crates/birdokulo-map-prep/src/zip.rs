@@ -5,9 +5,10 @@
 
 use std::io::{Read, Seek, SeekFrom};
 
-use anyhow::{Result, bail, ensure};
 use flate2::Crc;
 use flate2::read::DeflateDecoder;
+use kernoid_runtime::error::Result;
+use kernoid_runtime::{bail, ensure};
 
 /// The largest entry read (uncompressed); the largest LoD2 tiles are a few hundred megabytes.
 pub const MAX_ENTRY: u64 = 4 << 30;

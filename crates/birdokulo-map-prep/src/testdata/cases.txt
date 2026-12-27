@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Arguments, a tab, and what they are read as, or `exit` and the code.
+	exit 2
+help	exit 0
+help build	exit 0
+help nothing	exit 2
+--help	exit 0
+-h	exit 0
+--version	exit 0
+-V	exit 0
+build --help	exit 0
+serve -h	exit 0
+buil	exit 2
+build --input a.osm.pbf --out x	Cli { command: Build { input: "a.osm.pbf", out: "x", max_zoom: 14, buildings: false, buildings_bbox: [], building_bands: 8, lod2: [], lod2_by: [], terrain: None, lang: None, no_sea: false, sea_guess: false, water: None, utilities: false, context: [], context_max_zoom: 10, overlay: [], addon_of: None, strips: 8 } }
+build --input a	exit 2
+build --out x	exit 2
+build --input a --out x --max-zoom 12 --buildings	Cli { command: Build { input: "a", out: "x", max_zoom: 12, buildings: true, buildings_bbox: [], building_bands: 8, lod2: [], lod2_by: [], terrain: None, lang: None, no_sea: false, sea_guess: false, water: None, utilities: false, context: [], context_max_zoom: 10, overlay: [], addon_of: None, strips: 8 } }
+build --input a --out x --max-zoom 256	exit 2
+build --input a --out x --max-zoom -1	exit 2
+build --input a --out x --buildings-bbox 13.3,52.4,13.5,52.6	Cli { command: Build { input: "a", out: "x", max_zoom: 14, buildings: false, buildings_bbox: [[13.3, 52.4, 13.5, 52.6]], building_bands: 8, lod2: [], lod2_by: [], terrain: None, lang: None, no_sea: false, sea_guess: false, water: None, utilities: false, context: [], context_max_zoom: 10, overlay: [], addon_of: None, strips: 8 } }
+build --input a --out x --buildings-bbox 13.3,52.4,13.5,52.6 --buildings-bbox=-1,-2,3,4	Cli { command: Build { input: "a", out: "x", max_zoom: 14, buildings: false, buildings_bbox: [[13.3, 52.4, 13.5, 52.6], [-1.0, -2.0, 3.0, 4.0]], building_bands: 8, lod2: [], lod2_by: [], terrain: None, lang: None, no_sea: false, sea_guess: false, water: None, utilities: false, context: [], context_max_zoom: 10, overlay: [], addon_of: None, strips: 8 } }
+build --input a --out x --buildings-bbox -1,-2,3,4	exit 2
+build --input a --out x --buildings-bbox 13.5,52.4,13.3,52.6	exit 2
+build --input a --out x --buildings-bbox 13.3,52.4,13.5	exit 2
+build --input a --out x --buildings-bbox a,b,c,d	exit 2
+build --input a --out x --building-bands 4 --strips 2	Cli { command: Build { input: "a", out: "x", max_zoom: 14, buildings: false, buildings_bbox: [], building_bands: 4, lod2: [], lod2_by: [], terrain: None, lang: None, no_sea: false, sea_guess: false, water: None, utilities: false, context: [], context_max_zoom: 10, overlay: [], addon_of: None, strips: 2 } }
+build --input a --out x --building-bands x	exit 2
+build --input a --out x --lod2 by=/data/by --lod2 nw=/data/nw	Cli { command: Build { input: "a", out: "x", max_zoom: 14, buildings: false, buildings_bbox: [], building_bands: 8, lod2: [(1, "/data/by"), (512, "/data/nw")], lod2_by: [], terrain: None, lang: None, no_sea: false, sea_guess: false, water: None, utilities: false, context: [], context_max_zoom: 10, overlay: [], addon_of: None, strips: 8 } }
+build --input a --out x --lod2 xx=/data/by	exit 2
+build --input a --out x --lod2 /data/by	exit 2
+build --input a --out x --lod2-by /data/by --lod2-by /data/by2	Cli { command: Build { input: "a", out: "x", max_zoom: 14, buildings: false, buildings_bbox: [], building_bands: 8, lod2: [], lod2_by: ["/data/by", "/data/by2"], terrain: None, lang: None, no_sea: false, sea_guess: false, water: None, utilities: false, context: [], context_max_zoom: 10, overlay: [], addon_of: None, strips: 8 } }
+build --input a --out x --terrain t.tif --lang de --no-sea --sea-guess --water w --utilities	Cli { command: Build { input: "a", out: "x", max_zoom: 14, buildings: false, buildings_bbox: [], building_bands: 8, lod2: [], lod2_by: [], terrain: Some("t.tif"), lang: Some("de"), no_sea: true, sea_guess: true, water: Some("w"), utilities: true, context: [], context_max_zoom: 10, overlay: [], addon_of: None, strips: 8 } }
+build --input a --out x --context c --context d --context-max-zoom 8	Cli { command: Build { input: "a", out: "x", max_zoom: 14, buildings: false, buildings_bbox: [], building_bands: 8, lod2: [], lod2_by: [], terrain: None, lang: None, no_sea: false, sea_guess: false, water: None, utilities: false, context: ["c", "d"], context_max_zoom: 8, overlay: [], addon_of: None, strips: 8 } }
+build --input a --out x --overlay p.geojson:parcel --overlay q:overlay	Cli { command: Build { input: "a", out: "x", max_zoom: 14, buildings: false, buildings_bbox: [], building_bands: 8, lod2: [], lod2_by: [], terrain: None, lang: None, no_sea: false, sea_guess: false, water: None, utilities: false, context: [], context_max_zoom: 10, overlay: [("p.geojson", 34), ("q", 35)], addon_of: None, strips: 8 } }
+build --input a --out x --overlay p.geojson:nothing	exit 2
+build --input a --out x --overlay p.geojson	exit 2
+build --input a --out x --addon-of base/meta.json	Cli { command: Build { input: "a", out: "x", max_zoom: 14, buildings: false, buildings_bbox: [], building_bands: 8, lod2: [], lod2_by: [], terrain: None, lang: None, no_sea: false, sea_guess: false, water: None, utilities: false, context: [], context_max_zoom: 10, overlay: [], addon_of: Some("base/meta.json"), strips: 8 } }
+build --input a --out x --input b	exit 2
+build --input a --out x y	exit 2
+build --input a --out x --no-buildings	exit 2
+terrain-check --terrain t --at 13.4,52.5 --at=-1,2	Cli { command: TerrainCheck { terrain: "t", at: ["13.4,52.5", "-1,2"] } }
+terrain-check --terrain t	Cli { command: TerrainCheck { terrain: "t", at: [] } }
+terrain-check --terrain t --at -1,2	exit 2
+terrain-check	exit 2
+lod2-check --lod2 by=/data/by	Cli { command: Lod2Check { lod2: [(1, "/data/by")] } }
+lod2-check	exit 2
+lod2-check --lod2 zz=/data	exit 2
+pack --dir a --out b	Cli { command: Pack { dir: "a", out: "b" } }
+pack --dir a	exit 2
+serve	exit 2
+serve --dir a	Cli { command: Serve { dir: [(None, "a")], archive: [], port: 18098, host: "127.0.0.1", max_age: 3600, raster: RasterArgs } }
+serve --dir v8=a --dir b	Cli { command: Serve { dir: [(Some(8), "a"), (None, "b")], archive: [], port: 18098, host: "127.0.0.1", max_age: 3600, raster: RasterArgs } }
+serve --archive a.bmap	Cli { command: Serve { dir: [], archive: [(None, "a.bmap")], port: 18098, host: "127.0.0.1", max_age: 3600, raster: RasterArgs } }
+serve --archive v7=a.bmap --archive v8=b.bmap --dir c	Cli { command: Serve { dir: [(None, "c")], archive: [(Some(7), "a.bmap"), (Some(8), "b.bmap")], port: 18098, host: "127.0.0.1", max_age: 3600, raster: RasterArgs } }
+serve --dir x=a	Cli { command: Serve { dir: [(None, "x=a")], archive: [], port: 18098, host: "127.0.0.1", max_age: 3600, raster: RasterArgs } }
+serve --dir v70000=a	Cli { command: Serve { dir: [(None, "v70000=a")], archive: [], port: 18098, host: "127.0.0.1", max_age: 3600, raster: RasterArgs } }
+serve --dir a --port 80 --host 0.0.0.0 --max-age 0	Cli { command: Serve { dir: [(None, "a")], archive: [], port: 80, host: "0.0.0.0", max_age: 0, raster: RasterArgs } }
+serve --dir a --port x	exit 2
+serve --dir a --max-age -1	exit 2
+serve --port 80	exit 2
+serve --dir a --raster	exit 2
+serve --dir a --raster --style s.json --style own=t.json	exit 2
+serve --dir a --raster --style own=	exit 2
+serve --dir a --raster --style a/b=c.json	exit 2
+serve --dir a --style s.json	exit 2
+serve --dir a --raster --raster-cache-mb 64 --raster-software	exit 2
+serve --dir a --raster-cache-mb 64	exit 2
+serve --dir a --raster-software	exit 2
+serve --dir a --raster --raster-cache-mb x	exit 2

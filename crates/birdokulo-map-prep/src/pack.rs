@@ -7,9 +7,10 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::time::Instant;
 
-use anyhow::{Context, Result, bail};
 use birdokulo_map_format::TileId;
 use birdokulo_map_format::archive::layout;
+use kernoid_runtime::bail;
+use kernoid_runtime::error::{Context, Result};
 use rayon::prelude::*;
 
 /// Two SipHash values with different prefixes: 128 bits, so equal hashes mean equal tiles in practice.

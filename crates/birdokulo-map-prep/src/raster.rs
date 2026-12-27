@@ -26,10 +26,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
-use anyhow::{Context, Result};
 use birdokulo_map::format::{TileId, world_to_lon_lat};
 use birdokulo_map::offscreen::{FORMAT, Offscreen};
 use birdokulo_map::{Library, Map, Theme, wgpu};
+use kernoid_runtime::error::{Context, Result};
 
 use crate::serve::{Loaded, Request, Response, Server};
 
@@ -77,13 +77,13 @@ impl Themes {
         let mut own: Vec<(String, Theme)> = Vec::new();
         for (name, path) in styles {
             let json = read_style(path)?;
-            let theme = library.add(&json).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+            let theme = library.add(&json).map_err(|e| kernoid_runtime::format_err!("{}: {e}", path.display()))?;
             if own.iter().any(|(_, t)| t.id() == theme.id()) {
-                anyhow::bail!("{}: a style with the id \"{}\" was given before", path.display(), theme.id());
+                kernoid_runtime::bail!("{}: a style with the id \"{}\" was given before", path.display(), theme.id());
             }
             let name = name.clone().unwrap_or_else(|| theme.id().to_owned());
             if !valid_name(&name) {
-                anyhow::bail!(
+                kernoid_runtime::bail!(
                     "{}: \"{name}\" cannot be a theme's name in URLs (1–{MAX_NAME} letters, digits, - or _): give one \
                      with <name>={}",
                     path.display(),
@@ -91,7 +91,7 @@ impl Themes {
                 );
             }
             if Theme::builtin_json(&name).is_some() || own.iter().any(|(n, _)| *n == name) {
-                anyhow::bail!("{}: the name \"{name}\" is taken", path.display());
+                kernoid_runtime::bail!("{}: the name \"{name}\" is taken", path.display());
             }
             own.push((name, theme));
         }
@@ -113,7 +113,11 @@ fn read_style(path: &Path) -> Result<String> {
     let len = std::fs::metadata(path).with_context(|| path.display().to_string())?.len();
     // The engine refuses longer styles anyway; this keeps a wrong path (an archive, say) from being read whole.
     if len > birdokulo_map::theme::MAX_LEN as u64 {
-        anyhow::bail!("{}: longer than {} KiB – no style", path.display(), birdokulo_map::theme::MAX_LEN / 1024);
+        kernoid_runtime::bail!(
+            "{}: longer than {} KiB – no style",
+            path.display(),
+            birdokulo_map::theme::MAX_LEN / 1024
+        );
     }
     std::fs::read_to_string(path).with_context(|| path.display().to_string())
 }
@@ -215,7 +219,7 @@ fn device(software: bool) -> Result<(wgpu::Device, wgpu::Queue, String)> {
             Err(e) => errors.push(format!("{} adapter: {e}", if fallback { "fallback" } else { "GPU" })),
         }
     }
-    anyhow::bail!("no adapter to draw raster images: {}", errors.join("; "))
+    kernoid_runtime::bail!("no adapter to draw raster images: {}", errors.join("; "))
 }
 
 fn lock(cache: &Mutex<Cache>) -> std::sync::MutexGuard<'_, Cache> {

@@ -11,8 +11,9 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
 use birdokulo_map_format::{lon_lat_to_world, world_to_lon_lat};
+use kernoid_runtime::bail;
+use kernoid_runtime::error::{Context, Result};
 
 use crate::geom::{P, Rect, clip_ring, point_in_ring, ring_area};
 

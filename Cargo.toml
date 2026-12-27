@@ -23,11 +23,10 @@ birdokulo-map-format = { path = "crates/birdokulo-map-format", version = "0.4.1"
 birdokulo-sources = { path = "crates/birdokulo-sources", version = "0.4.1" }
 birdokulo-store = { path = "crates/birdokulo-store", version = "0.4.1" }
 birdokulo-tui = { path = "crates/birdokulo-tui", version = "0.4.1" }
-anyhow = "1.0.105"
 axum = "0.8.9"
-clap = { version = "4.6.10", features = ["derive"] }
 fst = { version = "0.4.7", features = ["levenshtein"] }
 http-body-util = "0.1.5"
+kernoid-runtime = "0.11.0"
 osmpbf = "0.3.8"
 ratatui = "0.30.2"
 rust-embed = { version = "8.13.0", features = ["mime-guess"] }

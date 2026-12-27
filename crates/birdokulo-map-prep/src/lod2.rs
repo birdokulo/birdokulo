@@ -9,8 +9,9 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
 use birdokulo_map_format::{Class, NO_COLOUR, lon_lat_to_world};
+use kernoid_runtime::bail;
+use kernoid_runtime::error::{Context, Result};
 use rayon::prelude::*;
 
 use crate::buildings::{Building, Kind, SurfaceInfo, Surfaces, metres_per_world};
@@ -512,7 +513,7 @@ fn parse_stream(
                     match r.read(&mut buf[len..]) {
                         Ok(n) => break n,
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(e) => return Err(anyhow::Error::new(e).context(format!("reading {name}"))),
+                        Err(e) => return Err(kernoid_runtime::error::Error::from(e).context(format!("reading {name}"))),
                     }
                 };
                 buf.truncate(len + n);

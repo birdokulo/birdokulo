@@ -6,8 +6,8 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
-use anyhow::Result;
 use birdokulo_map_format::{Class, EXTENT, Icon, LINE_LABEL_BUFFER, Label, LineLabel, Tile, TileId};
+use kernoid_runtime::error::Result;
 use rayon::prelude::*;
 
 use crate::geom::{

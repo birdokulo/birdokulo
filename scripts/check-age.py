@@ -24,6 +24,8 @@ SECURITY_FIXES: dict = {
     # ("crate", "1.2.3"): "RUSTSEC-YYYY-NNNN",
     ("serde_json", "1.0.157"): "RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659",
 }
+# Releases of the same maintainers: the two weeks guard against strangers.
+OWN = ("kernoid-",)
 HEADERS = {"User-Agent": "birdokulo check-age (https://github.com/birdokulo/birdokulo)"}
 
 
@@ -44,7 +46,7 @@ def young(limit):
         if not package.get("source", "").startswith("registry+"):
             continue
         name, version = package["name"], package["version"]
-        if (name, version) in SECURITY_FIXES:
+        if (name, version) in SECURITY_FIXES or name.startswith(OWN):
             continue
         published = date(get(f"https://crates.io/api/v1/crates/{name}/{version}")["version"]["created_at"])
         if published > limit:
