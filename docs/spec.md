@@ -833,7 +833,7 @@ which completes `Babelsberger Str 14-16` and finds `Marktplatz 1` in Frankfurt (
 - What is meant to be built into other people's apps – the client SDK and the plugins for web, mobile and desktop:
   **MIT**, so companies can use it in commercial apps (decided 2026-12-12): `birdokulo-map`, `birdokulo-map-format`,
   `birdokulo-map-ffi`, `birdokulo-map-wasm`, the Flutter package `birdokulo_sdk` and the TypeScript SDK
-  `@birdokulo/sdk`; their examples stay AGPL-3.0-or-later.
+  `@birdokulo/sdk`; their examples stay AGPL-3.0-or-later. One part of `birdokulo-map-format` follows earcut (ISC).
 
 ## 11. Open
 

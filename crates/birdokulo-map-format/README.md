@@ -11,4 +11,4 @@ birdokulo-map-format = "0.1"
 ```
 
 Documentation: https://birdokulo.dev/ · Source: https://github.com/birdokulo/birdokulo ·
-Licence: MIT.
+Licence: MIT, and ISC for what `triangulate` takes from [earcut](https://github.com/mapbox/earcut) (`LICENSE-ISC`).

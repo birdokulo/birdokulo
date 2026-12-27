@@ -16,7 +16,7 @@ Status: prototype, 2026-12. Measurements are from one machine (Apple M1 Max, mac
 
 | Path | What | Licence |
 |---|---|---|
-| `crates/birdokulo-map-format` | tile format `.bmt` and archive `.bmap` (encode, validating parser, Web Mercator) | MIT |
+| `crates/birdokulo-map-format` | tile format `.bmt` and archive `.bmap` (encode, validating parser, Web Mercator, triangles by the method of earcut) | MIT AND ISC |
 | `crates/birdokulo-map` | the engine: camera, tile cache, wgpu renderer, labels, themes; the label font (Noto Sans, OFL-1.1) | MIT |
 | `crates/birdokulo-map-ffi` | C ABI for Flutter and other native hosts (`include/birdokulo_map.h`) | MIT |
 | `crates/birdokulo-map-wasm` | WebAssembly binding (wasm-bindgen) | MIT |
@@ -27,7 +27,8 @@ Status: prototype, 2026-12. Measurements are from one machine (Apple M1 Max, mac
 | `packages/ts/examples/solid` | its example with SolidJS: the map with search and a theme menu | AGPL-3.0-or-later |
 | `packages/ts/examples/csp` | a page under a strict Content Security Policy, checked in CI | AGPL-3.0-or-later |
 
-**Licences:** what other apps embed (format, engine, ffi, wasm, the Flutter package, the TypeScript SDK) is MIT; the
+**Licences:** what other apps embed (format, engine, ffi, wasm, the Flutter package, the TypeScript SDK) is MIT – with
+one part of the format that follows earcut, ISC, whose notice goes along; the
 preparation, the server and the examples are AGPL-3.0-or-later (decided 2026-12-12). Map data © OpenStreetMap contributors, ODbL 1.0 – every client must show the
 attribution (`birdokulo_map::ATTRIBUTION`, grown by the sources of what is drawn: `attribution()`; as data with
 licence and link: `sources()`, see "Attribution and meta.json").

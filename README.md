@@ -101,7 +101,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Every commit is signed off under the
 
 [AGPL-3.0-or-later](LICENSES/AGPL-3.0-or-later.txt), an SPDX header in every source file ([REUSE](https://reuse.software)).
 What other apps embed is [MIT](LICENSES/MIT.txt): the map (`birdokulo-map`, `-map-format`, `-map-ffi`, `-map-wasm`)
-and the SDKs (`packages/flutter`, `packages/ts`; their examples stay AGPL), and
+and the SDKs (`packages/flutter`, `packages/ts`; their examples stay AGPL) – with one part of
+`birdokulo-map-format` that follows earcut, under [ISC](LICENSES/ISC.txt) –, and
 the API's description (`api/openapi.json`). The documentation's text (`docs/`) is [CC BY 4.0](LICENSES/CC-BY-4.0.txt). The
 copies of the brand's artwork are under [CC BY-ND 4.0](LICENSES/CC-BY-ND-4.0.txt); the brand (name, logo, marks)
 itself is not covered by any licence.

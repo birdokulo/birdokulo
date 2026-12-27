@@ -2,7 +2,7 @@
 [package]
 name = "birdokulo-map-format"
 description = "The tile format of the birdokulo map engine: GPU-ready vertex and index buffers per tile"
-license = "MIT"
+license = "MIT AND ISC"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -34,6 +34,8 @@ Crates:
   pictures stay the same. `pollster` gave way to a few lines of the engine's own.
 - **Breaking** for programs that build on the crate: `birdokulo-sources` reads `.osm.pbf` files itself
   (`birdokulo_sources::pbf`), so `OsmError` holds a `pbf::Error` in place of `osmpbf`'s.
+- `birdokulo-map-format` is **MIT AND ISC**: `triangulate` follows earcut, which is ISC. Its notice is in the crate and
+  in the `THIRD_PARTY_LICENSES` of what is built with it; keep it in programs that build on the crate.
 
 Geocoder and map preparation:
 
