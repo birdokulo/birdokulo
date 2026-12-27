@@ -39,7 +39,7 @@ Crates:
 
 Geocoder and map preparation:
 
-- Reading an OpenStreetMap extract takes about half the time; what is made from it stays the same, byte for byte.
+- Reading an OpenStreetMap extract takes about a third less time; what is made from it stays the same, byte for byte.
 
 Fixed:
 
