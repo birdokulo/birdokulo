@@ -304,7 +304,7 @@ Package Manager takes it as a `binaryTarget(url:checksum:)` – the checksum is 
 device and the iOS simulator on 2026-12-12; zipped about 57 MB, the static libraries are not stripped).
 
 **Third-party licences:** `THIRD_PARTY_LICENSES-map.txt` lists every crate compiled into the native libraries, the
-XCFramework and the WASM core, with its licence text (and the label font's); the npm and Flutter packages carry the
+XCFramework and the WASM core, with its licence text (and the label font's and earcut's); the npm and Flutter packages carry the
 same file as `THIRD_PARTY_LICENSES.txt`. `THIRD_PARTY_LICENSES-programs.txt` does the same for the programs. Made by
 `scripts/third-party-licenses.py` with cargo-about (generated on 2026-12-12: 111 crates for the map engine, 170 for
 the programs). Not covered yet: the npm packages bundled into the web app that `birdokulo` serves (OPEN).

@@ -284,9 +284,12 @@ jobs:
           python3 scripts/third-party-licenses.py --out=out/THIRD_PARTY_LICENSES-map.txt \
             --title="the birdokulo map engine (native libraries, XCFramework, WASM core)" \
             "--also=Noto Sans, the label font the engine embeds – © 2022 The Noto Project Authors, OFL-1.1=LICENSES/OFL-1.1.txt" \
+            "--also=earcut, whose method triangulates polygons in birdokulo-map-format – © 2016 Mapbox, © 2018 Tree Cricket, ISC=LICENSES/ISC.txt" \
             crates/birdokulo-map-ffi crates/birdokulo-map-wasm
           python3 scripts/third-party-licenses.py --out=out/THIRD_PARTY_LICENSES-programs.txt \
-            --title="the programs birdokulo and birdokulo-map-prep" crates/birdokulo crates/birdokulo-map-prep:raster
+            --title="the programs birdokulo and birdokulo-map-prep" \
+            "--also=earcut, whose method triangulates polygons in birdokulo-map-format – © 2016 Mapbox, © 2018 Tree Cricket, ISC=LICENSES/ISC.txt" \
+            crates/birdokulo crates/birdokulo-map-prep:raster
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: licences
