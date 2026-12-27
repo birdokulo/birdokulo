@@ -11,8 +11,8 @@ use std::path::Path;
 use std::time::Instant;
 
 use birdokulo_map_format::{BuildingVertex, Class, NO_COLOUR, Tile, TileId, lon_lat_to_world, palette_index};
+use birdokulo_sources::pbf::{Blobs, Block, Decoded, Element, MemberKind};
 use kernoid_runtime::error::{Context, Result};
-use osmpbf::{BlobDecode, BlobReader, Element, RelMemberType};
 use rayon::prelude::*;
 
 use crate::geom::{P, Q, interior_points, point_in_ring, ring_area};
@@ -309,15 +309,15 @@ pub struct Stats {
     pub bands: usize,
 }
 
-fn blocks(path: &Path) -> Result<impl ParallelIterator<Item = osmpbf::PrimitiveBlock>> {
+fn blocks(path: &Path) -> Result<impl ParallelIterator<Item = Block>> {
     Ok(indexed_blocks(path)?.map(|(_, block)| block))
 }
 
 /// The blocks with their place in the file, for lists that keep the file's order.
-fn indexed_blocks(path: &Path) -> Result<impl ParallelIterator<Item = (usize, osmpbf::PrimitiveBlock)>> {
-    let reader = BlobReader::from_path(path).with_context(|| format!("opening {}", path.display()))?;
+fn indexed_blocks(path: &Path) -> Result<impl ParallelIterator<Item = (usize, Block)>> {
+    let reader = Blobs::open(path).with_context(|| format!("opening {}", path.display()))?;
     Ok(reader.enumerate().par_bridge().filter_map(|(i, blob)| match blob.ok()?.decode().ok()? {
-        BlobDecode::OsmData(block) => Some((i, block)),
+        Decoded::Data(block) => Some((i, block)),
         _ => None,
     }))
 }
@@ -374,7 +374,6 @@ pub fn build(
             let (mut relations, mut grouping) = (Vec::new(), 0usize);
             for element in block.elements() {
                 match element {
-                    Element::DenseNode(n) if inside(n.lon(), n.lat()) => histogram[bin(n.lon())] += 1,
                     Element::Node(n) if inside(n.lon(), n.lat()) => histogram[bin(n.lon())] += 1,
                     Element::Relation(rel) => {
                         let tags: HashMap<&str, &str> = rel.tags().collect();
@@ -384,8 +383,8 @@ pub fn build(
                                 if let Some(part) = role(&tags) {
                                     let members = rel
                                         .members()
-                                        .filter(|m| m.member_type == RelMemberType::Way)
-                                        .map(|m| (m.member_id, m.role().unwrap_or("") != "inner"))
+                                        .filter(|m| m.kind == MemberKind::Way)
+                                        .map(|m| (m.id, m.role != "inner"))
                                         .collect();
                                     relations.push(Relation { attrs: attrs(&tags, part), members });
                                 }
@@ -448,14 +447,10 @@ pub fn build(
             |block| {
                 let mut nodes = Vec::new();
                 for element in block.elements() {
-                    match element {
-                        Element::DenseNode(n) if keep(n.decimicro_lon(), n.decimicro_lat()) => {
-                            nodes.push((n.id(), [n.decimicro_lon(), n.decimicro_lat()]))
-                        }
-                        Element::Node(n) if keep(n.decimicro_lon(), n.decimicro_lat()) => {
-                            nodes.push((n.id(), [n.decimicro_lon(), n.decimicro_lat()]))
-                        }
-                        _ => {}
+                    let Element::Node(n) = element else { continue };
+                    let (lat, lon) = n.fixed();
+                    if keep(lon, lat) {
+                        nodes.push((n.id(), [lon, lat]));
                     }
                 }
                 nodes
@@ -630,13 +625,10 @@ pub fn build(
             .flat_map_iter(|block| {
                 let mut nodes = Vec::new();
                 for element in block.elements() {
-                    let (id, lon, lat) = match element {
-                        Element::DenseNode(n) => (n.id(), n.decimicro_lon(), n.decimicro_lat()),
-                        Element::Node(n) => (n.id(), n.decimicro_lon(), n.decimicro_lat()),
-                        _ => continue,
-                    };
-                    if needed.contains(&id) {
-                        nodes.push((id, [lon, lat]));
+                    let Element::Node(n) = element else { continue };
+                    if needed.contains(&n.id()) {
+                        let (lat, lon) = n.fixed();
+                        nodes.push((n.id(), [lon, lat]));
                     }
                 }
                 nodes

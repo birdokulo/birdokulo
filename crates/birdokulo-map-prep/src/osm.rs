@@ -7,8 +7,8 @@ use std::path::Path;
 use std::time::Instant;
 
 use birdokulo_map_format::{Class, PIPELINE, POWER_LINE, POWER_MINOR_LINE, line_min_zoom, lon_lat_to_world};
+use birdokulo_sources::pbf::{Blob, Blobs, Block, Decoded, Element, MemberKind};
 use kernoid_runtime::error::{Context, Result};
-use osmpbf::{BlobDecode, BlobReader, Element, RelMemberType};
 use rayon::prelude::*;
 
 use crate::geom::{P, Packed, PointStore, Points, pack, point_in_ring, ring_area, unpack_all};
@@ -249,19 +249,19 @@ const CHUNK: usize = 256;
 /// gigabytes of memory that the system kept counting as resident once freed).
 pub(crate) fn each_block<T: Send>(
     path: &Path,
-    f: impl Fn(osmpbf::PrimitiveBlock) -> T + Sync + Send,
+    f: impl Fn(Block) -> T + Sync + Send,
     mut sink: impl FnMut(T),
 ) -> Result<()> {
-    let mut reader = BlobReader::from_path(path).with_context(|| format!("opening {}", path.display()))?;
+    let mut reader = Blobs::open(path).with_context(|| format!("opening {}", path.display()))?;
     loop {
-        let chunk: Vec<osmpbf::Blob> = reader.by_ref().take(CHUNK).filter_map(|blob| blob.ok()).collect();
+        let chunk: Vec<Blob> = reader.by_ref().take(CHUNK).filter_map(|blob| blob.ok()).collect();
         if chunk.is_empty() {
             return Ok(());
         }
         let parts: Vec<Option<T>> = chunk
             .into_par_iter()
             .map(|blob| match blob.decode().ok()? {
-                BlobDecode::OsmData(block) => Some(f(block)),
+                Decoded::Data(block) => Some(f(block)),
                 _ => None,
             })
             .collect();
@@ -272,10 +272,10 @@ pub(crate) fn each_block<T: Send>(
 /// When the extract was taken: the replication timestamp of its header (osmosis_replication_timestamp, set by
 /// Geofabrik and planet extracts, say), as ISO 8601 in UTC; none if the header has none.
 pub fn data_date(path: &Path) -> Result<Option<String>> {
-    let reader = BlobReader::from_path(path).with_context(|| format!("opening {}", path.display()))?;
+    let reader = Blobs::open(path).with_context(|| format!("opening {}", path.display()))?;
     for blob in reader {
-        if let BlobDecode::OsmHeader(header) = blob?.decode()? {
-            return Ok(header.osmosis_replication_timestamp().map(iso_date));
+        if let Decoded::Header(header) = blob?.decode()? {
+            return Ok(header.replication_timestamp.map(iso_date));
         }
     }
     Ok(None)
@@ -355,8 +355,8 @@ pub fn read(path: &Path, opts: &Options, store: &PointStore) -> Result<Data> {
                                 if labelled {
                                     out.labels.multipolygon(&tags, || {
                                         rel.members()
-                                            .filter(|m| m.member_type == RelMemberType::Way)
-                                            .map(|m| (m.member_id, m.role().unwrap_or("") != "inner"))
+                                            .filter(|m| m.kind == MemberKind::Way)
+                                            .map(|m| (m.id, m.role != "inner"))
                                             .collect()
                                     });
                                 }
@@ -365,8 +365,8 @@ pub fn read(path: &Path, opts: &Options, store: &PointStore) -> Result<Data> {
                                 {
                                     let members = rel
                                         .members()
-                                        .filter(|m| m.member_type == RelMemberType::Way)
-                                        .map(|m| (m.member_id, m.role().unwrap_or("") != "inner"))
+                                        .filter(|m| m.kind == MemberKind::Way)
+                                        .map(|m| (m.id, m.role != "inner"))
                                         .collect();
                                     out.multipolygons.push((rel.id(), class, members));
                                 }
@@ -377,8 +377,8 @@ pub fn read(path: &Path, opts: &Options, store: &PointStore) -> Result<Data> {
                                     Some(&"4") => Class::BoundaryState,
                                     _ => continue,
                                 };
-                                for m in rel.members().filter(|m| m.member_type == RelMemberType::Way) {
-                                    out.boundaries.push((m.member_id, class));
+                                for m in rel.members().filter(|m| m.kind == MemberKind::Way) {
+                                    out.boundaries.push((m.id, class));
                                 }
                             }
                             _ => {}
@@ -613,10 +613,8 @@ pub fn read(path: &Path, opts: &Options, store: &PointStore) -> Result<Data> {
                 }
             };
             for element in block.elements() {
-                match element {
-                    Element::DenseNode(n) => visit(n.id(), n.lon(), n.lat(), &mut n.tags()),
-                    Element::Node(n) => visit(n.id(), n.lon(), n.lat(), &mut n.tags()),
-                    _ => {}
+                if let Element::Node(n) = element {
+                    visit(n.id(), n.lon(), n.lat(), &mut n.tags());
                 }
             }
             (places, node_labels, found)

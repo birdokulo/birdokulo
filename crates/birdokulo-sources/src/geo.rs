@@ -14,9 +14,12 @@ use std::{
 };
 
 use birdokulo_core::geo::{AreaKind, Builder, CLASSES, Fixed, NewArea, cos_of, fixed, simplify};
-use osmpbf::{Element, ElementReader, RelMemberType};
 
-use crate::{kilometres::Motorway, osm::OsmError};
+use crate::{
+    kilometres::Motorway,
+    osm::OsmError,
+    pbf::{self, Element, MemberKind},
+};
 
 /// How far a simplified boundary, a street and a building may lie from the one mapped, in metres.
 const BOUNDARY: f64 = 5.0;
@@ -227,12 +230,12 @@ fn collect(element: &Element, buildings: bool) -> Found {
             let ways = |outer_only: bool| -> Vec<i64> {
                 let mut seen = HashSet::new();
                 r.members()
-                    .filter(|m| m.member_type == RelMemberType::Way)
+                    .filter(|m| m.kind == MemberKind::Way)
                     .filter(|m| {
-                        let role = m.role().unwrap_or("");
-                        matches!(role, "" | "outer") || (!outer_only && matches!(role, "inner" | "enclave" | "exclave"))
+                        matches!(m.role, "" | "outer")
+                            || (!outer_only && matches!(m.role, "inner" | "enclave" | "exclave"))
                     })
-                    .map(|m| m.member_id)
+                    .map(|m| m.id)
                     .filter(|id| seen.insert(*id))
                     .collect()
             };
@@ -279,8 +282,7 @@ fn rings(ends: &[(u32, i64, i64)]) -> (Vec<Vec<(u32, bool)>>, bool) {
 /// Reads an extract into the builder, in three passes: ways and relations, the ways of boundaries, coordinates.
 pub fn read(path: &Path, buildings: bool, to: &mut Builder) -> Result<Counts, OsmError> {
     let mut counts = Counts::default();
-    let mut found =
-        ElementReader::from_path(path)?.par_map_reduce(|e| collect(&e, buildings), Found::default, Found::join)?;
+    let mut found = pbf::map_reduce(path, |e| collect(&e, buildings), Found::default, Found::join)?;
     // The threads give them in any order; the file is to be the same every time.
     found.boundaries.sort_by_key(|b| b.id);
     found.closed.sort_by_key(|(b, _)| b.id);
@@ -295,27 +297,28 @@ pub fn read(path: &Path, buildings: bool, to: &mut Builder) -> Result<Counts, Os
         .chain(found.building_ways.iter().flat_map(|(_, w)| w))
         .copied()
         .collect();
-    let members: HashMap<i64, Vec<i64>> = ElementReader::from_path(path)?
-        .par_map_reduce(
-            |e| match &e {
-                Element::Way(w) if wanted.contains(&w.id()) => vec![(w.id(), w.refs().collect::<Vec<i64>>())],
-                _ => Vec::new(),
-            },
-            Vec::new,
-            |mut a, mut b| {
-                a.append(&mut b);
-                a
-            },
-        )?
-        .into_iter()
-        .collect();
+    let members: HashMap<i64, Vec<i64>> = pbf::map_reduce(
+        path,
+        |e| match &e {
+            Element::Way(w) if wanted.contains(&w.id()) => vec![(w.id(), w.refs().collect::<Vec<i64>>())],
+            _ => Vec::new(),
+        },
+        Vec::new,
+        |mut a, mut b| {
+            a.append(&mut b);
+            a
+        },
+    )?
+    .into_iter()
+    .collect();
     let mut ids: Vec<i64> = members.values().flatten().copied().collect();
     ids.extend(found.ways.iter().flat_map(|w| &w.refs));
     ids.extend(found.closed.iter().flat_map(|(_, r)| r));
     ids.extend(found.buildings.iter().flat_map(|(_, r)| r));
     let nodes = Nodes::new(ids);
     // Coordinates, and on the way the kilometre markers.
-    let mut stones = ElementReader::from_path(path)?.par_map_reduce(
+    let mut stones = pbf::map_reduce(
+        path,
         |e| {
             let stone = |id: i64, mut tags: Box<dyn Iterator<Item = (&str, &str)> + '_>, lat: f64, lon: f64| {
                 let mut all: Vec<(&str, &str)> = Vec::new();
@@ -330,10 +333,6 @@ pub fn read(path: &Path, buildings: bool, to: &mut Builder) -> Result<Counts, Os
             };
             let found = match &e {
                 Element::Node(n) => {
-                    nodes.set(n.id(), n.lat(), n.lon());
-                    stone(n.id(), Box::new(n.tags()), n.lat(), n.lon())
-                }
-                Element::DenseNode(n) => {
                     nodes.set(n.id(), n.lat(), n.lon());
                     stone(n.id(), Box::new(n.tags()), n.lat(), n.lon())
                 }

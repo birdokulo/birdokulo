@@ -32,6 +32,12 @@ Crates:
 - `birdokulo-map-format` has `triangulate`: polygons with holes into triangles, by the method of
   [earcut](https://github.com/mapbox/earcut). The engine and the map preparation use it in place of `earcutr`; tiles and
   pictures stay the same. `pollster` gave way to a few lines of the engine's own.
+- **Breaking** for programs that build on the crate: `birdokulo-sources` reads `.osm.pbf` files itself
+  (`birdokulo_sources::pbf`), so `OsmError` holds a `pbf::Error` in place of `osmpbf`'s.
+
+Geocoder and map preparation:
+
+- Reading an OpenStreetMap extract takes about half the time; what is made from it stays the same, byte for byte.
 
 Documentation:
 

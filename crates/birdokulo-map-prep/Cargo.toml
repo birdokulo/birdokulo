@@ -31,10 +31,10 @@ raster = ["dep:birdokulo-map", "dep:png"]
 birdokulo-map = { workspace = true, optional = true, features = ["gpu"] }
 flate2 = "1.1.11"
 birdokulo-map-format.workspace = true
+birdokulo-sources.workspace = true
 kernoid-runtime = { workspace = true, features = ["cli", "error"] }
-osmpbf.workspace = true
 png = { version = "0.18.1", optional = true }
-rayon = "1.12.0"
+rayon.workspace = true
 serde_json.workspace = true
 
 [lints]

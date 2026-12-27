@@ -24,8 +24,8 @@
 
 use std::{collections::HashMap, path::Path};
 
+use crate::pbf::{self, Element, MemberKind};
 use birdokulo_core::{FORMER_NAME, Record};
-use osmpbf::{Element, ElementReader, RelMemberType};
 
 /// City states: their municipality is the state (admin_level 4); a level-8 boundary inside is not a place.
 const CITY_STATES: [&str; 3] = ["Berlin", "Hamburg", "Bremen"];
@@ -175,7 +175,7 @@ fn category<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> Option<String
 /// Why an extract could not be read.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
-pub struct OsmError(#[from] osmpbf::Error);
+pub struct OsmError(#[from] pbf::Error);
 
 #[derive(Debug, Default)]
 struct Address {
@@ -447,7 +447,6 @@ fn rings(mut ways: Vec<Vec<i64>>) -> Vec<Vec<i64>> {
 fn node(element: &Element) -> Option<(i64, f64, f64)> {
     match element {
         Element::Node(n) => Some((n.id(), n.lat(), n.lon())),
-        Element::DenseNode(n) => Some((n.id(), n.lat(), n.lon())),
         _ => None,
     }
 }
@@ -495,8 +494,8 @@ pub fn read(path: &Path, mut emit: impl FnMut(Record)) -> Result<Counts, OsmErro
     let mut boundaries: Vec<(String, String, u8, Vec<i64>)> = Vec::new();
     // Relations that are addresses or named places: the address, the member ways and nodes.
     let mut relations: Vec<(Address, Vec<i64>, Vec<i64>)> = Vec::new();
-    ElementReader::from_path(path)?.for_each(|element| match &element {
-        Element::Node(_) | Element::DenseNode(_) => {}
+    pbf::for_each(path, |element| match &element {
+        Element::Node(_) => {}
         Element::Way(w) => match address(w.tags()) {
             Some(Ok(a)) => {
                 refs.extend(w.refs());
@@ -515,10 +514,10 @@ pub fn read(path: &Path, mut emit: impl FnMut(Record)) -> Result<Counts, OsmErro
                         let mut ways = Vec::new();
                         let mut nodes = Vec::new();
                         for m in r.members() {
-                            let role = m.role().unwrap_or("");
-                            match m.member_type {
-                                RelMemberType::Way if outer(role) => ways.push(m.member_id),
-                                RelMemberType::Node if kind != Some("multipolygon") => nodes.push(m.member_id),
+                            let role = m.role;
+                            match m.kind {
+                                MemberKind::Way if outer(role) => ways.push(m.id),
+                                MemberKind::Node if kind != Some("multipolygon") => nodes.push(m.id),
                                 _ => {}
                             }
                         }
@@ -547,11 +546,8 @@ pub fn read(path: &Path, mut emit: impl FnMut(Record)) -> Result<Counts, OsmErro
                 && let Some(rank) = rank
                 && let Some(name) = tags.get("name")
             {
-                let members = r
-                    .members()
-                    .filter(|m| m.member_type == RelMemberType::Way && m.role().is_ok_and(|r| r != "subarea"))
-                    .map(|m| m.member_id)
-                    .collect();
+                let members =
+                    r.members().filter(|m| m.kind == MemberKind::Way && m.role != "subarea").map(|m| m.id).collect();
                 boundaries.push(((*name).to_owned(), area, rank, members));
             }
         }
@@ -562,7 +558,7 @@ pub fn read(path: &Path, mut emit: impl FnMut(Record)) -> Result<Counts, OsmErro
         .chain(relations.iter().flat_map(|(_, ways, _)| ways))
         .map(|id| (*id, Vec::new()))
         .collect();
-    ElementReader::from_path(path)?.for_each(|element| {
+    pbf::for_each(path, |element| {
         if let Element::Way(w) = &element
             && let Some(refs) = member_ways.get_mut(&w.id())
         {
@@ -574,7 +570,7 @@ pub fn read(path: &Path, mut emit: impl FnMut(Record)) -> Result<Counts, OsmErro
     let relation_nodes = relations.iter().flat_map(|(_, _, nodes)| nodes);
     let mut wanted =
         Nodes::new(refs.iter().chain(member_ways.values().flatten()).chain(relation_nodes).copied().collect());
-    ElementReader::from_path(path)?.for_each(|element| {
+    pbf::for_each(path, |element| {
         if let Some((id, lat, lon)) = node(&element) {
             wanted.set(id, lat, lon);
         }
@@ -632,10 +628,9 @@ pub fn read(path: &Path, mut emit: impl FnMut(Record)) -> Result<Counts, OsmErro
     };
     let mut unlocated = 0;
     let mut skipped = 0;
-    ElementReader::from_path(path)?.for_each(|element| {
+    pbf::for_each(path, |element| {
         let (found, lat, lon) = match &element {
             Element::Node(n) => (address(n.tags()), n.lat(), n.lon()),
-            Element::DenseNode(n) => (address(n.tags()), n.lat(), n.lon()),
             _ => return,
         };
         match found {

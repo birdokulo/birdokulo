@@ -1088,7 +1088,7 @@ lines under 2 px (except at z14), merges ways of the same class that share end n
 
 ## Preparation (`birdokulo-map-prep`)
 
-Three parallel passes over the PBF (osmpbf `BlobReader` + rayon): relations (multipolygons, boundaries), ways
+Three parallel passes over the PBF (`birdokulo_sources::pbf` + rayon): relations (multipolygons, boundaries), ways
 (classified, with the node ids they need), nodes (positions of only those nodes, and places). Then per zoom, from
 the top down, every feature is simplified, clipped by recursive halving (Liang–Barsky for lines,
 Sutherland–Hodgman for rings), quantised, triangulated or extruded and written. The output directory must be empty

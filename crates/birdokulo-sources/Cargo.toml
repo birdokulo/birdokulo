@@ -14,7 +14,9 @@ categories = ["science::geo", "parser-implementations"]
 
 [dependencies]
 birdokulo-core.workspace = true
-osmpbf.workspace = true
+kernoid-codec = { workspace = true, features = ["protobuf"] }
+miniz_oxide.workspace = true
+rayon.workspace = true
 thiserror.workspace = true
 
 [lints]
