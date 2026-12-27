@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use birdokulo_map_format::{Class, PIPELINE, POWER_LINE, POWER_MINOR_LINE, line_min_zoom, lon_lat_to_world};
-use birdokulo_sources::pbf::{Blob, Blobs, Block, Decoded, Element, MemberKind};
+use birdokulo_sources::pbf::{self, Blob, Blobs, Block, Decoded, Element, MemberKind};
 use kernoid_runtime::error::{Context, Result};
 use rayon::prelude::*;
 
@@ -246,25 +246,28 @@ const CHUNK: usize = 256;
 /// read a chunk at a time and decoded in parallel. In order, the passes give the same lists whichever thread read
 /// which block (the line joining depended on it before 0.2.6); and a chunk's results are given back before the next
 /// chunk is read, so that the allocator uses their memory again (collected whole, the results of all blocks were
-/// gigabytes of memory that the system kept counting as resident once freed).
+/// gigabytes of memory that the system kept counting as resident once freed). A block that cannot be read is an error:
+/// without it the tiles would have holes nobody was told of.
 pub(crate) fn each_block<T: Send>(
     path: &Path,
     f: impl Fn(Block) -> T + Sync + Send,
     mut sink: impl FnMut(T),
 ) -> Result<()> {
     let mut reader = Blobs::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let reading = || format!("reading {}", path.display());
     loop {
-        let chunk: Vec<Blob> = reader.by_ref().take(CHUNK).filter_map(|blob| blob.ok()).collect();
+        let chunk: Vec<Blob> = reader.by_ref().take(CHUNK).collect::<Result<_, _>>().with_context(reading)?;
         if chunk.is_empty() {
             return Ok(());
         }
         let parts: Vec<Option<T>> = chunk
             .into_par_iter()
-            .map(|blob| match blob.decode().ok()? {
-                Decoded::Data(block) => Some(f(block)),
-                _ => None,
+            .map(|blob| match blob.decode()? {
+                Decoded::Data(block) => Ok(Some(f(block))),
+                _ => Ok(None),
             })
-            .collect();
+            .collect::<Result<_, pbf::Error>>()
+            .with_context(reading)?;
         parts.into_iter().flatten().for_each(&mut sink);
     }
 }

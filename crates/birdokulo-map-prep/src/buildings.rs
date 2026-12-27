@@ -11,8 +11,8 @@ use std::path::Path;
 use std::time::Instant;
 
 use birdokulo_map_format::{BuildingVertex, Class, NO_COLOUR, Tile, TileId, lon_lat_to_world, palette_index};
-use birdokulo_sources::pbf::{Blobs, Block, Decoded, Element, MemberKind};
-use kernoid_runtime::error::{Context, Result};
+use birdokulo_sources::pbf::{self, Blobs, Block, Decoded, Element, MemberKind};
+use kernoid_runtime::error::{Context, Error, Result};
 use rayon::prelude::*;
 
 use crate::geom::{P, Q, interior_points, point_in_ring, ring_area};
@@ -309,16 +309,13 @@ pub struct Stats {
     pub bands: usize,
 }
 
-fn blocks(path: &Path) -> Result<impl ParallelIterator<Item = Block>> {
-    Ok(indexed_blocks(path)?.map(|(_, block)| block))
-}
-
 /// The blocks with their place in the file, for lists that keep the file's order.
-fn indexed_blocks(path: &Path) -> Result<impl ParallelIterator<Item = (usize, Block)>> {
+fn indexed_blocks(path: &Path) -> Result<impl ParallelIterator<Item = Result<(usize, Block), pbf::Error>>> {
     let reader = Blobs::open(path).with_context(|| format!("opening {}", path.display()))?;
-    Ok(reader.enumerate().par_bridge().filter_map(|(i, blob)| match blob.ok()?.decode().ok()? {
-        Decoded::Data(block) => Some((i, block)),
-        _ => None,
+    Ok(reader.enumerate().par_bridge().filter_map(|(i, blob)| match blob.and_then(|blob| blob.decode()) {
+        Ok(Decoded::Data(block)) => Some(Ok((i, block))),
+        Ok(_) => None,
+        Err(error) => Some(Err(error)),
     }))
 }
 
@@ -369,7 +366,8 @@ pub fn build(
     // Pass 1: building multipolygons, and how the nodes spread over longitude.
     let t = Instant::now();
     let (histogram, relations, building_relations) = indexed_blocks(path)?
-        .map(|(index, block)| {
+        .map(|block| {
+            let (index, block) = block?;
             let mut histogram = vec![0u32; BINS];
             let (mut relations, mut grouping) = (Vec::new(), 0usize);
             for element in block.elements() {
@@ -395,18 +393,19 @@ pub fn build(
                     _ => {}
                 }
             }
-            (histogram, vec![(index, relations)], grouping)
+            Ok((histogram, vec![(index, relations)], grouping))
         })
-        .reduce(
+        .try_reduce(
             || (vec![0u32; BINS], Vec::new(), 0),
             |mut a, mut b| {
                 for (x, y) in a.0.iter_mut().zip(&b.0) {
                     *x += y;
                 }
                 a.1.append(&mut b.1);
-                (a.0, a.1, a.2 + b.2)
+                Ok((a.0, a.1, a.2 + b.2))
             },
-        );
+        )
+        .map_err(|error: pbf::Error| Error::from(error).context(format!("reading {}", path.display())))?;
     let relations: Vec<Relation> = in_order(relations).flatten().collect();
     stats.building_relations = building_relations;
     let members: HashSet<i64> = relations.iter().flat_map(|r| r.members.iter().map(|(id, _)| *id)).collect();
@@ -604,8 +603,10 @@ pub fn build(
     if !leftovers.is_empty() {
         let t = Instant::now();
         let wanted: HashSet<i64> = leftovers.into_iter().collect();
-        let ways: Vec<(Vec<i64>, Attrs)> = blocks(path)?
-            .flat_map_iter(|block| {
+        let mut ways: Vec<(Vec<i64>, Attrs)> = Vec::new();
+        each_block(
+            path,
+            |block| {
                 let mut ways = Vec::new();
                 for element in block.elements() {
                     let Element::Way(way) = element else { continue };
@@ -618,11 +619,14 @@ pub fn build(
                     }
                 }
                 ways
-            })
-            .collect();
+            },
+            |mut part| ways.append(&mut part),
+        )?;
         let needed: HashSet<i64> = ways.iter().flat_map(|w| w.0.iter().copied()).collect();
-        let nodes: HashMap<i64, Fixed> = blocks(path)?
-            .flat_map_iter(|block| {
+        let mut nodes: HashMap<i64, Fixed> = HashMap::new();
+        each_block(
+            path,
+            |block| {
                 let mut nodes = Vec::new();
                 for element in block.elements() {
                     let Element::Node(n) = element else { continue };
@@ -632,8 +636,9 @@ pub fn build(
                     }
                 }
                 nodes
-            })
-            .collect();
+            },
+            |part| nodes.extend(part),
+        )?;
         let mut found = Vec::new();
         for (refs, a) in &ways {
             let Some(fixed) = refs.iter().map(|id| nodes.get(id).copied()).collect::<Option<Vec<Fixed>>>() else {

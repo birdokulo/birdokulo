@@ -39,6 +39,11 @@ Geocoder and map preparation:
 
 - Reading an OpenStreetMap extract takes about half the time; what is made from it stays the same, byte for byte.
 
+Fixed:
+
+- `birdokulo-map-prep build` stops with an error that names the file, and exit code 1, when an OpenStreetMap extract is
+  cut off or a block of it cannot be read. It used to leave such blocks out and build a map with holes.
+
 Documentation:
 
 - **The text of the documentation is CC BY 4.0**, free to move into other texts.
