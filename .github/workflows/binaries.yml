@@ -83,6 +83,9 @@ jobs:
         if: runner.environment == 'github-hosted'
         with:
           key: binaries-${{ matrix.target }}
+      - name: No home directory in what is built (scripts/no-home-path.sh)
+        if: runner.os == 'macOS'
+        run: sh scripts/no-home-path.sh env
       - name: Build
         shell: bash
         env:
@@ -123,8 +126,11 @@ jobs:
           GEOCODER: ${{ matrix.geocoder }}
         run: |
           set -euo pipefail
-          bin="target/$TARGET/release"
+          bin="${CARGO_TARGET_DIR:-target}/$TARGET/release"
           mkdir -p out
+          # An archive names the owner of its files, and on a Mac of our own that is a person.
+          owner=(--owner=0 --group=0 --numeric-owner)
+          if [ "$RUNNER_OS" = macOS ]; then owner=(--uid 0 --gid 0 --uname "" --gname ""); fi
           pack() { # crate, programs…
             local crate="$1"; shift
             local dir="$crate-$VERSION-$TARGET"
@@ -132,10 +138,11 @@ jobs:
             for p in "$@"; do cp "$bin/$p$EXT" "$dir/"; done
             cp "crates/$crate/README.md" "$dir/README.md"
             cp LICENSES/AGPL-3.0-or-later.txt "$dir/LICENSE"
+            if [ "$RUNNER_OS" = macOS ]; then sh scripts/no-home-path.sh check "$dir"; fi
             if [ "$RUNNER_OS" = Windows ]; then
               7z a -tzip "out/$dir.zip" "$dir" >/dev/null
             else
-              tar -czf "out/$dir.tar.gz" "$dir"
+              tar "${owner[@]}" -czf "out/$dir.tar.gz" "$dir"
             fi
             # Smoke test: the program starts and knows its version.
             "$dir/$1$EXT" --version
@@ -150,3 +157,5 @@ jobs:
           path: out/
           retention-days: 7
           if-no-files-found: error
+      - if: always() && runner.os == 'macOS'
+        run: sh scripts/no-home-path.sh clean

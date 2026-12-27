@@ -15,6 +15,7 @@ mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 lib=libbirdokulo_map_ffi.a
 cd "$root"
+target="${CARGO_TARGET_DIR:-target}"
 
 for triple in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin; do
   cargo build --release --locked -p birdokulo-map-ffi --target "$triple"
@@ -40,11 +41,11 @@ module BirdokuloMap {
     export *
 }
 EOF
-cp "target/aarch64-apple-ios/release/$lib" "$work/ios/$lib"
+cp "$target/aarch64-apple-ios/release/$lib" "$work/ios/$lib"
 lipo -create -output "$work/ios-simulator/$lib" \
-  "target/aarch64-apple-ios-sim/release/$lib" "target/x86_64-apple-ios/release/$lib"
+  "$target/aarch64-apple-ios-sim/release/$lib" "$target/x86_64-apple-ios/release/$lib"
 lipo -create -output "$work/macos/$lib" \
-  "target/aarch64-apple-darwin/release/$lib" "target/x86_64-apple-darwin/release/$lib"
+  "$target/aarch64-apple-darwin/release/$lib" "$target/x86_64-apple-darwin/release/$lib"
 
 xcodebuild -create-xcframework \
   -library "$work/ios/$lib" -headers "$work/headers" \

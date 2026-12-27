@@ -73,12 +73,18 @@ jobs:
         if: runner.environment == 'github-hosted'
         with:
           key: map-native-${{ matrix.platform }}
+      - name: No home directory in what is built (scripts/no-home-path.sh)
+        if: runner.os == 'macOS'
+        run: sh scripts/no-home-path.sh env
       - name: Build
         shell: bash
         run: |
           cargo build --release --locked -p birdokulo-map-ffi --target ${{ matrix.triple }}
           mkdir -p out
-          cp "target/${{ matrix.triple }}/release/${{ matrix.file }}" "out/birdokulo_map_ffi-${{ matrix.platform }}.${{ matrix.ext }}"
+          cp "${CARGO_TARGET_DIR:-target}/${{ matrix.triple }}/release/${{ matrix.file }}" "out/birdokulo_map_ffi-${{ matrix.platform }}.${{ matrix.ext }}"
+      - name: No home directory is left in it
+        if: runner.os == 'macOS'
+        run: sh scripts/no-home-path.sh check out
       # Google Play: 64-bit libraries must load on devices with 16 KB pages – every LOAD segment aligned to 0x4000.
       - name: 16 KB page alignment
         if: matrix.pages
@@ -100,6 +106,8 @@ jobs:
           path: out/
           retention-days: 7
           if-no-files-found: error
+      - if: always() && runner.os == 'macOS'
+        run: sh scripts/no-home-path.sh clean
 
   # Static libraries for iOS (device, simulator arm64 + x86_64) and macOS (arm64 + x86_64) with the header and a module
   # map, as one XCFramework – what an app for the App Store links (a loose .dylib is not accepted there).
@@ -118,8 +126,12 @@ jobs:
         if: runner.environment == 'github-hosted'
         with:
           key: map-native-xcframework
+      - name: No home directory in what is built (scripts/no-home-path.sh)
+        run: sh scripts/no-home-path.sh env
       - name: Build
         run: sh scripts/build-xcframework.sh out
+      - name: No home directory is left in it
+        run: sh scripts/no-home-path.sh check out/BirdokuloMap.xcframework
       # The macOS slice links into a Swift program through its module map and reports the ABI version.
       - name: Smoke test – Swift links the macOS slice
         run: |
@@ -133,3 +145,5 @@ jobs:
           path: out/BirdokuloMap.xcframework.zip
           retention-days: 7
           if-no-files-found: error
+      - if: always()
+        run: sh scripts/no-home-path.sh clean

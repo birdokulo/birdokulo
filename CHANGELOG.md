@@ -57,6 +57,7 @@ Release:
 - A release before 1.0 is marked as a pre-release on GitHub. It stops before anything is published if crates.io does not
   know a crate, or if nobody is named to approve it.
 - The advisories for the locked dependencies are checked every day.
+- Programs and libraries for macOS and iOS do not name the home directory of the Mac that built them.
 
 ## [0.4.1] – 2026-12-23
 
