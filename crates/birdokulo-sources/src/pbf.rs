@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::path::Path;
 
-use kernoid_codec::protobuf::{Field, Invalid, Reader, read_varint, unzigzag};
+use kernoid_codec::protobuf::{Field, Invalid, Reader, Writer, read_varint, unzigzag};
 use rayon::prelude::*;
 
 /// The largest header of a blob, and the largest blob uncompressed, as the format limits them.
@@ -22,7 +22,7 @@ const MAX_BLOB: usize = 32 << 20;
 pub enum Error {
     #[error(transparent)]
     Io(#[from] io::Error),
-    #[error(transparent)]
+    #[error("not an .osm.pbf file, or a damaged one: {0}")]
     Encoding(#[from] Invalid),
     #[error("not an .osm.pbf file, or a damaged one: {0}")]
     Format(&'static str),
@@ -56,13 +56,23 @@ fn number(field: Field<'_>) -> Result<u64, Error> {
 }
 
 /// The values of a repeated field, checked: packed into one, as the format has them and every program writes them.
+/// Otherwise the block has to be [`repacked`].
 fn packed(block: &[u8], field: Field<'_>, to: &mut Span) -> Result<(), Error> {
-    let part = bytes(field)?;
-    if to.0 != to.1 {
-        return Err(Error::Format("a list in several parts"));
+    if to.0 != to.1 || matches!(field, Field::Varint(_)) {
+        return Err(Error::Format(IN_PARTS));
     }
+    let part = bytes(field)?;
+    check(part)?;
+    *to = span(block, part);
+    Ok(())
+}
+
+const IN_PARTS: &str = "a list in several parts";
+
+/// Whether a list is whole numbers.
+fn check(list: &[u8]) -> Result<(), Error> {
     let mut length = 0;
-    for byte in part {
+    for byte in list {
         length = if *byte < 0x80 { 0 } else { length + 1 };
         if length == 10 {
             return Err(Error::Format("a number beyond 64 bits"));
@@ -71,8 +81,65 @@ fn packed(block: &[u8], field: Field<'_>, to: &mut Span) -> Result<(), Error> {
     if length > 0 {
         return Err(Error::Format("a list that breaks off"));
     }
-    *to = span(block, part);
     Ok(())
+}
+
+fn copy(number: u32, field: Field<'_>, to: &mut Writer) {
+    match field {
+        Field::Varint(value) => to.uint(number, value),
+        Field::Len(value) => to.bytes(number, value),
+        Field::Fixed64(value) => to.fixed64(number, value),
+        Field::Fixed32(value) => to.fixed32(number, value),
+    }
+}
+
+/// A block with every list packed into one field. Protocol Buffers lets a list come in several parts too, or number by
+/// number, and readers have to take it; no known program writes extracts like that, so only such a block pays for it.
+#[cold]
+fn repacked(block: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut to = Writer::new();
+    for field in Reader::new(block) {
+        let (number, group) = field?;
+        if number != 2 {
+            copy(number, group, &mut to);
+            continue;
+        }
+        let mut elements = Writer::new();
+        for element in Reader::new(bytes(group)?) {
+            let element = element?;
+            let numbers: &[u32] = match element.0 {
+                1 => &[2, 3],
+                2 => &[1, 8, 9, 10],
+                3 => &[2, 3, 8],
+                4 => &[2, 3, 8, 9, 10],
+                _ => continue,
+            };
+            let mut lists = vec![Vec::new(); numbers.len()];
+            let mut message = Writer::new();
+            for field in Reader::new(bytes(element.1)?) {
+                let (number, field) = field?;
+                let Some(list) = numbers.iter().position(|n| *n == number) else {
+                    copy(number, field, &mut message);
+                    continue;
+                };
+                if let Field::Varint(value) = field {
+                    let mut number = Writer::new();
+                    number.varint(value);
+                    lists[list].extend_from_slice(number.as_bytes());
+                } else {
+                    let part = bytes(field)?;
+                    check(part)?;
+                    lists[list].extend_from_slice(part);
+                }
+            }
+            for (number, list) in numbers.iter().zip(&lists) {
+                message.bytes(*number, list);
+            }
+            elements.bytes(element.0, message.as_bytes());
+        }
+        to.bytes(2, elements.as_bytes());
+    }
+    Ok(to.into_bytes())
 }
 
 /// The numbers of a list [`packed`] has checked.
@@ -140,7 +207,7 @@ impl<R: Read> Blobs<R> {
     fn take(&mut self, length: usize) -> Result<Vec<u8>, Error> {
         let mut out = Vec::with_capacity(length);
         self.input.by_ref().take(length as u64).read_to_end(&mut out)?;
-        if out.len() < length { Err(Error::Format("it breaks off")) } else { Ok(out) }
+        if out.len() < length { Err(Error::Format("it ends in the middle of a blob")) } else { Ok(out) }
     }
 
     fn read(&mut self) -> Result<Option<Blob>, Error> {
@@ -149,7 +216,7 @@ impl<R: Read> Blobs<R> {
         let length = match length[..] {
             [] => return Ok(None),
             [a, b, c, d] => u32::from_be_bytes([a, b, c, d]),
-            _ => return Err(Error::Format("it breaks off")),
+            _ => return Err(Error::Format("it ends in the middle of a blob")),
         };
         if length >= MAX_HEADER {
             return Err(Error::Format("the header of a blob is too large"));
@@ -296,9 +363,21 @@ enum Item {
 
 impl Block {
     fn read(data: Vec<u8>) -> Result<Self, Error> {
+        match Self::parts(&data) {
+            Err(Error::Format(IN_PARTS)) => {
+                let data = repacked(&data)?;
+                let block = Self::parts(&data)?;
+                Ok(Block { data, ..block })
+            }
+            block => Ok(Block { data, ..block? }),
+        }
+    }
+
+    /// Everything but the data, which it points into.
+    fn parts(data: &[u8]) -> Result<Self, Error> {
         let (mut text, mut strings, mut items) = (String::new(), Vec::new(), Vec::new());
         let (mut granularity, mut lat_offset, mut lon_offset) = (100, 0, 0);
-        for field in Reader::new(&data) {
+        for field in Reader::new(data) {
             match field? {
                 (1, table) => {
                     let table = bytes(table)?;
@@ -317,10 +396,10 @@ impl Block {
                     for element in Reader::new(bytes(group)?) {
                         let (kind, element) = element?;
                         items.push(match kind {
-                            1 => Item::node(&data, bytes(element)?)?,
-                            2 => Item::dense(&data, bytes(element)?)?,
-                            3 => Item::way(&data, bytes(element)?)?,
-                            4 => Item::relation(&data, bytes(element)?)?,
+                            1 => Item::node(data, bytes(element)?)?,
+                            2 => Item::dense(data, bytes(element)?)?,
+                            3 => Item::way(data, bytes(element)?)?,
+                            4 => Item::relation(data, bytes(element)?)?,
                             _ => continue,
                         });
                     }
@@ -331,7 +410,7 @@ impl Block {
                 _ => {}
             }
         }
-        Ok(Block { text, strings, items, granularity, lat_offset, lon_offset, data })
+        Ok(Block { text, strings, items, granularity, lat_offset, lon_offset, data: Vec::new() })
     }
 
     /// Everything in the block, in the order of the file.
@@ -632,7 +711,6 @@ pub fn map_reduce<T: Send>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernoid_codec::protobuf::Writer;
 
     fn list(numbers: &[u64]) -> Vec<u8> {
         let mut out = Writer::new();
@@ -781,6 +859,85 @@ mod tests {
         );
     }
 
+    /// Lists in parts and number by number, which readers of Protocol Buffers have to take: the same elements.
+    #[test]
+    fn reads_lists_however_they_are_packed() {
+        let ways = |write: &dyn Fn(&mut Writer, u32, &[u64])| {
+            let content = block(|group| {
+                for id in [7, 8] {
+                    group.message(3, |way| {
+                        way.int(1, id);
+                        write(way, 2, &[1, 3]);
+                        write(way, 3, &[2, 6]);
+                        write(way, 8, &[600, 1, 18_000_000_000, 3]);
+                    });
+                }
+                group.message(4, |relation| {
+                    relation.int(1, 9);
+                    write(relation, 8, &[4, 0]);
+                    write(relation, 9, &[14, 1]);
+                    write(relation, 10, &[1, 2]);
+                });
+                group.message(2, |dense| {
+                    write(dense, 1, &[20, 2]);
+                    write(dense, 8, &[1_042_000_000, 2]);
+                    write(dense, 9, &[262_000_000, 1]);
+                    write(dense, 10, &[1, 2, 0, 0]);
+                });
+                group.message(1, |node| {
+                    node.sint(1, 12);
+                    write(node, 2, &[1, 3]);
+                    write(node, 3, &[2, 6]);
+                    node.sint(8, 521_000_000);
+                    node.sint(9, 131_000_000);
+                });
+            });
+            let block = data(content.as_bytes()).unwrap();
+            let mut found = Vec::new();
+            for element in block.elements() {
+                found.push(match element {
+                    Element::Node(n) => format!("{} {:?} {:?}", n.id(), n.fixed(), n.tags().collect::<Vec<_>>()),
+                    Element::Way(w) => {
+                        format!("{} {:?} {:?}", w.id(), w.refs().collect::<Vec<_>>(), w.tags().collect::<Vec<_>>())
+                    }
+                    Element::Relation(r) => format!("{} {:?}", r.id(), r.members().collect::<Vec<_>>()),
+                });
+            }
+            found
+        };
+        let whole = ways(&|to, field, numbers| to.bytes(field, &list(numbers)));
+        assert_eq!(whole.len(), 6);
+        assert_eq!(
+            whole[0],
+            r#"7 [300, 299, 9000000299, 9000000297] [("name", "Straße"), ("highway", "residential")]"#
+        );
+        assert_eq!(whole[4], "11 (521000001, 130999999) []");
+        assert_eq!(whole[5], r#"12 (521000000, 131000000) [("name", "Straße"), ("highway", "residential")]"#);
+        let single = ways(&|to, field, numbers| numbers.iter().for_each(|n| to.uint(field, *n)));
+        assert_eq!(single, whole);
+        let parts = ways(&|to, field, numbers| {
+            to.bytes(field, &list(&numbers[..1]));
+            to.bytes(field, &[]);
+            to.bytes(field, &list(&numbers[1..]));
+        });
+        assert_eq!(parts, whole);
+        let mixed = ways(&|to, field, numbers| {
+            to.uint(field, numbers[0]);
+            to.bytes(field, &list(&numbers[1..]));
+        });
+        assert_eq!(mixed, whole);
+
+        // Each part has to be whole: two broken ones do not make a good one.
+        let broken = block(|group| {
+            group.message(3, |way| {
+                way.int(1, 7);
+                way.bytes(8, &[2, 0x80]);
+                way.bytes(8, &[1]);
+            });
+        });
+        assert!(data(broken.as_bytes()).is_err());
+    }
+
     #[test]
     fn refuses_what_is_damaged() {
         let whole = [blob("OSMHeader", &header(), true), blob("OSMData", block(|_| {}).as_bytes(), true)].concat();
@@ -820,7 +977,9 @@ mod tests {
         assert!(way(&[2, 2], false).is_ok());
         assert!(way(&[2, 0x82], false).is_err(), "a number that breaks off");
         assert!(way(&[0xff; 11], false).is_err(), "a number beyond 64 bits");
-        assert!(way(&[2, 2], true).is_err());
+        let twice = way(&[2, 2], true).unwrap();
+        let Some(Element::Way(twice)) = twice.elements().next() else { panic!() };
+        assert_eq!(twice.refs().collect::<Vec<_>>(), [1, 2, 3, 4]);
         assert!(data(block(|group| group.message(3, |_| {})).as_bytes()).is_err(), "a way without an id");
         assert!(data(block(|group| group.uint(3, 1)).as_bytes()).is_err());
     }
