@@ -15,9 +15,22 @@ where nothing does. `scripts/release-version.py` refuses a release whose section
 
 ## [Unreleased]
 
+## [0.5.0] – 2026-12-28
+
+The licences of everything others made come along with each program, package and image, and kernoid's kit takes the place
+of a dozen packages from outside.
+
 For hosts:
 
-- Routes, answers and commands stay as they are. Help and error messages of the command line are worded differently.
+- **The licences of what others made** are in every program: `birdokulo licenses` and `birdokulo-map-prep licenses` print
+  them, the archives have them as `licenses.txt`, the images in `/usr/share/doc/<program>/licenses.txt` (before:
+  `THIRD_PARTY_LICENSES.txt`), the web app at `/licenses.txt`. An app built with the Flutter package shows those of the map
+  engine in Flutter's own list (`showLicensePage`) without doing anything. The release's files keep their names.
+- **Tiles are compressed by other code** (deflate as before): a set built again has other bytes, about the same size and the
+  same content. The format stays 8; engines read old and new sets alike.
+- **The web app is answered with an `ETag`**, so a browser that has it is told so (304); a file under `/assets/` that is not
+  there is 404, no longer the page.
+- Routes, answers and commands stay as they are, but for the new `licenses`. Help and error messages of the command line are worded differently.
 - **The API's description is MIT** (`api/openapi.json`, `info.license`): every client may generate code from it.
 
 Crates:
@@ -27,6 +40,7 @@ Crates:
   it changed. The published versions of `birdokulo-http` stay on crates.io.
 - **The crates name open ranges** of what they depend on (`"1.0.228"`, not `"=1.0.228"`), so that other programs can
   build them in. The programs are built with the versions of `Cargo.lock`, as before.
+- They need the kit of kernoid 0.12. `birdokulo_api::WEB_APP` has the files of the web app (`kernoid_embed::Folder`).
 - The command line and its errors are `kernoid-runtime`'s, no longer clap's and anyhow's: the same commands, options,
   defaults and exit codes.
 - `birdokulo-map-format` has `triangulate`: polygons with holes into triangles, by the method of
@@ -40,6 +54,10 @@ Crates:
 Geocoder and map preparation:
 
 - Reading an OpenStreetMap extract takes about a third less time; what is made from it stays the same, byte for byte.
+- zlib, deflate and CRC-32 are `kernoid-codec`'s, no longer `miniz_oxide`'s and `flate2`'s – for tiles, PNG, `.osm.pbf` and
+  the ZIP files of LoD2 models. Measured with a synthetic town of 196,000 buildings on an M1 Max: tiles 0.7 % smaller, PNG
+  0.7 % larger; building the tiles takes 6 % longer, unpacking a tile 14 % (in a browser's WebAssembly 34 %: 1.0 ms instead
+  of 0.7 ms for one of 170 KB).
 
 Fixed:
 

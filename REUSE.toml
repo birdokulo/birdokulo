@@ -91,3 +91,12 @@ SPDX-License-Identifier = "MIT"
 path = ["tests/fixtures/map/reference/*.png"]
 SPDX-FileCopyrightText = "falkOSS – Falcon Lake Open Source Software gUG (haftungsbeschränkt) i. G. and the birdokulo contributors"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+# The licences the programs, the web app and the packages of the map engine bring along, collected by scripts/licenses.py,
+# and those taken by hand from the repositories of crates that come without: the texts of their authors.
+[[annotations]]
+path = ["crates/birdokulo/licenses.txt", "crates/birdokulo-map-prep/licenses*.txt", "web/public/licenses.txt",
+  "packages/flutter/licenses/**", "scripts/licenses/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "The authors named in the texts"
+SPDX-License-Identifier = "MIT"

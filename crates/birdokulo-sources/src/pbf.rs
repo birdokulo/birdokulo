@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! OpenStreetMap extracts as `.osm.pbf` (<https://wiki.openstreetmap.org/wiki/PBF_Format>), over the wire format of
-//! `kernoid-codec`. A file is a row of blobs, each compressed on its own, so that threads can decode them side by
+//! OpenStreetMap extracts as `.osm.pbf` (<https://wiki.openstreetmap.org/wiki/PBF_Format>), over the wire format and
+//! the zlib of `kernoid-codec`. A file is a row of blobs, each compressed on its own, so that threads can decode them side by
 //! side; a blob is the header or a block of nodes, ways or relations.
 //!
 //! A block is checked when it is decoded and read in place after that: ids, references and tags are taken from its
@@ -10,6 +10,7 @@ use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::path::Path;
 
+use kernoid_codec::deflate::zlib;
 use kernoid_codec::protobuf::{Field, Invalid, Reader, Writer, read_varint, unzigzag};
 use rayon::prelude::*;
 
@@ -290,27 +291,22 @@ impl Blob {
 
     fn unpack(&self) -> Result<Vec<u8>, Error> {
         let mut size = None;
-        let (mut raw, mut zlib) = (None, None);
+        let (mut raw, mut packed) = (None, None);
         for field in Reader::new(&self.data) {
             match field? {
                 (1, field) => raw = Some(bytes(field)?),
                 (2, field) => size = usize::try_from(number(field)?).ok(),
-                (3, field) => zlib = Some(bytes(field)?),
+                (3, field) => packed = Some(bytes(field)?),
                 _ => {}
             }
         }
-        match (raw, zlib) {
+        match (raw, packed) {
             (Some(raw), _) if raw.len() < MAX_BLOB => Ok(raw.to_vec()),
-            (None, Some(zlib)) => {
+            (None, Some(data)) => {
                 let damaged = Error::Format("a blob that does not unpack");
-                let Some(size) = size.filter(|size| *size < MAX_BLOB) else {
-                    return miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(zlib, MAX_BLOB)
-                        .map_err(|_| damaged);
-                };
-                let mut out = vec![0; size];
-                let parts = std::iter::once(zlib);
-                match miniz_oxide::inflate::decompress_slice_iter_to_slice(&mut out, parts, true, false) {
-                    Ok(written) if written == size => Ok(out),
+                let size = size.filter(|size| *size < MAX_BLOB);
+                match zlib::inflate_at_most(data, size.unwrap_or(MAX_BLOB)) {
+                    Ok(out) if size.is_none_or(|size| out.len() == size) => Ok(out),
                     _ => Err(damaged),
                 }
             }
@@ -733,7 +729,7 @@ mod tests {
         let mut blob = Writer::new();
         if zlib {
             blob.uint(2, content.len() as u64);
-            blob.bytes(3, &miniz_oxide::deflate::compress_to_vec_zlib(content, 6));
+            blob.bytes(3, &zlib::deflate(content));
         } else {
             blob.bytes(1, content);
         }
@@ -957,7 +953,7 @@ mod tests {
         // A blob that unpacks to something other than it says.
         let mut lies = Writer::new();
         lies.uint(2, 3);
-        lies.bytes(3, &miniz_oxide::deflate::compress_to_vec_zlib(b"four", 6));
+        lies.bytes(3, &zlib::deflate(b"four"));
         assert!(decode(&framed("OSMData", lies.as_bytes())).is_err());
 
         let way = |refs: &[u8], twice: bool| {

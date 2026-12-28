@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 name: birdokulo_sdk
 description: "The birdokulo SDK for Flutter, for now the map: the Rust core via dart:ffi and a map widget – vector tiles and 3D buildings drawn on the device."
-version: 0.4.1
+version: 0.5.0
 homepage: https://birdokulo.dev/map.html
 repository: https://github.com/birdokulo/birdokulo/tree/main/packages/flutter
 issue_tracker: https://github.com/birdokulo/birdokulo/issues
@@ -35,7 +35,11 @@ dev_dependencies:
 # Platform code for iOS and macOS (darwin/, Swift: IOSurfaces shown as Flutter textures) and Android (android/,
 # Kotlin: a SurfaceProducer's surface), so the map is drawn without a copy (docs/map.md, "Flutter without a copy").
 # Elsewhere the widget copies RGBA into an image.
+# And the licences of what is in the native library, written by scripts/licenses.py: Flutter brings them into the app, beside
+# those of the Dart packages (showLicensePage).
 flutter:
+  licenses:
+    - licenses/engine.txt
   plugin:
     platforms:
       android:

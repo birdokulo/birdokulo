@@ -176,7 +176,8 @@ addresses, often of people, so leave them out of access logs.
 
 From 0.2.1 each release publishes `ghcr.io/birdokulo/birdokulo:<version>` for linux/amd64 and linux/arm64
 (`packaging/Containerfile`, built by `release.yml`; its digest is in the release notes) – published
-since 0.2.1 (the 0.2.1 image without attestation, see `release.yml`). It holds the static binary and its licences, nothing else: no shell, no libc, user 65532, the index
+since 0.2.1 (the 0.2.1 image without attestation, see `release.yml`). It holds the static binary and the licences (its own and those of what others made and is in it, in
+`/usr/share/doc/birdokulo`; `birdokulo licenses` prints them), nothing else: no shell, no libc, user 65532, the index
 files read from `/data`. By default it runs `serve --listen 0.0.0.0:8080 --no-web --data /data/de.birdokulo`; other
 arguments replace that.
 

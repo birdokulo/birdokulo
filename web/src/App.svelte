@@ -133,4 +133,5 @@
   {#if attribution.length}
     <footer class="attribution">Data: {attribution.join(" · ")}</footer>
   {/if}
+  <footer class="licences"><a href="/licenses.txt">Licences</a></footer>
 </main>

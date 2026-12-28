@@ -14,8 +14,7 @@ categories = ["science::geo", "parser-implementations"]
 
 [dependencies]
 birdokulo-core.workspace = true
-kernoid-codec = { workspace = true, features = ["protobuf"] }
-miniz_oxide.workspace = true
+kernoid-codec = { workspace = true, features = ["deflate", "protobuf"] }
 rayon.workspace = true
 thiserror.workspace = true
 

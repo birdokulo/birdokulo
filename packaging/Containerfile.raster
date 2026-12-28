@@ -6,7 +6,7 @@
 # LLVM (OPEN: the size, until the first run). The base is pinned by digest (debian:trixie-slim, 2026-12-13): updating
 # it, for Debian's security fixes, is a change of this line. One platform per build: release.yml builds amd64 and arm64
 # on runners of their own (the package installation runs, so no emulation) and joins them in one manifest. The build
-# context holds the program as <platform>/birdokulo-map-prep (e.g. linux/amd64/…) and LICENSE, THIRD_PARTY_LICENSES.txt.
+# context holds the program as <platform>/birdokulo-map-prep (e.g. linux/amd64/…) and LICENSE, licenses.txt.
 # It runs as an unprivileged user, writes nothing (Mesa's shader cache is off; a read-only root file system works)
 # and serves the tile set in /data. Usage: docs/operation.md, "Raster images without a GPU".
 # Pulled from Google's mirror of Docker Hub's official images (same digest, checked 2026-12-16): Docker Hub refused
@@ -18,7 +18,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends mesa-vulkan-drivers \
  && rm -rf /var/lib/apt/lists/*
 COPY ${TARGETPLATFORM}/birdokulo-map-prep /usr/local/bin/birdokulo-map-prep
-COPY LICENSE THIRD_PARTY_LICENSES.txt /usr/share/doc/birdokulo-map-prep/
+COPY LICENSE licenses.txt /usr/share/doc/birdokulo-map-prep/
 ENV MESA_SHADER_CACHE_DISABLE=true
 LABEL org.opencontainers.image.title="birdokulo-map-prep" \
       org.opencontainers.image.description="birdokulo map tiles and raster images drawn without a GPU (Mesa lavapipe)" \

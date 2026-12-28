@@ -304,11 +304,12 @@ Package Manager takes it as a `binaryTarget(url:checksum:)` – the checksum is 
 `scripts/build-xcframework.sh` builds it (macOS with Xcode; built and linked into a Swift program for macOS, the iOS
 device and the iOS simulator on 2026-12-12; zipped about 57 MB, the static libraries are not stripped).
 
-**Third-party licences:** `THIRD_PARTY_LICENSES-map.txt` lists every crate compiled into the native libraries, the
-XCFramework and the WASM core, with its licence text (and the label font's and earcut's); the npm and Flutter packages carry the
-same file as `THIRD_PARTY_LICENSES.txt`. `THIRD_PARTY_LICENSES-programs.txt` does the same for the programs. Made by
-`scripts/third-party-licenses.py` with cargo-about (generated on 2026-12-12: 111 crates for the map engine, 170 for
-the programs). Not covered yet: the npm packages bundled into the web app that `birdokulo` serves (OPEN).
+**Third-party licences:** `THIRD_PARTY_LICENSES-map.txt` holds the licence texts of all that others made and is in the
+native libraries, the XCFramework and the WASM core: the crates, Rust's standard library, the label font and earcut. The npm
+package carries it as `THIRD_PARTY_LICENSES.txt`; the Flutter package as `licenses/engine.txt`, which Flutter shows with the
+other licences of an app (`showLicensePage`). `THIRD_PARTY_LICENSES-programs.txt` is the same for the programs, which also
+print theirs: `birdokulo licenses` (with the web app's, served at `/licenses.txt`), `birdokulo-map-prep licenses`.
+`scripts/licenses.py` writes the texts as `licenses.toml` says, and CI checks that they are current.
 
 **The header is the interface:** `crates/birdokulo-map-ffi/include/birdokulo_map.h` declares every exported
 function (CI checks that it compiles as C99 and matches the library's symbols). Everything is numbers, UTF-8 strings
@@ -824,7 +825,7 @@ every tile (fetched again when needed) and the host buffers; it returns the byte
 ### Screenshots
 
 `birdokulo_map_screenshot_png(map, &len)` draws the current view again into a texture of its own, reads it back and
-encodes a PNG (RGBA, 8 bit, Sub filter, zlib by `miniz_oxide`) in the engine – also for surface maps. On the web
+encodes a PNG (RGBA, 8 bit, Sub filter, zlib by `kernoid-codec`) in the engine – also for surface maps. On the web
 `map.capture()` starts the read-back and `await capture.png()` gives the bytes (WebGL 2 is polled every few
 milliseconds); TypeScript `screenshot()` returns a `Blob`, Flutter `screenshotPng()` the bytes.
 
@@ -980,7 +981,7 @@ Formats before 8 (1: no buildings, 36-byte header; 2: 12-byte building vertices 
 of colours, no line labels; 4: 48-byte header, no line labels; 5: 52-byte header, no terrain; 6: no building colours
 from the data; 7: other fill classes) are refused.
 
-**Compression:** every tile is stored zlib-compressed (`format::compress`, level 6, `miniz_oxide`);
+**Compression:** every tile is stored zlib-compressed (`format::compress`, by `kernoid-codec`);
 `format::decompress` takes compressed or raw tiles (raw ones start with `BMT1`, which is never a zlib header) and
 refuses more than 64 MiB of output (`MAX_TILE_LEN`), so a hostile tile cannot exhaust memory. The renderer's
 `tile_loaded` decompresses before parsing; hosts pass the bytes as fetched.

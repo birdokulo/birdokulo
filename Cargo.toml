@@ -4,7 +4,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.99"
 license = "AGPL-3.0-or-later"
@@ -14,24 +14,23 @@ homepage = "https://birdokulo.dev/"
 # Open ranges, so that other programs can build the crates in; Cargo.lock pins the versions, each the newest that is at
 # least 14 days old (scripts/check-age.py).
 [workspace.dependencies]
-birdokulo-api = { path = "crates/birdokulo-api", version = "0.4.1" }
-birdokulo-service = { path = "crates/birdokulo-service", version = "0.4.1" }
-birdokulo-core = { path = "crates/birdokulo-core", version = "0.4.1" }
+birdokulo-api = { path = "crates/birdokulo-api", version = "0.5.0" }
+birdokulo-service = { path = "crates/birdokulo-service", version = "0.5.0" }
+birdokulo-core = { path = "crates/birdokulo-core", version = "0.5.0" }
 # Without the renderer by default (feature `gpu`): the crates that draw on the GPU ask for it.
-birdokulo-map = { path = "crates/birdokulo-map", version = "0.4.1", default-features = false }
-birdokulo-map-format = { path = "crates/birdokulo-map-format", version = "0.4.1" }
-birdokulo-sources = { path = "crates/birdokulo-sources", version = "0.4.1" }
-birdokulo-store = { path = "crates/birdokulo-store", version = "0.4.1" }
-birdokulo-tui = { path = "crates/birdokulo-tui", version = "0.4.1" }
+birdokulo-map = { path = "crates/birdokulo-map", version = "0.5.0", default-features = false }
+birdokulo-map-format = { path = "crates/birdokulo-map-format", version = "0.5.0" }
+birdokulo-sources = { path = "crates/birdokulo-sources", version = "0.5.0" }
+birdokulo-store = { path = "crates/birdokulo-store", version = "0.5.0" }
+birdokulo-tui = { path = "crates/birdokulo-tui", version = "0.5.0" }
 axum = "0.8.9"
 fst = { version = "0.4.7", features = ["levenshtein"] }
 http-body-util = "0.1.5"
-kernoid-codec = "0.11.0"
-kernoid-runtime = "0.11.0"
-miniz_oxide = "0.9.1"
+kernoid-codec = "0.12.0"
+kernoid-embed = "0.12.0"
+kernoid-runtime = "0.12.0"
 rayon = "1.12.0"
 ratatui = "0.30.2"
-rust-embed = { version = "8.13.0", features = ["mime-guess"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"

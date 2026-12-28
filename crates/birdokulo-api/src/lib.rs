@@ -12,10 +12,11 @@ use std::{collections::BTreeMap, net::SocketAddr, sync::Arc};
 use axum::{
     Json, Router,
     extract::{Query, State},
-    http::{StatusCode, header},
-    response::{Html, IntoResponse, Response},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
+use kernoid_embed::{Folder, Web};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, OpenApi, ToSchema};
 
@@ -854,10 +855,7 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
 
 /// The web app, built by `pnpm build` in the repository's `web/` into this crate's `web/` (packed with the crate for
 /// crates.io) and embedded into the binary; a build without it serves the API alone.
-#[derive(rust_embed::Embed)]
-#[folder = "web/"]
-#[allow_missing = true]
-struct WebApp;
+pub static WEB_APP: Folder = kernoid_embed::folder!("web");
 
 /// What the web app may load: itself only – no script, style, font or connection elsewhere, no frames.
 const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
@@ -870,28 +868,8 @@ const NO_WEB_APP: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8
 – run <code>pnpm build</code> in <code>web/</code> and build again.</p>";
 
 /// A file of the web app; any other path is the app itself, which routes by the address.
-async fn web_app(uri: axum::http::Uri) -> Response {
-    let path = uri.path().trim_start_matches('/');
-    let (file, path) = match WebApp::get(path) {
-        Some(file) if !path.is_empty() => (file, path),
-        _ => match WebApp::get("index.html") {
-            Some(file) => (file, "index.html"),
-            None => return Html(NO_WEB_APP).into_response(),
-        },
-    };
-    // Built files carry their hash in their name and never change; the page itself is asked for every time.
-    let cache = if path.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
-    (
-        [
-            (header::CONTENT_TYPE, file.metadata.mimetype().to_owned()),
-            (header::CACHE_CONTROL, cache.to_owned()),
-            (header::CONTENT_SECURITY_POLICY, POLICY.to_owned()),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
-            (header::REFERRER_POLICY, "no-referrer".to_owned()),
-        ],
-        file.data,
-    )
-        .into_response()
+async fn web_app(uri: axum::http::Uri, headers: HeaderMap) -> Response {
+    Web::new(&WEB_APP, POLICY).not_built(NO_WEB_APP).answer(uri.path(), &headers)
 }
 
 /// The answer where the web app is switched off: not found, so that nothing but the API is served.

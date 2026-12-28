@@ -10,7 +10,7 @@
 #   – the map engine's WASM core with its JavaScript binding and types, for use without the SDK (docs/map.md) – the
 #     same files the npm package ships,
 #   – ready-to-run programs: birdokulo (with birdo) and birdokulo-map-prep for macOS, Windows and Linux (binaries.yml),
-#   – the licences of every third-party crate compiled into them (scripts/third-party-licenses.py, cargo-about),
+#   – the licences of what others made and is in them (scripts/licenses.py),
 #   – a draft release (a pre-release before 1.0) with the changelog's section as its notes, all of the above, the native
 #     libraries' SHA-256 (birdokulo_map_ffi.sha256.json – the Flutter package's hook/hashes.json), SHA256SUMS of every asset, and a
 #     build provenance attestation of every asset (actions/attest-build-provenance: Sigstore, no stored key),
@@ -180,7 +180,7 @@ jobs:
   # approves it (npmjs.com → the package → Staged Packages, or `npm stage approve`). A version already public is skipped.
   npm:
     name: The SDK on npm
-    needs: [gate, wasm, licences, approve]
+    needs: [gate, wasm, approve]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: npm
@@ -189,17 +189,11 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The WASM core as the release carries it (job wasm) – the package ships the same bytes – and the licences of
-      # the crates compiled into it.
+      # The WASM core as the release carries it (job wasm) – the package ships the same bytes.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: map-wasm
           path: packages/ts/src/pkg
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: licences
-          path: licences
-      - run: cp licences/THIRD_PARTY_LICENSES-map.txt packages/ts/THIRD_PARTY_LICENSES.txt
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: packages/ts/package.json
@@ -267,29 +261,23 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  # The licences of every third-party crate compiled into what the release ships, one file for the map engine (the
-  # native libraries, the XCFramework, the WASM core – also in the npm and Flutter packages) and one for the programs.
+  # The licences of what others made and is in the release, as files of their own: scripts/licenses.py wrote them, CI has
+  # compared them. The npm and Flutter packages, the programs' archives and the images bring theirs along.
   licences:
     name: Third-party licences
     needs: gate
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Rust toolchain from rust-toolchain.toml
-        run: rustup toolchain install
-      - run: cargo install cargo-about --version =0.9.3 --locked --features cli
-      - name: Generate
+      - name: One file for the map engine, one for the programs
         run: |
-          python3 scripts/third-party-licenses.py --out=out/THIRD_PARTY_LICENSES-map.txt \
-            --title="the birdokulo map engine (native libraries, XCFramework, WASM core)" \
-            "--also=Noto Sans, the label font the engine embeds – © 2022 The Noto Project Authors, OFL-1.1=LICENSES/OFL-1.1.txt" \
-            "--also=earcut, whose method triangulates polygons in birdokulo-map-format – © 2016 Mapbox, © 2018 Tree Cricket, ISC=LICENSES/ISC.txt" \
-            crates/birdokulo-map-ffi crates/birdokulo-map-wasm
-          python3 scripts/third-party-licenses.py --out=out/THIRD_PARTY_LICENSES-programs.txt \
-            --title="the programs birdokulo and birdokulo-map-prep" \
-            "--also=earcut, whose method triangulates polygons in birdokulo-map-format – © 2016 Mapbox, © 2018 Tree Cricket, ISC=LICENSES/ISC.txt" \
-            crates/birdokulo crates/birdokulo-map-prep:raster
+          mkdir out
+          cp packages/flutter/licenses/engine.txt out/THIRD_PARTY_LICENSES-map.txt
+          line=$(printf '%080d' 0 | tr 0 -)
+          { cat crates/birdokulo/licenses.txt; echo "$line"
+            cat web/public/licenses.txt; echo "$line"
+            cat crates/birdokulo-map-prep/licenses-raster.txt; } > out/THIRD_PARTY_LICENSES-programs.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: licences
@@ -392,7 +380,7 @@ jobs:
   # of the organisation needs the maintainer's package settings (OPEN until the first run).
   container:
     name: Container image
-    needs: [gate, programs, licences, draft]
+    needs: [gate, programs, draft]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -407,10 +395,6 @@ jobs:
           pattern: programs-*-linux-musl
           path: programs
           merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: licences
-          path: licences
       - name: Build context – the binary per platform, the licences
         env:
           VERSION: ${{ needs.gate.outputs.version }}
@@ -421,9 +405,9 @@ jobs:
             mkdir -p "context/linux/$arch"
             tar -xzf "programs/birdokulo-$VERSION-$target.tar.gz" -C context
             mv "context/birdokulo-$VERSION-$target/birdokulo" "context/linux/$arch/birdokulo"
+            mv "context/birdokulo-$VERSION-$target/licenses.txt" context/licenses.txt # the same for both
           done
           cp LICENSES/AGPL-3.0-or-later.txt context/LICENSE
-          cp licences/THIRD_PARTY_LICENSES-programs.txt context/THIRD_PARTY_LICENSES.txt
           find context -type f | sort
       - name: Build, check, push
         id: push
@@ -470,7 +454,7 @@ jobs:
   # release run.
   raster-image:
     name: Raster image server (${{ matrix.arch }})
-    needs: [gate, programs, licences, draft]
+    needs: [gate, programs, draft]
     strategy:
       fail-fast: true
       matrix:
@@ -488,10 +472,6 @@ jobs:
         with:
           name: programs-${{ matrix.target }}
           path: programs
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: licences
-          path: licences
       - name: Build context – the program, the licences
         env:
           VERSION: ${{ needs.gate.outputs.version }}
@@ -502,9 +482,9 @@ jobs:
           mkdir -p "context/linux/$ARCH"
           tar -xzf "programs/birdokulo-map-prep-$VERSION-$TARGET.tar.gz" -C context
           mv "context/birdokulo-map-prep-$VERSION-$TARGET/birdokulo-map-prep" "context/linux/$ARCH/"
+          mv "context/birdokulo-map-prep-$VERSION-$TARGET/licenses.txt" context/licenses.txt
           rm -r "context/birdokulo-map-prep-$VERSION-$TARGET"
           cp LICENSES/AGPL-3.0-or-later.txt context/LICENSE
-          cp licences/THIRD_PARTY_LICENSES-programs.txt context/THIRD_PARTY_LICENSES.txt
           find context -type f | sort
       - name: Build, check, push
         env:
@@ -590,7 +570,7 @@ jobs:
   # (OPEN until the first automated run: that flutter's pub uses the token setup-dart stored).
   pub:
     name: The Flutter package on pub.dev
-    needs: [gate, approve, draft, licences]
+    needs: [gate, approve, draft]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: pub-dev
@@ -603,14 +583,8 @@ jobs:
         with:
           name: map-native-hashes
           path: native
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: licences
-          path: licences
-      - name: hook/hashes.json and the engine's third-party licences from the release
-        run: |
-          cp native/birdokulo_map_ffi.sha256.json packages/flutter/hook/hashes.json
-          cp licences/THIRD_PARTY_LICENSES-map.txt packages/flutter/THIRD_PARTY_LICENSES.txt
+      - name: hook/hashes.json from the release
+        run: cp native/birdokulo_map_ffi.sha256.json packages/flutter/hook/hashes.json
       - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:

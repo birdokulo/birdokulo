@@ -115,7 +115,7 @@ jobs:
           if [ "$(printf '%s\n%s\n' "$newest" "$GLIBC" | sort -V | tail -n 1)" != "$GLIBC" ]; then
             echo "::error::$bin needs glibc $newest, newer than the baseline $GLIBC"; exit 1
           fi
-      # Each archive: one folder named like the archive, with the programs, the README and the licence.
+      # Each archive: one folder named like the archive, with the programs, the README, the licence and those of what is in them.
       - name: Archives
         shell: bash
         env:
@@ -138,6 +138,9 @@ jobs:
             for p in "$@"; do cp "$bin/$p$EXT" "$dir/"; done
             cp "crates/$crate/README.md" "$dir/README.md"
             cp LICENSES/AGPL-3.0-or-later.txt "$dir/LICENSE"
+            "$dir/$1$EXT" licenses > "$dir/licenses.txt"
+            grep -q "^Rust's standard library" "$dir/licenses.txt"
+            if [ "$crate" = birdokulo ]; then grep -q "^svelte" "$dir/licenses.txt"; fi
             if [ "$RUNNER_OS" = macOS ]; then sh scripts/no-home-path.sh check "$dir"; fi
             if [ "$RUNNER_OS" = Windows ]; then
               7z a -tzip "out/$dir.zip" "$dir" >/dev/null

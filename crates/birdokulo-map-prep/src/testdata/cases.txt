@@ -67,3 +67,4 @@ serve --dir a --raster --raster-cache-mb 64 --raster-software	exit 2
 serve --dir a --raster-cache-mb 64	exit 2
 serve --dir a --raster-software	exit 2
 serve --dir a --raster --raster-cache-mb x	exit 2
+licenses	Cli { command: Licenses }

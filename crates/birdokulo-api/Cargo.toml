@@ -10,7 +10,7 @@ repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
 # The web app is built into web/ (gitignored); it is packed with the crate, so the crate builds from crates.io.
-include = ["src/**", "web/**", "README.md", "LICENSE"]
+include = ["build.rs", "src/**", "web/**", "README.md", "LICENSE"]
 keywords = ["geocoding", "geocoder", "api", "openapi", "http"]
 categories = ["science::geo", "web-programming::http-server"]
 
@@ -18,11 +18,14 @@ categories = ["science::geo", "web-programming::http-server"]
 birdokulo-service.workspace = true
 birdokulo-core.workspace = true
 axum.workspace = true
-rust-embed.workspace = true
+kernoid-embed = { workspace = true, features = ["axum"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 utoipa.workspace = true
+
+[build-dependencies]
+kernoid-embed.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true

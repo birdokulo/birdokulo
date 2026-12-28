@@ -28,10 +28,16 @@ use std::time::Instant;
 use birdokulo_map_format::{
     OPENSTREETMAP, OSM_WATER_POLYGONS, SOURCE_INFO, SOURCE_LOD2_BY, SOURCE_TERRAIN, Source, VERSION, world_to_lon_lat,
 };
-use kernoid_runtime::cli::Stop;
+use kernoid_runtime::cli::{Stop, Why};
 use kernoid_runtime::error::{Context, Error, Result};
 use kernoid_runtime::{bail, commands};
 use rayon::prelude::*;
+
+/// The licences of what others made and is in the program (`scripts/licenses.py`).
+#[cfg(not(feature = "raster"))]
+const LICENSES: &str = include_str!("../licenses.txt");
+#[cfg(feature = "raster")]
+const LICENSES: &str = include_str!("../licenses-raster.txt");
 
 /// The store of points while a build runs, in its output directory ([`geom::PointStore`]).
 const POINTS_FILE: &str = "points.tmp";
@@ -172,6 +178,8 @@ commands! {
             #[arg(flatten)]
             raster: RasterArgs,
         },
+        /// Prints the licences of what others made and is in the program.
+        Licenses,
     }
 }
 
@@ -258,7 +266,7 @@ fn read(arguments: impl IntoIterator<Item = OsString>) -> Result<Cli, Stop> {
         let text = format!(
             "error: tiles are required: '--dir <DIR>' or '--archive <ARCHIVE>'\n\nFor more information, try '{name} serve --help'.\n"
         );
-        return Err(Stop { text, code: 2 });
+        return Err(Stop { why: Why::Wrong, text, code: 2 });
     }
     Ok(cli)
 }
@@ -350,6 +358,10 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Pack { dir, out } => pack::run(&dir, &out),
+        Command::Licenses => {
+            kernoid_runtime::cli::print_text(LICENSES);
+            Ok(())
+        }
         Command::Serve {
             dir,
             archive,
@@ -901,6 +913,13 @@ mod tests {
             };
             assert_eq!(read, expected, "{line}");
         }
+    }
+
+    #[test]
+    fn it_brings_the_licences_of_what_is_in_it() {
+        let has = |name: &str| LICENSES.lines().any(|line| line == name);
+        assert!(has("Rust's standard library") && has("rayon"));
+        assert_eq!((has("wgpu"), has("Noto Sans")), (cfg!(feature = "raster"), cfg!(feature = "raster")));
     }
 
     #[test]

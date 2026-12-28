@@ -12,8 +12,8 @@
 /packages/ts/src/pkg
 /packages/ts/dist
 /packages/ts/LICENSE
-# The third-party licences the release puts into the npm package (scripts/third-party-licenses.py). Not so for the
-# Flutter package's (and its hook/hashes.json): pub publishes no file that .gitignore names.
+# A copy of packages/flutter/licenses/engine.txt, from the npm package's build. The Flutter package's hook/hashes.json is
+# not here: pub publishes no file that .gitignore names.
 /packages/ts/THIRD_PARTY_LICENSES.txt
 /packages/flutter/.dart_tool
 /packages/flutter/build

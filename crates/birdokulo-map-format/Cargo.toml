@@ -13,7 +13,7 @@ keywords = ["map", "vector-tiles", "tiles", "openstreetmap", "gis"]
 categories = ["science::geo", "encoding"]
 
 [dependencies]
-miniz_oxide.workspace = true
+kernoid-codec = { workspace = true, features = ["deflate"] }
 
 [lints]
 workspace = true

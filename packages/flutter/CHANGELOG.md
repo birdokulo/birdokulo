@@ -2,6 +2,10 @@
 
 The changes of all of birdokulo, this package's among them: [CHANGELOG.md](https://github.com/birdokulo/birdokulo/blob/main/CHANGELOG.md).
 
+## 0.5.0
+
+- The licences of what others made and is in the map engine come along: Flutter's list (`showLicensePage`) shows them.
+
 ## 0.1.2
 
 - `Geocoder`: the client of a birdokulo geocoder – `search` returns typed `Hit`s, `GeocoderException` carries the

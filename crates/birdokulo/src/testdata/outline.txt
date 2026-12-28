@@ -70,3 +70,4 @@ serve
   --objects repeated
   --memory default=disk
 openapi
+licenses

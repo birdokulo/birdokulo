@@ -15,7 +15,7 @@ categories = ["science::geo", "rendering", "graphics"]
 [dependencies]
 birdokulo-map-format.workspace = true
 fontdue = "0.9.5"
-miniz_oxide.workspace = true
+kernoid-codec = { workspace = true, features = ["deflate"] }
 wgpu = { version = "30.0.2", optional = true }
 
 [features]

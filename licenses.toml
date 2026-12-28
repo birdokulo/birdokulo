@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The licences of what others made, for each thing birdokulo gives out: what it is built of, and the file its texts go to.
+# scripts/licenses.py – kernoid's, copied as it is – reads this and explains it; CI compares each file with `--check`.
+
+# The systems the programs are for (.github/workflows/binaries.yml).
+targets = [
+  "aarch64-apple-darwin",
+  "aarch64-unknown-linux-gnu",
+  "aarch64-unknown-linux-musl",
+  "x86_64-pc-windows-msvc",
+  "x86_64-unknown-linux-gnu",
+  "x86_64-unknown-linux-musl",
+]
+# The licences of the repository's own crates; another one is an error.
+ours = ["AGPL-3.0-or-later", "MIT", "MIT AND ISC"]
+
+# The web app in it has a file of its own.
+[programs.birdokulo]
+file = "crates/birdokulo/licenses.txt"
+crates = [{ manifest = "Cargo.toml", package = "birdokulo" }]
+works = ["musl"]
+head = """
+birdokulo is free software under the GNU Affero General Public License, version 3 or later: https://github.com/birdokulo/birdokulo
+In it are the works of others below, each with its licence.
+"""
+
+[programs.map-prep]
+file = "crates/birdokulo-map-prep/licenses.txt"
+crates = [{ manifest = "Cargo.toml", package = "birdokulo-map-prep" }]
+works = ["musl"]
+head = """
+birdokulo is free software under the GNU Affero General Public License, version 3 or later: https://github.com/birdokulo/birdokulo
+In birdokulo-map-prep are the works of others below, each with its licence.
+"""
+
+# As it is on macOS, on Windows and for glibc: with the map engine.
+[programs.map-prep-raster]
+file = "crates/birdokulo-map-prep/licenses-raster.txt"
+crates = [{ manifest = "Cargo.toml", package = "birdokulo-map-prep", features = ["raster"] }]
+head = """
+birdokulo is free software under the GNU Affero General Public License, version 3 or later: https://github.com/birdokulo/birdokulo
+In birdokulo-map-prep with raster images are the works of others below, each with its licence.
+"""
+
+# Needs the build (`pnpm build` in web/), which takes the file along from public/.
+[programs.web-app]
+file = "web/public/licenses.txt"
+npm = [{ bundle = "crates/birdokulo-api/web" }]
+works = ["vite"]
+head = """
+birdokulo is free software under the GNU Affero General Public License, version 3 or later: https://github.com/birdokulo/birdokulo
+In its web app are the works of others below, each with its licence.
+"""
+
+# The map engine as others get it: the native libraries (map-native.yml), the XCFramework and the WebAssembly. The Flutter
+# package names the file in its pubspec, so that Flutter shows its texts with those of the Dart packages; the package for
+# npm has it as THIRD_PARTY_LICENSES.txt (packages/ts/scripts/build.sh), a release as THIRD_PARTY_LICENSES-map.txt.
+[programs.engine]
+file = "packages/flutter/licenses/engine.txt"
+
+[[programs.engine.crates]]
+manifest = "Cargo.toml"
+package = "birdokulo-map-ffi"
+targets = [
+  "aarch64-apple-darwin",
+  "aarch64-apple-ios",
+  "aarch64-apple-ios-sim",
+  "aarch64-linux-android",
+  "aarch64-pc-windows-msvc",
+  "aarch64-unknown-linux-gnu",
+  "armv7-linux-androideabi",
+  "x86_64-apple-darwin",
+  "x86_64-apple-ios",
+  "x86_64-linux-android",
+  "x86_64-pc-windows-msvc",
+  "x86_64-unknown-linux-gnu",
+]
+ours = ["MIT", "MIT AND ISC"]
+
+[[programs.engine.crates]]
+manifest = "Cargo.toml"
+package = "birdokulo-map-wasm"
+targets = ["wasm32-unknown-unknown"]
+ours = ["MIT", "MIT AND ISC"]
+
+# What is no crate and no package of npm. With `in` it comes along with a crate of the repository.
+[works]
+earcut = { in = ["birdokulo-map-format"], name = "earcut (whose method triangulates polygons in birdokulo-map-format)", file = "LICENSES/ISC.txt" }
+# In the static programs for Linux: https://github.com/kraj/musl/blob/v1.2.5/COPYRIGHT
+musl = { name = "musl", file = "scripts/licenses/musl.txt" }
+noto-sans = { in = ["birdokulo-map"], name = "Noto Sans", file = "LICENSES/OFL-1.1.txt", before = "Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)\n\nChanged: without the tables the map engine does not read.\n\n" }
+# A few lines of its own in what it builds.
+vite = { name = "Vite", file = "scripts/licenses/vite.txt" }
+
+# Of crates that bring none, beside those of scripts/licenses/texts.toml: from their repositories, at the commit each was
+# published from (its .cargo_vcs_info.json).
+[texts]
+# https://github.com/rust-mobile/ndk/blob/49bbbba16c58ff63cb8a0ad0eca5a9fb7ecaec25/LICENSE-MIT
+ndk-sys = "scripts/licenses/ndk-sys.txt"
+# https://github.com/aclysma/profiling/blob/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT
+profiling = "scripts/licenses/profiling.txt"
+# https://github.com/gfx-rs/rspirv/blob/8afc3d0ac8e158128cd1410bb2e4b4c26ab11bb4/LICENSE
+spirv = "scripts/licenses/spirv.txt"

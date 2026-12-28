@@ -289,6 +289,8 @@ commands! {
         },
         /// Prints the API's description in OpenAPI – what api/openapi.json holds.
         Openapi,
+        /// Prints the licences of what others made and is in the program.
+        Licenses,
     }
 }
 
@@ -487,13 +489,31 @@ pub fn main() -> Result<()> {
                 .block_on(birdokulo_api::serve(workspace, address, !no_web, ready))?;
         }
         Command::Openapi => println!("{}", birdokulo_api::openapi()),
+        Command::Licenses => kernoid_runtime::cli::print_text(&licenses()),
     }
     Ok(())
+}
+
+/// The licences of what others made and is in the program (`scripts/licenses.py`); the web app brings its own.
+const LICENSES: &str = include_str!("../licenses.txt");
+
+fn licenses() -> String {
+    // Without a build of web/ there is nothing of it in the program either.
+    let web = birdokulo_api::WEB_APP.get("licenses.txt").and_then(|file| std::str::from_utf8(file.data()).ok());
+    web.map_or(LICENSES.to_owned(), |web| format!("{LICENSES}{}\n{web}", "-".repeat(80)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_brings_the_licences_of_what_is_in_it() {
+        let all = licenses();
+        let has = |name: &str| all.lines().any(|line| line == name);
+        assert!(has("Rust's standard library") && has("musl") && has("tokio") && has("Noto Sans"));
+        assert_eq!(has("svelte"), birdokulo_api::WEB_APP.get("index.html").is_some());
+    }
 
     /// Every command, option and default is there and read as it was written down; the cases are what birdokulo 0.4.1,
     /// built with clap, read.

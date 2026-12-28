@@ -5,8 +5,8 @@
 
 use std::io::{Read, Seek, SeekFrom};
 
-use flate2::Crc;
-use flate2::read::DeflateDecoder;
+use kernoid_codec::checksum::{Crc32, crc32};
+use kernoid_codec::deflate::Inflater;
 use kernoid_runtime::error::Result;
 use kernoid_runtime::{bail, ensure};
 
@@ -128,14 +128,12 @@ pub fn read<R: Read + Seek>(r: &mut R, entry: &Entry, limit: Option<u64>) -> Res
     let mut out = Vec::with_capacity(want.min(entry.compressed.saturating_mul(1032)).min(256 << 20) as usize);
     match entry.method {
         0 => raw.take(want).read_to_end(&mut out)?,
-        8 => DeflateDecoder::new(raw).take(want).read_to_end(&mut out)?,
+        8 => Inflater::new(raw).take(want).read_to_end(&mut out)?,
         m => bail!("{}: compression method {m} is not supported", entry.name),
     };
     if limit.is_none() {
         ensure!(out.len() as u64 == entry.size, "{}: {} of {} bytes", entry.name, out.len(), entry.size);
-        let mut crc = Crc::new();
-        crc.update(&out);
-        ensure!(crc.sum() == entry.crc, "{}: CRC mismatch", entry.name);
+        ensure!(crc32(&out) == entry.crc, "{}: CRC mismatch", entry.name);
     }
     Ok(out)
 }
@@ -153,16 +151,16 @@ pub fn reader<'a, R: Read + Seek>(r: &'a mut R, entry: &Entry) -> Result<EntryRe
     let raw: Box<dyn Read + 'a> = Box::new(r.take(entry.compressed));
     let inner: Box<dyn Read + 'a> = match entry.method {
         0 => raw,
-        8 => Box::new(DeflateDecoder::new(raw)),
+        8 => Box::new(Inflater::new(raw)),
         m => bail!("{}: compression method {m} is not supported", entry.name),
     };
-    Ok(EntryReader { inner: inner.take(entry.size), crc: Crc::new(), read: 0, entry: entry.clone() })
+    Ok(EntryReader { inner: inner.take(entry.size), crc: Crc32::default(), read: 0, entry: entry.clone() })
 }
 
 /// See [`reader`].
 pub struct EntryReader<'a> {
     inner: std::io::Take<Box<dyn Read + 'a>>,
-    crc: Crc,
+    crc: Crc32,
     read: u64,
     entry: Entry,
 }
@@ -178,7 +176,7 @@ impl Read for EntryReader<'_> {
             if read != self.entry.size {
                 return Err(bad(format!("{}: {read} of {} bytes", self.entry.name, self.entry.size)));
             }
-            if self.crc.sum() != self.entry.crc {
+            if self.crc.value() != self.entry.crc {
                 return Err(bad(format!("{}: CRC mismatch", self.entry.name)));
             }
         }
@@ -201,7 +199,7 @@ fn u64_at(b: &[u8], i: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Cursor, Write};
+    use std::io::Cursor;
 
     /// A ZIP with one stored and one deflated entry, written by hand; `zip64`: sizes, offsets and the end record
     /// as ZIP64 (as Hessen's archives have them).
@@ -210,15 +208,8 @@ mod tests {
             [("a.gml", b"stored text", false), ("dir/b.xml", b"deflated text, deflated", true)];
         let (mut zip, mut dir) = (Vec::new(), Vec::new());
         for (name, data, deflate) in files {
-            let body = if deflate {
-                let mut e = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-                e.write_all(data).unwrap();
-                e.finish().unwrap()
-            } else {
-                data.to_vec()
-            };
-            let mut crc = Crc::new();
-            crc.update(data);
+            let body = if deflate { kernoid_codec::deflate::deflate(data) } else { data.to_vec() };
+            let crc = crc32(data);
             let offset = zip.len() as u32;
             let method: u16 = if deflate { 8 } else { 0 };
             let wide = |v: u32| if zip64 { 0xffff_ffff } else { v };
@@ -230,7 +221,7 @@ mod tests {
             let common = |v: &mut Vec<u8>, extra_len: u16| {
                 v.extend(method.to_le_bytes());
                 v.extend([0u8; 4]);
-                v.extend(crc.sum().to_le_bytes());
+                v.extend(crc.to_le_bytes());
                 v.extend(wide(body.len() as u32).to_le_bytes());
                 v.extend(wide(data.len() as u32).to_le_bytes());
                 v.extend((name.len() as u16).to_le_bytes());

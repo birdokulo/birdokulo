@@ -22,6 +22,8 @@ pub use triangulate::triangulate;
 use std::fmt;
 use std::ops::Range;
 
+use kernoid_codec::deflate::zlib;
+
 /// The first bytes of every tile.
 pub const MAGIC: [u8; 4] = *b"BMT1";
 /// The format version the preparation writes – and the only one a client reads: tiles of another version are
@@ -932,10 +934,10 @@ pub enum Error {
 /// The most bytes a compressed tile may inflate to (tiles come from the network: a bound against zip bombs).
 pub const MAX_TILE_LEN: usize = 64 << 20;
 
-/// A tile compressed with zlib (deflate, level 6), as the preparation writes them. Clients pass the bytes as they
+/// A tile compressed with zlib (deflate), as the preparation writes them. Clients pass the bytes as they
 /// come; [`decompress`] tells the two apart by the first bytes.
 pub fn compress(tile: &[u8]) -> Vec<u8> {
-    miniz_oxide::deflate::compress_to_vec_zlib(tile, 6)
+    zlib::deflate(tile)
 }
 
 /// The tile in `bytes`: as it is if it starts with [`MAGIC`], inflated if it is zlib data.
@@ -948,9 +950,7 @@ pub fn decompress(bytes: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, Error> {
     if !zlib {
         return Err(Error::Magic);
     }
-    miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(bytes, MAX_TILE_LEN)
-        .map(std::borrow::Cow::Owned)
-        .map_err(|_| Error::Compressed)
+    zlib::inflate_at_most(bytes, MAX_TILE_LEN).map(std::borrow::Cow::Owned).map_err(|_| Error::Compressed)
 }
 
 impl fmt::Display for Error {
@@ -1331,7 +1331,7 @@ mod tests {
         broken.truncate(packed.len() / 2);
         assert_eq!(decompress(&broken), Err(Error::Compressed));
         // A bomb: more than the limit after inflating.
-        let bomb = miniz_oxide::deflate::compress_to_vec_zlib(&vec![0u8; MAX_TILE_LEN + 1], 6);
+        let bomb = zlib::deflate(&vec![0u8; MAX_TILE_LEN + 1]);
         assert_eq!(decompress(&bomb), Err(Error::Compressed));
     }
 

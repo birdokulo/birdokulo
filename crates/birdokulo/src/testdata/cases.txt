@@ -113,3 +113,4 @@ openapi	Cli { command: Openapi }
 openapi x	exit 2
 openapi --data a	exit 2
 openapi --help	exit 0
+licenses	Cli { command: Licenses }

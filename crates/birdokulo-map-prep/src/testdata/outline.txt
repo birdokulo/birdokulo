@@ -34,3 +34,4 @@ serve
   --port default=18098
   --host default=127.0.0.1
   --max-age default=3600
+licenses

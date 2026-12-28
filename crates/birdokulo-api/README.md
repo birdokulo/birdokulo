@@ -9,7 +9,7 @@ A building block of the `birdokulo` command; its API follows birdokulo's needs a
 
 ```toml
 [dependencies]
-birdokulo-api = "0.4"
+birdokulo-api = "0.5"
 ```
 
 Documentation: https://birdokulo.dev/ · Source: https://github.com/birdokulo/birdokulo ·
