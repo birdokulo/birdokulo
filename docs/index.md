@@ -9,8 +9,7 @@ nav_order: 1
 
 birdokulo finds addresses – on your own server, from data you load yourself: the states' official house coordinates
 and OpenStreetMap, as separate layers. House numbers are a type of their own (blocks like `7-9`, lists like
-`72 & 74`), German spellings are understood. Version 0.1 is an early release: Berlin and Brandenburg first, the rest of
-Germany to follow. It brings its own map as well – vector tiles drawn on the GPU, with packages for Flutter and the web.
+`72 & 74`), German spellings are understood. It is early, and covers Germany so far. It brings its own map as well – vector tiles drawn on the GPU, with packages for Flutter and the web.
 
 ## Install
 
