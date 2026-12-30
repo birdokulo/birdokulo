@@ -25,10 +25,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: osmium
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends osmium-tool
+      - uses: falkoss/starterpack/.github/actions/nix@afb447f1a95b2337f240b02bc1770377b77f3cd6
+        with:
+          packages: osmium-tool
       - name: Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
@@ -59,12 +58,12 @@ jobs:
           - { surface: wayland, backend: gl }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Mesa, X and Wayland servers, development files
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends mesa-vulkan-drivers libegl1 libegl-mesa0 \
-            libgl1-mesa-dri xvfb weston libx11-dev libxcb1-dev libwayland-dev wayland-protocols pkg-config
-          dpkg-query -W mesa-vulkan-drivers weston xvfb
+      # Mesa, X and Wayland servers, and what the host is linked with. Drivers and loaders are opened by name.
+      - uses: falkoss/starterpack/.github/actions/nix@afb447f1a95b2337f240b02bc1770377b77f3cd6
+        id: nix
+        with:
+          packages: mesa libglvnd vulkan-loader wayland libx11 libxcb libxkbcommon
+          libraries: pkg-config libx11 libxcb wayland wayland-scanner wayland-protocols weston xvfb
       - name: Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
@@ -78,7 +77,12 @@ jobs:
         env:
           WGPU_BACKEND: ${{ matrix.backend }}
           SURFACE: ${{ matrix.surface }}
-        run: sh examples/hosts/linux/run.sh fixture/musterstadt.bmap out "$SURFACE"
+          NIX: ${{ steps.nix.outputs.path }}
+        run: |
+          export VK_DRIVER_FILES="$NIX/mesa/share/vulkan/icd.d/lvp_icd.x86_64.json"
+          export __EGL_VENDOR_LIBRARY_DIRS="$NIX/mesa/share/glvnd/egl_vendor.d" LIBGL_DRIVERS_PATH="$NIX/mesa/lib/dri"
+          for lib in vulkan-loader libglvnd wayland libx11 libxcb libxkbcommon; do libs="${libs:+$libs:}$NIX/$lib/lib"; done
+          with-libraries env LD_LIBRARY_PATH="$libs" sh examples/hosts/linux/run.sh fixture/musterstadt.bmap out "$SURFACE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

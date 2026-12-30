@@ -135,6 +135,8 @@ jobs:
           - { target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04 }
           - { target: aarch64-unknown-linux-gnu, runner: ubuntu-22.04-arm }
     runs-on: ${{ matrix.runner }}
+    # The old system it is about: in its container the job runs on every runner.
+    container: docker.io/library/ubuntu:22.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -144,8 +146,8 @@ jobs:
           path: programs
       - name: Mesa's software Vulkan driver, osmium
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends mesa-vulkan-drivers osmium-tool
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends mesa-vulkan-drivers osmium-tool ca-certificates curl python3
           dpkg-query -W mesa-vulkan-drivers libvulkan1 osmium-tool
           ldd --version | head -n 1
       - name: Unpack, prepare the synthetic town, serve raster images

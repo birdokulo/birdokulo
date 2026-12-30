@@ -165,11 +165,18 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Mesa's software Vulkan driver, osmium
+      # Mesa's software Vulkan driver and the loader, which are opened by name; built with the compiler that belongs to them.
+      - uses: falkoss/starterpack/.github/actions/nix@afb447f1a95b2337f240b02bc1770377b77f3cd6
+        id: nix
+        with:
+          packages: mesa vulkan-loader osmium-tool
+          libraries: vulkan-loader
+      - name: The driver and the loader
+        env:
+          NIX: ${{ steps.nix.outputs.path }}
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends mesa-vulkan-drivers osmium-tool
-          dpkg-query -W mesa-vulkan-drivers osmium-tool
+          echo "VK_DRIVER_FILES=$NIX/mesa/share/vulkan/icd.d/lvp_icd.x86_64.json" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$NIX/vulkan-loader/lib" >> "$GITHUB_ENV"
       - name: Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
@@ -179,10 +186,10 @@ jobs:
       # The C ABI's software context (docs/map.md, "Without a GPU"): on this runner lavapipe is there, so the test
       # must find it instead of skipping as it does on runners without Mesa.
       - name: Software context of the C ABI on lavapipe
-        run: BIRDOKULO_REQUIRE_SOFTWARE=1 cargo test --locked -p birdokulo-map-ffi a_software_context -- --nocapture
+        run: BIRDOKULO_REQUIRE_SOFTWARE=1 with-libraries cargo test --locked -p birdokulo-map-ffi a_software_context -- --nocapture
       - name: Draw
         run: |
-          sh scripts/render-fixtures.sh out 2>&1 | tee render.log
+          with-libraries sh scripts/render-fixtures.sh out 2>&1 | tee render.log
           grep -q '^adapter: llvmpipe' render.log \
             || { echo "::error::not drawn by Mesa's llvmpipe/lavapipe: the reference pictures do not apply"; exit 1; }
       - name: Compare with the reference pictures
@@ -191,13 +198,13 @@ jobs:
       # driver, once as found and once forced onto wgpu's fallback adapter (`--raster-software`); each must answer a
       # PNG tile and a static image of the synthetic town.
       - name: Raster images on lavapipe (serve --raster)
-        run: sh scripts/raster-check.sh out/tiles out 2>&1 | tee raster.log
+        run: with-libraries sh scripts/raster-check.sh out/tiles out 2>&1 | tee raster.log
       # Metatiles (0.2.3): two neighbouring raster tiles share the strip along their edge, drawn on lavapipe from the
       # same tiles (the test `neighbours_share_their_edge`, skipped elsewhere).
       - name: Raster tiles – neighbours share their edge
         run: |
           BIRDOKULO_RASTER_TILES="$PWD/out/tiles" \
-            cargo test --release --locked -p birdokulo-map-prep --features raster raster:: -- --nocapture
+            with-libraries cargo test --release --locked -p birdokulo-map-prep --features raster raster:: -- --nocapture
       # Render time on a small host (docs/operation.md, "Raster images without a GPU"): the program built by
       # raster-check.sh, restricted to two CPUs (taskset) with lavapipe drawing on two threads – as on a VM with 2 CPUs.
       # The synthetic town is sparse, so its times are a floor; the numbers are in bench.log (not checked).

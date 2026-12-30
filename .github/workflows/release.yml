@@ -486,6 +486,10 @@ jobs:
           rm -r "context/birdokulo-map-prep-$VERSION-$TARGET"
           cp LICENSES/AGPL-3.0-or-later.txt context/LICENSE
           find context -type f | sort
+      # osmium prepares the test data; nothing of it is in the image.
+      - uses: falkoss/starterpack/.github/actions/nix@afb447f1a95b2337f240b02bc1770377b77f3cd6
+        with:
+          packages: osmium-tool
       - name: Build, check, push
         env:
           VERSION: ${{ needs.gate.outputs.version }}
@@ -499,8 +503,6 @@ jobs:
           podman image inspect raster --format '{{.Size}}'
           # The synthetic town, prepared by the image's program, then served with --raster as the image runs it
           # (unprivileged, read-only root): it must find lavapipe and answer a raster tile.
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends osmium-tool
           mkdir -p data && chmod 0777 data
           osmium cat tests/fixtures/map/musterstadt.osm -o data/musterstadt.osm.pbf
           podman run --rm -v "$PWD/data:/data" raster build --input /data/musterstadt.osm.pbf --out /data/tiles --buildings
