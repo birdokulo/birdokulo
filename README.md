@@ -7,7 +7,8 @@ and OpenStreetMap, as separate layers. House numbers are a type of their own (bl
 `72 & 74`), German spellings are understood. For anyone who needs geocoding without sending every address to a third
 party: administrations, companies, apps, and people who run their own services. It is early, and covers
 Germany so far; the design is in the [specification](docs/spec.md) (draft).
-The documentation is at [birdokulo.dev](https://birdokulo.dev/).
+The documentation is at [birdokulo.dev](https://birdokulo.dev/). Why birdokulo exists and what it wants to become is in the
+[whitepaper](https://github.com/birdokulo/whitepaper).
 
 ## Install
 
