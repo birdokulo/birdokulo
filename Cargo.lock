@@ -143,7 +143,7 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
 name = "birdokulo"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "birdokulo-api",
  "birdokulo-service",
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "birdokulo-api"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "axum",
  "birdokulo-core",
@@ -171,7 +171,7 @@ dependencies = [
 
 [[package]]
 name = "birdokulo-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "fst",
  "serde",
@@ -180,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "birdokulo-map"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "birdokulo-map-format",
  "fontdue",
@@ -192,7 +192,7 @@ dependencies = [
 
 [[package]]
 name = "birdokulo-map-ffi"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "birdokulo-map",
  "objc2",
@@ -203,14 +203,14 @@ dependencies = [
 
 [[package]]
 name = "birdokulo-map-format"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "kernoid-codec",
 ]
 
 [[package]]
 name = "birdokulo-map-prep"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "birdokulo-map",
  "birdokulo-map-format",
@@ -224,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "birdokulo-map-wasm"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "birdokulo-map",
  "js-sys",
@@ -236,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "birdokulo-service"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "birdokulo-core",
  "birdokulo-sources",
@@ -247,7 +247,7 @@ dependencies = [
 
 [[package]]
 name = "birdokulo-sources"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "birdokulo-core",
  "kernoid-codec",
@@ -257,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "birdokulo-store"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "birdokulo-core",
  "serde_json",
@@ -266,7 +266,7 @@ dependencies = [
 
 [[package]]
 name = "birdokulo-tui"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "birdokulo-core",
  "birdokulo-map",

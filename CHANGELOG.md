@@ -15,7 +15,9 @@ where nothing does. `scripts/release-version.py` refuses a release whose section
 
 ## [Unreleased]
 
-The kit of kernoid 0.13.3.
+## [0.6.0] – 2027-01-01
+
+A server that minds signals from the moment it is ready, and the kit of kernoid 0.13.3.
 
 For hosts:
 
