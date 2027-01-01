@@ -922,17 +922,20 @@ pub async fn serve(
 ) -> std::io::Result<()> {
     let workspace = Arc::new(workspace);
     let listener = tokio::net::TcpListener::bind(address).await?;
+    // Before anyone is told: a signal nobody listens for yet ends the process at once.
+    let stopped = stopped()?;
+    #[cfg(unix)]
+    let hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
     ready(listener.local_addr()?);
     #[cfg(unix)]
-    tokio::spawn(reload_on_hangup(workspace.clone()));
-    axum::serve(listener, shared_router(workspace, web)).with_graceful_shutdown(stopped()).await
+    tokio::spawn(reload_on_hangup(hangup, workspace.clone()));
+    axum::serve(listener, shared_router(workspace, web)).with_graceful_shutdown(stopped).await
 }
 
 /// Loads the data again on every SIGHUP, one load at a time, and says on stderr what came of it – the files, never a
 /// query.
 #[cfg(unix)]
-async fn reload_on_hangup(workspace: Shared) {
-    let Ok(mut hangup) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) else { return };
+async fn reload_on_hangup(mut hangup: tokio::signal::unix::Signal, workspace: Shared) {
     while hangup.recv().await.is_some() {
         let started = std::time::Instant::now();
         let workspace = workspace.clone();
@@ -950,23 +953,25 @@ async fn reload_on_hangup(workspace: Shared) {
     }
 }
 
-/// Until Ctrl-C, or on Unix SIGTERM.
-async fn stopped() {
+/// Done at Ctrl-C, or on Unix SIGTERM. It listens from the call on, not only once it is awaited; so the call itself needs
+/// the Tokio runtime.
+fn stopped() -> std::io::Result<impl Future<Output = ()> + Send + 'static> {
     #[cfg(unix)]
-    {
-        let mut term = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(term) => term,
-            Err(_) => return std::future::pending().await,
-        };
+    let (mut interrupt, mut terminate) = {
+        use tokio::signal::unix::{SignalKind, signal};
+        (signal(SignalKind::interrupt())?, signal(SignalKind::terminate())?)
+    };
+    #[cfg(windows)]
+    let mut interrupt = tokio::signal::windows::ctrl_c()?;
+    Ok(async move {
+        #[cfg(unix)]
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = term.recv() => {}
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
         }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
-    }
+        #[cfg(windows)]
+        interrupt.recv().await;
+    })
 }
 
 mod nominatim;

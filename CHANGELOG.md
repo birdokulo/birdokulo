@@ -19,10 +19,13 @@ The kit of kernoid 0.13.3.
 
 For hosts:
 
-- Nothing changes for hosts.
+- **A server told to stop right after it said that it is ready** stops in order; before, SIGTERM or Ctrl-C in that moment ended it
+  at once. SIGHUP in that moment loads the data again; before, it ended the server. Nothing to do.
 
 Crates:
 
+- `birdokulo_api::serve` listens for SIGTERM, Ctrl-C and SIGHUP before it calls `ready`, and returns an error where the
+  system refuses that.
 - **Breaking** for programs that build on `birdokulo_api::WEB_APP`: its type is that of `kernoid-embed` 0.13. Name
   `kernoid-embed = "0.13.3"` in `Cargo.toml`; nothing in the code changes.
 - They need the kit of kernoid 0.13.3 (`kernoid-codec`, `kernoid-embed`, `kernoid-runtime`), the web app `@kernoid/sdk` 0.13.3.
