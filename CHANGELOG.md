@@ -15,6 +15,20 @@ where nothing does. `scripts/release-version.py` refuses a release whose section
 
 ## [Unreleased]
 
+The kit of kernoid 0.13.3.
+
+For hosts:
+
+- Nothing changes for hosts.
+
+Crates:
+
+- **Breaking** for programs that build on `birdokulo_api::WEB_APP`: its type is that of `kernoid-embed` 0.13. Name
+  `kernoid-embed = "0.13.3"` in `Cargo.toml`; nothing in the code changes.
+- They need the kit of kernoid 0.13.3 (`kernoid-codec`, `kernoid-embed`, `kernoid-runtime`), the web app `@kernoid/sdk` 0.13.3.
+- js-yaml 4.3.3 for [GHSA-2xrw-5p2q-h55j](https://github.com/advisories/GHSA-2xrw-5p2q-h55j): only a tool of the web app's
+  build has it, nothing that is given out.
+
 ## [0.5.0] – 2026-12-28
 
 The licences of everything others made come along with each program, package and image, and kernoid's kit takes the place

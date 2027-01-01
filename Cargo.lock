@@ -1139,27 +1139,27 @@ dependencies = [
 
 [[package]]
 name = "kernoid-codec"
-version = "0.12.0"
+version = "0.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6dc4bf74469ed11becf2f45c4d892099c95acb866793c64b99d5641278eeaa8b"
+checksum = "19ba023ad4ff9a994b5d570c8c9e6e4ff9135cf04702a96519c5c642f4e773d2"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "kernoid-embed"
-version = "0.12.0"
+version = "0.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f59328042a6802b763e0d7a32a9f560a5530d45fb36761dce3b2c4ac2d92ce3c"
+checksum = "a3ad604679cb0ad6c687b592bd39197c877bbb9d8b2a04f8dfd4264a8fa4519e"
 dependencies = [
  "axum",
 ]
 
 [[package]]
 name = "kernoid-runtime"
-version = "0.12.0"
+version = "0.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c8b0ca7c6f266a61ab296ec1ef479d1a39cd9227ec0e29d11a08dc72285e9248"
+checksum = "5f38fc11256ce34402c724bfe7f854d06ddd17a23e11b9b1570f004e24cb2fd1"
 
 [[package]]
 name = "khronos-egl"

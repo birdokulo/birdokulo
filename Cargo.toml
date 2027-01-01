@@ -26,9 +26,9 @@ birdokulo-tui = { path = "crates/birdokulo-tui", version = "0.5.0" }
 axum = "0.8.9"
 fst = { version = "0.4.7", features = ["levenshtein"] }
 http-body-util = "0.1.5"
-kernoid-codec = "0.12.0"
-kernoid-embed = "0.12.0"
-kernoid-runtime = "0.12.0"
+kernoid-codec = "0.13.3"
+kernoid-embed = "0.13.3"
+kernoid-runtime = "0.13.3"
 rayon = "1.12.0"
 ratatui = "0.30.2"
 serde = { version = "1.0.228", features = ["derive"] }
